@@ -1,9 +1,9 @@
-# Infinity backup format (`infinityBackup-2026-12-1.infinity`)
+# Legacy backup format
 
-Analysis is based on the real export produced by Infinity New Tab 11.0.41, kept locally at
-`samples/infinityBackup-2026-12-1.infinity` (git-ignored, never shipped). The importer in
-`src/data/infinity.ts` is built only against the fields documented here. The sample is
-anonymised into `tests/fixtures/infinity-anonymised.infinity` for the automated tests.
+How the importer in `src/data/legacy.ts` reads a JSON backup exported from another new tab
+page. It is built only against the fields documented here. The automated tests use the
+anonymised fixture at `tests/fixtures/legacy-backup-anonymised.json`, which keeps the same
+shape and values with invented dial, note and city data.
 
 ## Top level
 
@@ -52,9 +52,9 @@ There is **no `type: "folder"` entry in the sample** and no child array, so no f
 membership format could be observed. The importer reports any folder-type item as skipped
 rather than inventing a structure.
 
-Mapping used:
+Mapping used (the fixture in the tests keeps these values):
 
-| Infinity | This project |
+| Legacy backup | This project |
 | --- | --- |
 | `name` | `Dial.title` (fallback: hostname) |
 | `target` | `Dial.url` |
@@ -65,7 +65,7 @@ Mapping used:
 
 ## `data.todo`
 
-`todo.todoList` is an array of items shaped (confirmed in the reference bundle, `14.js`) as:
+`todo.todoList` is an array of items shaped as:
 
 ```jsonc
 { "todoId": "…", "text": "…", "done": false, "time": 1700000000000 }
@@ -89,7 +89,7 @@ imported as an “Untitled note” so the imported count matches the sample. Map
 ## `data.weather`
 
 `weather.list` items: `{ "cid": "D4540", "name": "…", "updateTime", "updateIntervalMills", "items" }`.
-The sample has **1 city**, keyed by the reference vendor's own city id and a display name —
+The sample has **1 city**, keyed by the old page's own city id and a display name —
 there are **no latitude/longitude coordinates** and no forecast payload. It is therefore
 **skipped** with a reason, because this project resolves cities through Open-Meteo
 coordinates and never calls a vendor weather service.
@@ -112,7 +112,7 @@ in the reference format are not imported.
 ## `data.setting.setting`
 
 Groups: `notice, link, view, layout, animation, icon, search, font, _v1Setting`.
-Sample values are tabulated in `docs/infinity-reference-inventory.md`. Mapped settings:
+Mapped settings:
 `layout.col/row/colGap`, `icon.radius/isHideIconName/scale`, `search.hide`,
 `_v1Setting.tempUnitC`, plus wallpaper and the search engine. Grouped skips are reported:
 suggestions, pagination, animation easing, font size, UI scale, Gmail badge, bookmark link,

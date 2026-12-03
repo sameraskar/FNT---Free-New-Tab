@@ -41,15 +41,15 @@ test('encrypted export is unreadable without the passphrase and imports with it'
   assert.equal(normalizeForCompare(right.doc), normalizeForCompare(doc));
 });
 
-test('import rejects foreign, malformed and Infinity files', async () => {
+test('import rejects foreign, malformed and legacy page files', async () => {
   assert.equal((await importDoc('not json')).ok, false);
   assert.equal((await importDoc(JSON.stringify({ app: 'Other', kind: 'backup' }))).ok, false);
   assert.equal((await importDoc(JSON.stringify({ app: 'Free New Tab', kind: 'backup', doc: { schemaVersion: 99 } }))).ok, false);
-  const legacy = await importDoc(JSON.stringify({ app: 'Infinity Clone', kind: 'backup', doc: sampleDoc() }));
-  assert.equal(legacy.ok, true, 'files exported under the old display name still import');
-  const infinity = await importDoc(JSON.stringify({ version: 'v2', data: { site: { sites: [] } } }));
-  assert.equal(infinity.ok, false);
-  assert.match(infinity.error, /Infinity New Tab backup/);
+  const renamed = await importDoc(JSON.stringify({ app: 'Some Old Page', kind: 'backup', doc: sampleDoc() }));
+  assert.equal(renamed.ok, true, 'backups from an older display name still import by shape');
+  const other = await importDoc(JSON.stringify({ version: 'v2', data: { site: { sites: [] } } }));
+  assert.equal(other.ok, false);
+  assert.match(other.error, /another new tab page/);
 });
 
 test('validated import strips unknown folder references', () => {

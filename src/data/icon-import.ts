@@ -1,5 +1,5 @@
 import type { Dial, Doc, ImportReport } from '../types';
-import type { ParsedInfinity } from './infinity';
+import type { ParsedLegacy } from './legacy';
 
 export const ICON_MAX_BYTES = 512 * 1024;
 export const ICON_TIMEOUT_MS = 10_000;
@@ -133,14 +133,14 @@ const urlKey = (url: string): string => (url.endsWith('/') ? url.slice(0, -1) : 
 export interface AttachIconsOptions extends DownloadManyOptions {}
 
 /**
- * Downloads the icons referenced by an Infinity backup and attaches them to the
+ * Downloads the icons referenced by a legacy backup and attaches them to the
  * matching dials in `doc`. Matching uses the importer's own URL normalisation, so
  * in merge mode an icon lands on the dial that already existed instead of a copy.
  * A user-supplied upload icon is never overwritten.
  */
-export async function attachInfinityIcons(
+export async function attachLegacyIcons(
   doc: Doc,
-  parsed: ParsedInfinity,
+  parsed: ParsedLegacy,
   report: ImportReport,
   options: AttachIconsOptions = {},
 ): Promise<Doc> {

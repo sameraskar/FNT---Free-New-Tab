@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseInfinityBackup, applyInfinityImport } from '../.test-build/data/infinity.js';
-import { attachInfinityIcons, downloadIcon, downloadIcons, ICON_CONCURRENCY, ICON_MAX_BYTES, ICON_TIMEOUT_MS } from '../.test-build/data/icon-import.js';
+import { parseLegacyBackup, applyLegacyImport } from '../.test-build/data/legacy.js';
+import { attachLegacyIcons, downloadIcon, downloadIcons, ICON_CONCURRENCY, ICON_MAX_BYTES, ICON_TIMEOUT_MS } from '../.test-build/data/icon-import.js';
 import { createDefaultDoc } from '../.test-build/data/defaults.js';
 import { exportDoc, importDoc } from '../.test-build/data/backup.js';
 
-const fixture = readFileSync(new URL('./fixtures/infinity-anonymised.infinity', import.meta.url), 'utf8');
+const fixture = readFileSync(new URL('./fixtures/legacy-backup-anonymised.json', import.meta.url), 'utf8');
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function okResponse(bytes = PNG, type = 'image/png') {
@@ -29,9 +29,9 @@ function onceBackup(dials) {
 }
 
 function docFor(synthetic) {
-  const parsed = parseInfinityBackup(onceBackup(synthetic));
+  const parsed = parseLegacyBackup(onceBackup(synthetic));
   assert.equal(parsed.ok, true, parsed.error);
-  return { parsed, doc: applyInfinityImport(parsed.data, createDefaultDoc(), 'replace').doc };
+  return { parsed, doc: applyLegacyImport(parsed.data, createDefaultDoc(), 'replace').doc };
 }
 
 test('limits match the brief', () => {
@@ -48,7 +48,7 @@ test('a successful download becomes a local data URL and marks the dial', async 
     return okResponse();
   };
   const report = {};
-  const next = await attachInfinityIcons(doc, parsed.data, report, { fetchImpl });
+  const next = await attachLegacyIcons(doc, parsed.data, report, { fetchImpl });
 
   assert.equal(calls.length, 1);
   assert.equal(next.dials.length, 1);
@@ -91,7 +91,7 @@ test('every documented failure falls back cleanly and is counted, never failing 
   };
 
   const report = {};
-  const next = await attachInfinityIcons(doc, parsed.data, report, { fetchImpl, timeoutMs: 30 });
+  const next = await attachLegacyIcons(doc, parsed.data, report, { fetchImpl, timeoutMs: 30 });
   assert.equal(report.icons.total, 6);
   assert.equal(report.icons.downloaded, 1);
   assert.deepEqual(report.icons.failed.sort(), ['big', 'empty', 'http', 'slow', 'type'].sort());
@@ -124,20 +124,20 @@ test('non-http schemes are never requested', async () => {
 });
 
 test('merge re-import attaches icons to existing dials and creates zero duplicates', async () => {
-  const parsed = parseInfinityBackup(fixture);
+  const parsed = parseLegacyBackup(fixture);
   const base = createDefaultDoc();
-  const first = applyInfinityImport(parsed.data, base, 'merge');
+  const first = applyLegacyImport(parsed.data, base, 'merge');
   assert.equal(first.doc.dials.length, 4 + 44);
 
   const fetchImpl = async (url) => okResponse(new Uint8Array([...PNG, url.length]));
-  const firstIcons = await attachInfinityIcons(first.doc, parsed.data, first.report, { fetchImpl });
+  const firstIcons = await attachLegacyIcons(first.doc, parsed.data, first.report, { fetchImpl });
   assert.equal(firstIcons.dials.length, 4 + 44);
   assert.deepEqual(first.report.icons, { total: 44, downloaded: 44, failed: [], keptExisting: [] });
 
-  const second = applyInfinityImport(parsed.data, firstIcons, 'merge');
+  const second = applyLegacyImport(parsed.data, firstIcons, 'merge');
   assert.equal(second.doc.dials.length, 4 + 44, 'no duplicate dials');
   assert.equal(second.report.duplicatesSkipped, 44);
-  const secondIcons = await attachInfinityIcons(second.doc, parsed.data, second.report, { fetchImpl });
+  const secondIcons = await attachLegacyIcons(second.doc, parsed.data, second.report, { fetchImpl });
   assert.equal(secondIcons.dials.length, 4 + 44);
   assert.equal(second.report.icons.downloaded, 44, 'existing dials get their icons attached');
   for (const dial of secondIcons.dials.filter((d) => d.sourceIconUrl)) {
@@ -152,13 +152,13 @@ test('a user-uploaded icon is never overwritten by a backup icon', async () => {
   doc.dials[0].iconData = 'data:image/png;base64,USER';
   doc.dials[0].iconSource = 'user';
   const report = {};
-  const next = await attachInfinityIcons(doc, parsed.data, report, { fetchImpl: async () => okResponse() });
+  const next = await attachLegacyIcons(doc, parsed.data, report, { fetchImpl: async () => okResponse() });
   assert.equal(next.dials[0].iconData, 'data:image/png;base64,USER');
   assert.deepEqual(report.icons, { total: 1, downloaded: 0, failed: [], keptExisting: ['Custom'] });
 });
 
 test('unticked import performs zero requests', async () => {
-  const parsed = parseInfinityBackup(fixture);
+  const parsed = parseLegacyBackup(fixture);
   let calls = 0;
   const original = globalThis.fetch;
   globalThis.fetch = async () => {
@@ -166,7 +166,7 @@ test('unticked import performs zero requests', async () => {
     return okResponse();
   };
   try {
-    const { doc, report } = applyInfinityImport(parsed.data, createDefaultDoc(), 'merge');
+    const { doc, report } = applyLegacyImport(parsed.data, createDefaultDoc(), 'merge');
     assert.equal(report.icons, undefined);
     assert.equal(doc.dials.filter((d) => d.iconData).length, 0);
     assert.equal(calls, 0);
@@ -194,10 +194,10 @@ test('downloads run with a bounded pool and de-duplicate identical URLs', async 
 });
 
 test('a Free New Tab export carries the stored icons and source links', async () => {
-  const parsed = parseInfinityBackup(fixture);
-  const { doc } = applyInfinityImport(parsed.data, createDefaultDoc(), 'merge');
+  const parsed = parseLegacyBackup(fixture);
+  const { doc } = applyLegacyImport(parsed.data, createDefaultDoc(), 'merge');
   const report = {};
-  const withIcons = await attachInfinityIcons(doc, parsed.data, report, { fetchImpl: async () => okResponse() });
+  const withIcons = await attachLegacyIcons(doc, parsed.data, report, { fetchImpl: async () => okResponse() });
   const text = await exportDoc(withIcons);
   assert.ok(text.includes('data:image/png;base64,'), 'icons are embedded in the export');
 

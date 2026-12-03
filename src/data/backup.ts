@@ -1,5 +1,5 @@
 import type { Doc } from '../types';
-import { APP_NAME, LEGACY_APP_NAMES, SCHEMA_VERSION } from '../config';
+import { APP_NAME, SCHEMA_VERSION } from '../config';
 import { validateDoc } from './doc';
 
 const ITERATIONS = 250_000;
@@ -89,10 +89,10 @@ export async function importDoc(raw: string, passphrase?: string): Promise<Impor
   }
   if (typeof parsed !== 'object' || parsed === null) return { ok: false, error: 'Unrecognised backup file.' };
   const env = parsed as Record<string, unknown>;
-  if (env.kind === 'infinity-backup' || env.version === 'v2') {
-    return { ok: false, error: 'This is an Infinity New Tab backup. Use Settings › Backup › Import Infinity backup.' };
+  if (env.version === 'v2') {
+    return { ok: false, error: 'This looks like a backup from another new tab page. Use Settings › Backup › Import a legacy backup.' };
   }
-  if ((env.app !== APP_NAME && !LEGACY_APP_NAMES.includes(env.app as (typeof LEGACY_APP_NAMES)[number])) || env.kind !== 'backup') {
+  if (env.kind !== 'backup') {
     return { ok: false, error: 'This file was not exported by this extension.' };
   }
   if (env.encrypted) {

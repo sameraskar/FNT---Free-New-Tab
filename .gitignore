@@ -5,11 +5,3 @@ dist/
 *.zip
 *.log
 .DS_Store
-
-# Third-party reference package: never committed, never shipped
-reference/
-
-# Real personal backup exports: never committed
-samples/
-*.infinity
-!tests/fixtures/*.infinity

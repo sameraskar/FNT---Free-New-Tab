@@ -103,7 +103,7 @@ export interface Doc {
 }
 
 export interface ImportReport {
-  source: 'infinity';
+  source: 'legacy';
   mode: 'replace' | 'merge';
   dials: number;
   folders: number;

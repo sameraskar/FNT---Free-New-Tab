@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseInfinityBackup, applyInfinityImport } from '../.test-build/data/infinity.js';
+import { parseLegacyBackup, applyLegacyImport } from '../.test-build/data/legacy.js';
 import { createDefaultDoc } from '../.test-build/data/defaults.js';
 
-const fixture = readFileSync(new URL('./fixtures/infinity-anonymised.infinity', import.meta.url), 'utf8');
+const fixture = readFileSync(new URL('./fixtures/legacy-backup-anonymised.json', import.meta.url), 'utf8');
 
 test('anonymised fixture parses with the documented sample counts', () => {
   const calls = [];
@@ -14,7 +14,7 @@ test('anonymised fixture parses with the documented sample counts', () => {
     throw new Error('network is forbidden during import');
   };
   try {
-    const parsed = parseInfinityBackup(fixture);
+    const parsed = parseLegacyBackup(fixture);
     assert.equal(parsed.ok, true);
     assert.equal(parsed.data.dials.length, 44);
     assert.equal(parsed.data.folders.length, 0);
@@ -29,7 +29,7 @@ test('anonymised fixture parses with the documented sample counts', () => {
 });
 
 test('dials keep order across grid pages and remember the icon link without fetching it', () => {
-  const parsed = parseInfinityBackup(fixture);
+  const parsed = parseLegacyBackup(fixture);
   const dials = parsed.data.dials;
   assert.equal(dials[0].title, 'Example site 1');
   assert.equal(dials[0].url, 'https://example.com/site-1');
@@ -45,7 +45,7 @@ test('dials keep order across grid pages and remember the icon link without fetc
 });
 
 test('settings with equivalents are mapped; the rest are counted as skipped', () => {
-  const parsed = parseInfinityBackup(fixture);
+  const parsed = parseLegacyBackup(fixture);
   const s = parsed.data.settingsPatch;
   assert.equal(s.columns, 8);
   assert.equal(s.rows, 5);
@@ -67,25 +67,25 @@ test('settings with equivalents are mapped; the rest are counted as skipped', ()
 });
 
 test('merge adds dials and skips duplicates by URL on a second import', () => {
-  const parsed = parseInfinityBackup(fixture);
+  const parsed = parseLegacyBackup(fixture);
   const base = createDefaultDoc();
-  const first = applyInfinityImport(parsed.data, base, 'merge');
+  const first = applyLegacyImport(parsed.data, base, 'merge');
   assert.equal(first.doc.dials.length, 4 + 44);
   assert.equal(first.report.duplicatesSkipped, 0);
   assert.equal(first.report.notes, 1);
   assert.equal(first.doc.notes.length, 1);
 
-  const second = applyInfinityImport(parsed.data, first.doc, 'merge');
+  const second = applyLegacyImport(parsed.data, first.doc, 'merge');
   assert.equal(second.doc.dials.length, 4 + 44);
   assert.equal(second.report.duplicatesSkipped, 44);
   assert.equal(second.doc.notes.length, 1, 'identical notes are not duplicated');
 });
 
 test('replace clears the profile and applies the imported data', () => {
-  const parsed = parseInfinityBackup(fixture);
+  const parsed = parseLegacyBackup(fixture);
   const base = createDefaultDoc();
   base.todos.push({ id: 'old', text: 'Old todo', done: false, position: 0, createdAt: 0 });
-  const { doc, report } = applyInfinityImport(parsed.data, base, 'replace');
+  const { doc, report } = applyLegacyImport(parsed.data, base, 'replace');
   assert.equal(doc.dials.length, 44);
   assert.equal(doc.dials.filter((d) => d.title === 'Google').length, 0);
   assert.equal(doc.todos.length, 0);
@@ -96,8 +96,8 @@ test('replace clears the profile and applies the imported data', () => {
 });
 
 test('the report carries a sample-count baseline for every group', () => {
-  const parsed = parseInfinityBackup(fixture);
-  const { report } = applyInfinityImport(parsed.data, createDefaultDoc(), 'merge');
+  const parsed = parseLegacyBackup(fixture);
+  const { report } = applyLegacyImport(parsed.data, createDefaultDoc(), 'merge');
   assert.deepEqual(report.sampleCounts, { dials: 44, folders: 0, todos: 0, notes: 1 });
   assert.equal(report.pagesFlattened, 2);
   assert.equal(report.notes, 1);
@@ -121,7 +121,7 @@ test('folder entries and embedded icons are handled without inventing structure'
       searcher: { searchEngine: { current: { name: 'Google' } } },
     },
   };
-  const parsed = parseInfinityBackup(JSON.stringify(synthetic));
+  const parsed = parseLegacyBackup(JSON.stringify(synthetic));
   assert.equal(parsed.ok, true);
   assert.equal(parsed.data.dials.length, 1);
   assert.equal(parsed.data.dials[0].iconType, 'upload');
@@ -131,15 +131,15 @@ test('folder entries and embedded icons are handled without inventing structure'
 });
 
 test('malformed and wrong files fail without producing data', () => {
-  const badJson = parseInfinityBackup('{oops');
+  const badJson = parseLegacyBackup('{oops');
   assert.equal(badJson.ok, false);
   assert.match(badJson.error, /valid JSON/i);
 
-  const wrongVersion = parseInfinityBackup(JSON.stringify({ version: 'v1', data: {} }));
+  const wrongVersion = parseLegacyBackup(JSON.stringify({ version: 'v1', data: {} }));
   assert.equal(wrongVersion.ok, false);
   assert.match(wrongVersion.error, /Unsupported/i);
 
-  const wrongShape = parseInfinityBackup(JSON.stringify({ version: 'v2', data: { site: {} } }));
+  const wrongShape = parseLegacyBackup(JSON.stringify({ version: 'v2', data: { site: {} } }));
   assert.equal(wrongShape.ok, false);
   assert.match(wrongShape.error, /data\.site\.sites/);
   assert.equal(wrongShape.data, undefined);

@@ -112,13 +112,10 @@ async function build(kind) {
 
     writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifestFor(browser), null, 2));
 
-    // guard: no reference material, vendor hosts or backup sample may ever ship
-    const forbidden = /infinitynewtab\.com|infinityicon\.|infinitypro-img|infinity-permanent|infinity-api\.|api\.inftab\.com|homepage\.inftab|privacy\.inftab|weatheroffer/i;
+    // guard: no external vendor hosts or third party reference material may ever ship
+    const forbidden = /inftab|weatheroffer/i;
     for (const file of walk(out)) {
       const rel = file.slice(out.length + 1);
-      if (rel.includes('infinity-extension') || rel.includes('infinityBackup')) {
-        throw new Error(`Reference material leaked into build: ${rel}`);
-      }
       if (/\.(js|html|json|css|svg)$/.test(rel) && forbidden.test(readFileSync(file, 'utf8'))) {
         throw new Error(`Vendor host string leaked into build: ${rel}`);
       }

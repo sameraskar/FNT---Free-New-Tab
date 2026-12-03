@@ -113,7 +113,7 @@ test('new tab renders the compact shell: search first, one corner line, no headi
   assert.equal(topbar.querySelectorAll('.btn').length, 1, 'one compact button at most, not a toolbar');
   assert.ok(doc.querySelector('#grid .dial'), 'grid follows the search row directly');
   assert.equal(doc.body.textContent.includes('Your tabs, at rest'), false);
-  assert.equal(doc.body.textContent.includes('INFINITY CLONE'), false);
+  assert.equal(doc.body.textContent.includes('Free New Tab'), true, 'brand is the current name');
   assert.equal(doc.querySelectorAll('#grid .dial:not(.dial-add)').length, 4, 'exactly the four starter dials');
   assert.equal(doc.querySelectorAll('#grid .dial-label, #grid .dial-add').length >= 4, true);
   assert.ok(doc.querySelector('#wallpaper .wp-layer'), 'wallpaper layer exists');
@@ -337,7 +337,7 @@ test('settings exposes every group and the honest endpoint list', async () => {
   }
   assert.ok(text.includes('geocoding-api.open-meteo.com'));
   assert.ok(text.includes('api.open-meteo.com'));
-  assert.ok(text.includes('Import Infinity backup'));
+  assert.ok(text.includes('Import a legacy backup'));
   assert.ok(text.includes('Export encrypted'));
   assert.ok(text.includes('lh3.googleusercontent.com'), 'About names the icon host honestly');
   assert.ok(/no background or automatic fetching/i.test(text), 'About says the icon fetch is import-time only');
@@ -351,7 +351,7 @@ test('import report shows counts, skips and a visible mismatch warning', async (
   const { showImportReport } = await import('../.test-build/ui/settings.js');
   const doc = dom.window.document;
   showImportReport({
-    source: 'infinity',
+    source: 'legacy',
     mode: 'merge',
     dials: 43,
     folders: 0,
@@ -365,7 +365,7 @@ test('import report shows counts, skips and a visible mismatch warning', async (
     sampleCounts: { dials: 44, folders: 0, todos: 0, notes: 1 },
   });
   const dialog = await waitFor(() => doc.querySelector('.dialog.wide'), 2000, 'report dialog');
-  assert.ok(dialog.textContent.includes('Infinity import report'));
+  assert.ok(dialog.textContent.includes('Legacy import report'));
   assert.ok(dialog.textContent.includes('dials: expected 44, imported 43'));
   assert.ok(dialog.textContent.includes('weather: 1 saved city skipped'));
   assert.ok(dialog.textContent.includes('Duplicates skipped'));
@@ -379,7 +379,7 @@ test('import report states how many icons downloaded and names the dials that fa
   const { showImportReport } = await import('../.test-build/ui/settings.js');
   const doc = dom.window.document;
   showImportReport({
-    source: 'infinity',
+    source: 'legacy',
     mode: 'merge',
     dials: 3,
     folders: 0,
@@ -457,7 +457,7 @@ const lastDialog = () => {
   return scrims.length ? scrims[scrims.length - 1].querySelector('.dialog') : null;
 };
 
-const pickInfinityFile = async (dialog, text) => {
+const pickLegacyFile = async (dialog, text) => {
   const input = dialog.querySelector('input[type="file"][accept*=".infinity"]');
   const file = new dom.window.File([text], 'backup.infinity', { type: 'application/json' });
   Object.defineProperty(file, 'text', { value: async () => text });
@@ -465,7 +465,7 @@ const pickInfinityFile = async (dialog, text) => {
   input.dispatchEvent(new dom.window.Event('change'));
   return waitFor(() => {
     const top = lastDialog();
-    return top && top.getAttribute('aria-label') === 'Import Infinity backup' ? top : null;
+    return top && top.getAttribute('aria-label') === 'Import a legacy backup' ? top : null;
   }, 3000, 'import choice dialog');
 };
 
@@ -473,7 +473,7 @@ test('unticked icon option performs zero network requests during a real file imp
   bindAppGlobals();
   await bootApp();
   const doc = dom.window.document;
-  const fixture = readFileSync(new URL('./fixtures/infinity-anonymised.infinity', import.meta.url), 'utf8');
+  const fixture = readFileSync(new URL('./fixtures/legacy-backup-anonymised.json', import.meta.url), 'utf8');
   const before = doc.querySelectorAll('#grid .dial:not(.dial-add)').length;
   let calls = 0;
   const original = globalThis.fetch;
@@ -483,20 +483,20 @@ test('unticked icon option performs zero network requests during a real file imp
   };
   try {
     const settings = await openSettingsDialog();
-    const choice = await pickInfinityFile(settings, fixture);
+    const choice = await pickLegacyFile(settings, fixture);
     const checkbox = choice.querySelector('input[type="checkbox"]');
     assert.ok(checkbox.checked, 'the download option is ticked by default');
     assert.ok(choice.textContent.includes('Download the icons linked in this backup'));
     checkbox.checked = false;
     [...choice.querySelectorAll('button')].find((b) => b.textContent === 'Merge').click();
 
-    const report = await waitFor(() => { const top = lastDialog(); return top && top.getAttribute('aria-label') === 'Infinity import report' ? top : null; }, 5000, 'import report');
+    const report = await waitFor(() => { const top = lastDialog(); return top && top.getAttribute('aria-label') === 'Legacy import report' ? top : null; }, 5000, 'import report');
     assert.ok(report.textContent.includes('Icons linked in the backup were not downloaded'));
     assert.equal(calls, 0, 'no fetch at all when the option is unticked');
     assert.ok(doc.querySelectorAll('#grid .dial:not(.dial-add)').length > before, 'dials were imported');
     assert.equal(doc.querySelectorAll('#grid .dial img[src^="data:image"]').length, 0, 'no downloaded icons');
     [...report.querySelectorAll('button')].find((b) => b.textContent === 'Done').click();
-    await waitFor(() => (lastDialog()?.getAttribute('aria-label') ?? '') !== 'Infinity import report', 3000, 'report closed');
+    await waitFor(() => (lastDialog()?.getAttribute('aria-label') ?? '') !== 'Legacy import report', 3000, 'report closed');
   } finally {
     globalThis.fetch = original;
   }
@@ -506,7 +506,7 @@ test('ticked icon option downloads through the dialog and the grid renders the s
   bindAppGlobals();
   await bootApp();
   const doc = dom.window.document;
-  const fixture = readFileSync(new URL('./fixtures/infinity-anonymised.infinity', import.meta.url), 'utf8');
+  const fixture = readFileSync(new URL('./fixtures/legacy-backup-anonymised.json', import.meta.url), 'utf8');
   const before = doc.querySelectorAll('#grid .dial:not(.dial-add)').length;
   const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const requested = [];
@@ -522,10 +522,10 @@ test('ticked icon option downloads through the dialog and the grid renders the s
   };
   try {
     const settings = await openSettingsDialog();
-    const choice = await pickInfinityFile(settings, fixture);
+    const choice = await pickLegacyFile(settings, fixture);
     [...choice.querySelectorAll('button')].find((b) => b.textContent === 'Merge').click();
 
-    const report = await waitFor(() => { const top = lastDialog(); return top && top.getAttribute('aria-label') === 'Infinity import report' ? top : null; }, 8000, 'import report');
+    const report = await waitFor(() => { const top = lastDialog(); return top && top.getAttribute('aria-label') === 'Legacy import report' ? top : null; }, 8000, 'import report');
     assert.ok(/Icons downloaded 44 of 44\./.test(report.textContent), report.textContent.slice(0, 400));
     assert.equal(requested.length, 44, 'one request per backup icon, no duplicates');
     assert.equal(new Set(requested).size, 44, 'no URL fetched twice');
@@ -535,9 +535,9 @@ test('ticked icon option downloads through the dialog and the grid renders the s
     globalThis.fetch = original;
   }
   const report = lastDialog();
-  if (report && report.getAttribute('aria-label') === 'Infinity import report') {
+  if (report && report.getAttribute('aria-label') === 'Legacy import report') {
     [...report.querySelectorAll('button')].find((b) => b.textContent === 'Done')?.click();
-    await waitFor(() => (lastDialog()?.getAttribute('aria-label') ?? '') !== 'Infinity import report', 3000, 'report closed');
+    await waitFor(() => (lastDialog()?.getAttribute('aria-label') ?? '') !== 'Legacy import report', 3000, 'report closed');
   }
 });
 

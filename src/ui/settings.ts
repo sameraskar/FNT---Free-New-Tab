@@ -2,8 +2,8 @@ import type { Doc, ImportReport, Settings } from '../types';
 import { APP_NAME, APP_VERSION } from '../config';
 import { BUILTIN_ENGINES, validateTemplate } from '../data/engines';
 import { exportDoc, importDoc } from '../data/backup';
-import { applyInfinityImport, parseInfinityBackup } from '../data/infinity';
-import { attachInfinityIcons, downloadIcons } from '../data/icon-import';
+import { applyLegacyImport, parseLegacyBackup } from '../data/legacy';
+import { attachLegacyIcons, downloadIcons } from '../data/icon-import';
 import { deleteDial } from '../data/ops';
 import { downloadText } from '../platform/index';
 import { el, icon, openDialog, toast } from './dom';
@@ -392,7 +392,7 @@ function weatherSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
 function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
   const s = ctx.getDoc().settings;
   const input = el('input', { type: 'file', accept: '.json,application/json', hidden: true });
-  const infinityInput = el('input', { type: 'file', accept: '.infinity,application/json', hidden: true });
+  const legacyInput = el('input', { type: 'file', accept: '.infinity,application/json', hidden: true });
 
   input.addEventListener('change', async () => {
     const file = input.files?.[0];
@@ -401,12 +401,12 @@ function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
     await runOwnImport(ctx, text, redraw);
     input.value = '';
   });
-  infinityInput.addEventListener('change', async () => {
-    const file = infinityInput.files?.[0];
+  legacyInput.addEventListener('change', async () => {
+    const file = legacyInput.files?.[0];
     if (!file) return;
     const text = await file.text();
-    await runInfinityImport(ctx, text, redraw);
-    infinityInput.value = '';
+    await runLegacyImport(ctx, text, redraw);
+    legacyInput.value = '';
   });
 
   const last = s.lastExportAt ? new Date(s.lastExportAt).toLocaleString() : 'Never';
@@ -422,9 +422,9 @@ function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
       el('div', { class: 'control' },
         el('button', { class: 'btn', type: 'button', text: 'Import', onclick: () => input.click() }), input)),
     el('div', { class: 'setting-row' },
-      el('div', {}, el('div', { text: 'Import Infinity backup' }), el('div', { class: 'hint', text: 'Reads a .infinity export and converts dials, folders, to-dos and notes.' })),
+      el('div', {}, el('div', { text: 'Import a legacy backup' }), el('div', { class: 'hint', text: 'Reads a backup exported from another new tab page and converts dials, folders, to-dos and notes.' })),
       el('div', { class: 'control' },
-        el('button', { class: 'btn', type: 'button', text: 'Choose file', onclick: () => infinityInput.click() }), infinityInput)),
+        el('button', { class: 'btn', type: 'button', text: 'Choose file', onclick: () => legacyInput.click() }), legacyInput)),
     el('div', { class: 'setting-row' },
       el('div', {}, el('div', { text: 'Reset to defaults' }), el('div', { class: 'hint', text: 'Removes dials, folders, to-dos and notes on this device.' })),
       el('button', {
@@ -462,7 +462,7 @@ function aboutSection(): HTMLElement {
       el('li', { text: 'geocoding-api.open-meteo.com — city search, only after you open Weather and search.' }),
       el('li', { text: 'api.open-meteo.com — forecast, only after you add a city. Cached for 30 minutes.' }),
       el('li', { text: 'The origin of a site you add — only if this browser lacks a favicon cache and the icon is requested.' })),
-    el('p', { class: 'hint', style: 'color:var(--muted);font-size:12px;line-height:1.7;margin:10px 0 0', text: 'One deliberate exception: when you import an Infinity backup with the icon option ticked (or click Refresh icons), this page downloads the icon images linked in that backup from lh3.googleusercontent.com — the addresses literally written in the file you chose. They are stored locally in this browser. There is no background or automatic fetching of any kind.' }),
+    el('p', { class: 'hint', style: 'color:var(--muted);font-size:12px;line-height:1.7;margin:10px 0 0', text: 'One deliberate exception: when you import a legacy backup with the icon option ticked (or click Refresh icons), this page downloads the icon images linked in that backup from lh3.googleusercontent.com, the addresses literally written in the file you chose. They are stored locally in this browser. There is no background or automatic fetching of any kind.' }),
     el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:10px 0 0', text: 'Bookmarks, history, top sites and installed apps are read through browser APIs only after you grant the matching optional permission.' }),
   ]);
 }
@@ -559,11 +559,11 @@ function confirmReplace(title: string, message: string): Promise<boolean> {
   });
 }
 
-async function runInfinityImport(ctx: SettingsCtx, text: string, redraw: () => void): Promise<void> {
-  const parsed = parseInfinityBackup(text);
+async function runLegacyImport(ctx: SettingsCtx, text: string, redraw: () => void): Promise<void> {
+  const parsed = parseLegacyBackup(text);
   if (!parsed.ok || !parsed.data) {
     openDialog({
-      title: 'Could not read this Infinity backup',
+      title: 'Could not read this legacy backup',
       lede: parsed.error ?? 'The file could not be read.',
       actions: [{ label: 'Close', kind: 'ghost', onClick: () => undefined }],
     });
@@ -597,7 +597,7 @@ async function runInfinityImport(ctx: SettingsCtx, text: string, redraw: () => v
         : null,
     );
     openDialog({
-      title: 'Import Infinity backup',
+      title: 'Import a legacy backup',
       body,
       actions: hasData
         ? [
@@ -614,7 +614,7 @@ async function runInfinityImport(ctx: SettingsCtx, text: string, redraw: () => v
   });
   if (!choice) return;
 
-  const { doc: next, report } = applyInfinityImport(parsed.data, doc, choice.mode);
+  const { doc: next, report } = applyLegacyImport(parsed.data, doc, choice.mode);
   await ctx.replaceDoc(next);
   ctx.rerenderAll();
   redraw();
@@ -623,7 +623,7 @@ async function runInfinityImport(ctx: SettingsCtx, text: string, redraw: () => v
     const total = parsed.data.dials.filter((d) => d.sourceIconUrl).length;
     if (total > 0) {
       toast(`Downloading ${total} icon${total === 1 ? '' : 's'}…`);
-      const withIcons = await attachInfinityIcons(next, parsed.data, report);
+      const withIcons = await attachLegacyIcons(next, parsed.data, report);
       await ctx.replaceDoc(withIcons);
       ctx.rerenderAll();
       redraw();
@@ -663,7 +663,7 @@ export function showImportReport(report: ImportReport): void {
     : el('p', { class: 'hint', text: 'Icons linked in the backup were not downloaded. Dials use the browser favicon or a letter tile.' });
 
   const body = el('div', {},
-    el('p', { class: 'lede', text: `Mode: ${report.mode === 'replace' ? 'replaced this profile' : 'merged with existing data'}. ${report.pagesFlattened} Infinity grid page(s) flattened into one growing grid.` }),
+    el('p', { class: 'lede', text: `Mode: ${report.mode === 'replace' ? 'replaced this profile' : 'merged with existing data'}. ${report.pagesFlattened} imported grid page(s) flattened into one growing grid.` }),
     cells,
     expected
       ? el('p', { class: `hint${mismatch.length ? ' report-warn' : ''}`, text: mismatch.length ? `Count check against the documented sample: ${mismatch.join('; ')}.` : 'Counts match the documented sample (44 dials, 0 folders, 0 to-dos, 1 note).' })
@@ -673,7 +673,7 @@ export function showImportReport(report: ImportReport): void {
     iconLine,
     el('p', { class: 'hint', text: 'Wallpaper URLs from the backup are never fetched.' }),
   );
-  openDialog({ title: 'Infinity import report', body, wide: true, actions: [{ label: 'Done', kind: 'primary', onClick: () => undefined }] });
+  openDialog({ title: 'Legacy import report', body, wide: true, actions: [{ label: 'Done', kind: 'primary', onClick: () => undefined }] });
 }
 
 function cell(n: string, k: string): HTMLElement {

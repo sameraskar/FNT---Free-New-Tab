@@ -10,7 +10,7 @@ import type {
 import { letterColor } from './defaults';
 import { BUILTIN_ENGINES } from './engines';
 
-export interface ParsedInfinity {
+export interface ParsedLegacy {
   dials: Dial[];
   folders: Doc['folders'];
   todos: Todo[];
@@ -23,9 +23,9 @@ export interface ParsedInfinity {
   sampleCounts: { dials: number; folders: number; todos: number; notes: number };
 }
 
-export interface InfinityParseResult {
+export interface LegacyParseResult {
   ok: boolean;
-  data?: ParsedInfinity;
+  data?: ParsedLegacy;
   error?: string;
 }
 
@@ -53,7 +53,7 @@ function rgbaToHex(value: unknown): string | null {
 function mapSetting(
   path: string,
   apply: () => void,
-  skipped: ParsedInfinity['skipped'],
+  skipped: ParsedLegacy['skipped'],
   applied: string[],
   reason: string | null = null,
 ): void {
@@ -64,25 +64,25 @@ function mapSetting(
   }
 }
 
-export function parseInfinityBackup(raw: string): InfinityParseResult {
+export function parseLegacyBackup(raw: string): LegacyParseResult {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return { ok: false, error: 'That file is not valid JSON. Choose an .infinity backup exported by Infinity New Tab.' };
+    return { ok: false, error: 'That file is not valid JSON. Choose a backup exported from your previous new tab page.' };
   }
   if (!isObj(parsed)) return { ok: false, error: 'Backup root is not an object.' };
   if (parsed.version !== 'v2') {
-    return { ok: false, error: `Unsupported Infinity backup version: ${String(parsed.version)}. Expected v2.` };
+    return { ok: false, error: `Unsupported legacy backup version: ${String(parsed.version)}. Expected v2.` };
   }
   const data = parsed.data;
   if (!isObj(data) || !isObj(data.site) || !Array.isArray(data.site.sites)) {
-    return { ok: false, error: 'Backup is missing data.site.sites — this does not look like an Infinity backup.' };
+    return { ok: false, error: 'Backup is missing data.site.sites — this does not look like a supported legacy backup.' };
   }
 
   const dials: Dial[] = [];
   const folders: Doc['folders'] = [];
-  const skipped: ParsedInfinity['skipped'] = [];
+  const skipped: ParsedLegacy['skipped'] = [];
   const pages = data.site.sites.length;
 
   for (const page of data.site.sites) {
@@ -167,7 +167,7 @@ export function parseInfinityBackup(raw: string): InfinityParseResult {
   if (weatherList.length > 0) {
     skipped.push({
       group: 'weather',
-      detail: `${weatherList.length} saved city/cities skipped: Infinity stores a vendor city id (not coordinates), and this extension never calls a vendor weather service. Add the city again in the Weather panel.`,
+      detail: `${weatherList.length} saved city/cities skipped: the old extension stores a vendor city id (not coordinates), and this extension never calls a vendor weather service. Add the city again in the Weather panel.`,
     });
   }
 
@@ -281,8 +281,8 @@ export function parseInfinityBackup(raw: string): InfinityParseResult {
   };
 }
 
-export function applyInfinityImport(
-  parsed: ParsedInfinity,
+export function applyLegacyImport(
+  parsed: ParsedLegacy,
   base: Doc,
   mode: 'replace' | 'merge',
 ): { doc: Doc; report: ImportReport } {
@@ -327,7 +327,7 @@ export function applyInfinityImport(
   }
 
   const report: ImportReport = {
-    source: 'infinity',
+    source: 'legacy',
     mode,
     dials: mode === 'replace' ? parsed.dials.length : parsed.dials.length - duplicatesSkipped,
     folders: parsed.folders.length,

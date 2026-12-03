@@ -19,5 +19,5 @@ First public release.
 - Sidebar visibility setting with always visible, auto-hide and hidden modes.
 - Weather through Open-Meteo with multiple saved cities, a five-day forecast, Celsius or Fahrenheit and 30 minute caching.
 - Backup export and import in the extension's own format, including optional AES-GCM encrypted export.
-- Importer for Infinity New Tab `.infinity` backups, with merge or replace, a count report, and optional one-time download of the backup's dial icons.
+- Importer for backups exported from another new tab page, with merge or replace, a count report, and optional one-time download of the backup's dial icons.
 - Chromium and Firefox builds from one TypeScript codebase, with honest Firefox limits for the management API and favicon service.

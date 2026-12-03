@@ -649,7 +649,7 @@
           "topUseful": false,
           "windmill": false,
           "pagin": false,
-          "hideInfinityAI": true,
+          "hideLegacyAI": true,
           "isShowHomepageBtn": true,
           "isHideIcp": true,
           "scaleSide": 0.85,
@@ -740,7 +740,7 @@
         "current": {
           "name": "Google",
           "uuid": "a22dcc25c75de3f58cb518e32c576865",
-          "logo": "https://infinity-permanent.infinitynewtab.com/infinity/search-add/google.png",
+          "logo": "https://legacy.example.com/search-add/google.png",
           "desc": "Google Search is a search engine developed by Google. It is the largest, most influential search engine on the internet",
           "types": [
             {
@@ -770,7 +770,7 @@
           {
             "name": "Google",
             "uuid": "a22dcc25c75de3f58cb518e32c576865",
-            "logo": "https://infinity-permanent.infinitynewtab.com/infinity/search-add/google.png",
+            "logo": "https://legacy.example.com/search-add/google.png",
             "desc": "Google Search is a search engine developed by Google. It is the largest, most influential search engine on the internet",
             "types": [
               {
@@ -799,52 +799,52 @@
           {
             "name": "DuckDuckGo",
             "uuid": "569CD6FB4F6502B918DB8B30EC235384",
-            "logo": "https://infinity-permanent.infinitynewtab.com/infinity/search-add/duckduckgo.png",
+            "logo": "https://legacy.example.com/search-add/duckduckgo.png",
             "desc": "DuckDuckGo focuses on importing contents from major Web 2.0 sites besides being a  traditional search engines The philosophy of the website is to respect users' privacy, promising not to monitor or document search contents.",
             "types": [
               {
                 "name": "Web",
-                "url": "https://duckduckgo.com/?isource=infinity&iname=duckduckgo&itype=web&q="
+                "url": "https://duckduckgo.com/?isource=legacy&iname=duckduckgo&itype=web&q="
               },
               {
                 "name": "Images",
-                "url": "https://duckduckgo.com/?isource=infinity&iname=duckduckgo&t=h_&dbexp=a&iax=1&ia=images&q="
+                "url": "https://duckduckgo.com/?isource=legacy&iname=duckduckgo&t=h_&dbexp=a&iax=1&ia=images&q="
               },
               {
                 "name": "News",
-                "url": "https://duckduckgo.com/?isource=infinity&iname=duckduckgo&t=h_&dbexp=a&ia=news&q="
+                "url": "https://duckduckgo.com/?isource=legacy&iname=duckduckgo&t=h_&dbexp=a&ia=news&q="
               },
               {
                 "name": "Video",
-                "url": "https://duckduckgo.com/?isource=infinity&iname=duckduckgo&t=h_&iax=1&ia=videos&q="
+                "url": "https://duckduckgo.com/?isource=legacy&iname=duckduckgo&t=h_&iax=1&ia=videos&q="
               }
             ]
           },
           {
             "name": "Bing",
             "uuid": "5a6afaa65c95a841f6149c4e1591a637",
-            "logo": "https://infinity-permanent.infinitynewtab.com/infinity/search-add/bing_new.png",
+            "logo": "https://legacy.example.com/search-add/bing_new.png",
             "desc": "Bing is a search engine developed by Microsoft",
             "types": [
               {
                 "name": "Web",
-                "url": "https://cn.bing.com/search?isource=infinity&iname=bing&itype=web&q="
+                "url": "https://cn.bing.com/search?isource=legacy&iname=bing&itype=web&q="
               },
               {
                 "name": "Images",
-                "url": "https://cn.bing.com/images/search?isource=infinity&iname=bing&q="
+                "url": "https://cn.bing.com/images/search?isource=legacy&iname=bing&q="
               },
               {
                 "name": "News",
-                "url": "https://global.bing.com/news/search?isource=infinity&iname=bing&q="
+                "url": "https://global.bing.com/news/search?isource=legacy&iname=bing&q="
               },
               {
                 "name": "Video",
-                "url": "https://cn.bing.com/videos/search?isource=infinity&iname=bing&q="
+                "url": "https://cn.bing.com/videos/search?isource=legacy&iname=bing&q="
               },
               {
                 "name": "Maps",
-                "url": "https://www.bing.com/ditu/?isource=infinity&iname=bing&q="
+                "url": "https://www.bing.com/ditu/?isource=legacy&iname=bing&q="
               }
             ]
           }

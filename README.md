@@ -10,7 +10,7 @@ A private, local-first new tab page. No account, no tracking, and your data neve
 
 Most new tab pages want an account, a sync service or a feed. Free New Tab does one job: it gives you a calm, fast start page that works entirely offline. Everything is bundled with the extension. There is no server of ours, no analytics, no telemetry and no remote code, and the network surface is deliberately tiny (listed in full below).
 
-If you are moving from Infinity New Tab, Settings can import a backup exported from it, so your dials, notes and icons come across. Nothing else about any other product is involved.
+If you are moving from another new tab page, Settings can import a backup exported from it, so your dials, notes and icons come across. Nothing else about any other product is involved.
 
 ## Features
 
@@ -21,7 +21,7 @@ If you are moving from Infinity New Tab, Settings can import a backup exported f
 - **Auto-hide sidebar**: the rail can be always visible, auto-hide behind a right-edge hot zone, or hidden, with the settings gear always reachable.
 - **Search**: 11 bundled search engines, an engine switcher beside the box, and custom engines via an `https://…/%s` template. No suggestions, so keystrokes stay on the page.
 - **Wallpapers**: original bundled images, gradients, solid colours, local uploads, plus blur, dark mask, daily change and random options. See [Wallpapers](#wallpapers).
-- **Backup**: export and import your own JSON backup, optionally encrypted with AES-GCM from a passphrase you choose, and import an Infinity New Tab `.infinity` backup, including its dial icons.
+- **Backup**: export and import your own JSON backup, optionally encrypted with AES-GCM from a passphrase you choose, and import a backup exported from another new tab page, including its dial icons.
 - **To-dos and notes**: stored locally, surviving browser restarts.
 
 ## Wallpapers
@@ -87,7 +87,7 @@ This is the complete list. Nothing else is contacted, ever.
 
 1. **Open-Meteo, weather only, and only after you add a city.** `geocoding-api.open-meteo.com` for city search and `api.open-meteo.com` for the forecast. Results are cached for 30 minutes. There is no geolocation, no weather request before you add a city, and no API key.
 2. **Favicon and apple-touch-icon probing.** For a dial you added, the page tries `/favicon.ico`, `/apple-touch-icon.png` and `/apple-touch-icon-precomposed.png` on that dial's own origin, loaded as images, then the browser's favicon service. If nothing resolves, the dial shows a letter tile. A dial's HTML is never fetched, so there are no CORS errors.
-3. **Icon downloads during a backup import.** If you choose an Infinity backup and leave the icon option ticked, the icon images whose links are written inside that file you selected are downloaded once and stored locally. Nothing is fetched in the background or on a schedule, and imported backups are never used to contact a vendor service.
+3. **Icon downloads during a backup import.** If you choose a legacy backup and leave the icon option ticked, the icon images whose links are written inside that file you selected are downloaded once and stored locally. Nothing is fetched in the background or on a schedule, and imported backups are never used to contact a vendor service.
 
 No analytics, no telemetry, no remote code, no CDN, no web fonts.
 

@@ -27,7 +27,7 @@ Features:
 - Original wallpapers, gradients, solid colours and local uploads, with blur, dark mask, daily change and random selection.
 - Weather after you add a city, using Open-Meteo with no location tracking.
 - Backup export and import in the extension's own format, with optional passphrase encryption.
-- Import of your dials, notes and icons from an Infinity New Tab backup file.
+- Import of your dials, notes and icons from a backup exported by another new tab page.
 
 Privacy in one line: the only network requests are a weather lookup after you add a city, favicon image loads from sites you added, and icon downloads from a backup you chose to import.
 
