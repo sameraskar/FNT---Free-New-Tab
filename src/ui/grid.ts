@@ -49,6 +49,9 @@ export function faviconHints(): Record<string, string | null> {
   const hints: Record<string, string | null> = {};
   let count = 0;
   for (const [url, src] of faviconCache) {
+    // A null is this session's failed probe, not a fact about the site: it must
+    // not be persisted, or the next boot would trust it and never re-probe.
+    if (src === null) continue;
     if (count >= 200) break;
     hints[url] = src;
     count += 1;
@@ -60,8 +63,32 @@ export function primeFaviconHints(hints: Record<string, string | null> | undefin
   if (!hints) return;
   for (const [url, src] of Object.entries(hints)) {
     if (typeof url !== 'string') continue;
-    if (typeof src === 'string' || src === null) faviconCache.set(url, src);
+    // Older snapshots may carry nulls from failed probes; ignoring them makes
+    // every boot retry a dial whose probe failed last time.
+    if (typeof src === 'string') faviconCache.set(url, src);
   }
+}
+
+/**
+ * Fills in tiles whose icon the snapshot trimmed but the authoritative document
+ * has: boot adopts the loaded document without a repaint when revisions match,
+ * so each affected tile is replaced in place, keeping its position and size.
+ */
+export function refreshDialTiles(container: HTMLElement, doc: Doc): number {
+  const style: DialStyle = doc.settings.dialStyle ?? 'icon';
+  const byId = new Map(doc.dials.map((d) => [d.id, d]));
+  let filled = 0;
+  for (const node of container.querySelectorAll<HTMLElement>('.dial[data-dial-id]')) {
+    const dial = byId.get(node.dataset.dialId ?? '');
+    const tile = node.querySelector<HTMLElement>('.dial-tile');
+    if (!dial || !tile) continue;
+    const wantsIcon = dial.iconType === 'upload' && typeof dial.iconData === 'string' && dial.iconData.length > 0;
+    const hasIcon = tile.querySelector('img') !== null;
+    if (!wantsIcon || hasIcon) continue;
+    node.replaceChildren(dialTile(dial, style), ...(node.querySelector('.dial-label') ? [node.querySelector('.dial-label')!] : []));
+    filled += 1;
+  }
+  return filled;
 }
 
 /** Paints a decoded image over the letter that is already in the tile. */

@@ -7,7 +7,7 @@ import { runBootSequence } from './data/boot-sequence';
 import { readBootSnapshot, writeBootSnapshot } from './data/snapshot';
 import { bootLog, logBootSummary, recordBootTimings } from './boot-timing';
 import { createSearch } from './ui/search';
-import { clearSkeleton, faviconHints, openDialEditor, primeFaviconHints, renderGrid, renderSkeleton, dialTile } from './ui/grid';
+import { clearSkeleton, faviconHints, openDialEditor, primeFaviconHints, refreshDialTiles, renderGrid, renderSkeleton, dialTile } from './ui/grid';
 import { openSettings } from './ui/settings';
 import { createRail } from './ui/panels';
 import { createWeatherPanel } from './ui/weather';
@@ -296,6 +296,9 @@ async function boot(): Promise<void> {
       },
       adopt: (doc) => {
         store.adopt(doc);
+        // A trimmed snapshot may have painted letter tiles for icons that exist
+        // in the authoritative document; fill those in without a repaint.
+        refreshDialTiles(gridEl, doc);
         writeBootSnapshot(doc, faviconHints());
       },
       showSkeleton: () => {
