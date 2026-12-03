@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Free New Tab — Infinity icon import: implementation and QA report</title>
+<title>Free New Tab — legacy backup icon import: implementation and QA report</title>
 <style>
   @page { size: A4; margin: 20mm 18mm 18mm; }
   :root {
@@ -67,8 +67,8 @@
 
 <header class="cover">
   <p class="kicker">Implementation &amp; QA report</p>
-  <h1>Infinity backup icons, downloaded once and stored locally</h1>
-  <p class="lede">Free New Tab now imports the tile images referenced by an Infinity backup — the <code>bgImage</code> links on <code>lh3.googleusercontent.com</code> — stores them in the browser, attaches them to existing dials on re-import, and embeds them in its own exports.</p>
+  <h1>Legacy backup icons, downloaded once and stored locally</h1>
+  <p class="lede">Free New Tab now imports the tile images referenced by a legacy backup — the <code>bgImage</code> links on <code>lh3.googleusercontent.com</code> — stores them in the browser, attaches them to existing dials on re-import, and embeds them in its own exports.</p>
   <div class="meta">
     <span>Project: Free New Tab</span>
     <span>Date: 2 December 2026</span>
@@ -78,7 +78,7 @@
 
 <section class="first">
   <h2>What the feature does</h2>
-  <p>Infinity does not embed icons in its backup file. Every dial carries a <code>bgImage</code> link of the form <code>https://lh3.googleusercontent.com/d/&lt;id&gt;</code>, including the custom icons the user uploaded to Infinity. The importer now reads those links and offers to fetch them once, during the user-initiated import.</p>
+  <p>The old new tab page does not embed icons in its backup file. Every dial carries a <code>bgImage</code> link of the form <code>https://lh3.googleusercontent.com/d/&lt;id&gt;</code>, including the custom icons the user had uploaded there. The importer now reads those links and offers to fetch them once, during the user-initiated import.</p>
 
   <div class="cards">
     <div class="card"><span class="n">4</span><span class="l">downloads in parallel</span></div>
@@ -132,11 +132,11 @@
   <ul>
     <li><code>tests/icon-import.test.mjs</code> (10 tests): limits; success stores and marks the dial; every failure mode falls back and is counted; oversized body without a Content-Length header; non-http scheme never requested; merge re-import attaches icons with zero duplicates across two passes; a user upload is kept; unticked means zero requests; pool stays at 4 with de-duplicated URLs; export round trip keeps data URLs and source links.</li>
     <li><code>tests/ui.test.mjs</code>: two end-to-end dialog tests drive a real file through the hidden input. Unticked — checkbox is checked by default, then no fetch at all and no downloaded icons. Ticked — 44 requests, 44 of 44 reported downloaded, no duplicate dials, and the grid renders <code>data:image/png;base64,…</code> images. Also asserts the About wording and the report's “Icons downloaded X of Y” line.</li>
-    <li><code>tests/infinity-import.test.mjs</code>: the old assertion that vendor icon URLs are never copied was replaced by the new contract — the link is recorded, no icon is stored and no request is made at parse time.</li>
+    <li><code>tests/legacy-import.test.mjs</code>: the old assertion that vendor icon URLs are never copied was replaced by the new contract — the link is recorded, no icon is stored and no request is made at parse time.</li>
   </ul>
 
   <h3>Real backup against the network</h3>
-  <p>The user's <code>samples/infinityBackup-2026-12-1.infinity</code> was imported through the real pipeline: <strong>44 of 44 icons downloaded in 5.4 s</strong>, each roughly 30–50 KB. A cold first run reached 8 of 44 because the sandbox's outbound proxy throttles parallel connections and 36 requests hit the 10 s timeout; individual retries succeeded, and the warm run fetched all 44. Timeouts are handled exactly as specified, so the cold run only cost those dials their pictures for that attempt.</p>
+  <p>The user's a personal backup file of the old page (kept out of the repository) was imported through the real pipeline: <strong>44 of 44 icons downloaded in 5.4 s</strong>, each roughly 30–50 KB. A cold first run reached 8 of 44 because the sandbox's outbound proxy throttles parallel connections and 36 requests hit the 10 s timeout; individual retries succeeded, and the warm run fetched all 44. Timeouts are handled exactly as specified, so the cold run only cost those dials their pictures for that attempt.</p>
 </section>
 
 <section>
@@ -155,7 +155,7 @@
 </section>
 
 <footer>
-  Free New Tab — implementation and QA report, 2 December 2026. Files: <code>src/data/icon-import.ts</code>, <code>src/data/infinity.ts</code>, <code>src/ui/settings.ts</code>, <code>src/ui/grid.ts</code>, <code>src/types.ts</code>, <code>src/data/doc.ts</code>, <code>tests/icon-import.test.mjs</code>, <code>tests/ui.test.mjs</code>.
+  Free New Tab — implementation and QA report, 2 December 2026. Files: <code>src/data/icon-import.ts</code>, <code>src/data/legacy.ts</code>, <code>src/ui/settings.ts</code>, <code>src/ui/grid.ts</code>, <code>src/types.ts</code>, <code>src/data/doc.ts</code>, <code>tests/icon-import.test.mjs</code>, <code>tests/ui.test.mjs</code>.
 </footer>
 
 </main>
