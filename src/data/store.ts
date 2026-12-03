@@ -105,7 +105,12 @@ export class DocStore {
   private listeners = new Set<(doc: Doc) => void>();
   private saveQueue: Promise<void> = Promise.resolve();
 
-  constructor(private adapter: StorageAdapter, initial?: Doc) {
+  constructor(
+    private adapter: StorageAdapter,
+    initial?: Doc,
+    /** Called after every successful write, including imports and factory resets. */
+    private onPersist?: (doc: Doc) => void,
+  ) {
     this.doc = initial ?? createDefaultDoc();
   }
 
@@ -118,6 +123,14 @@ export class DocStore {
     return this.doc;
   }
 
+  /**
+   * Takes the authoritative document into memory without writing or bumping the
+   * revision. Used to replace the boot snapshot with what storage returned.
+   */
+  adopt(doc: Doc): void {
+    this.doc = structuredClone(doc);
+  }
+
   async save(mutator: (doc: Doc) => void): Promise<Doc> {
     mutator(this.doc);
     this.doc.schemaVersion = SCHEMA_VERSION;
@@ -126,6 +139,7 @@ export class DocStore {
     const snapshot = structuredClone(this.doc);
     this.saveQueue = this.saveQueue.then(() => this.adapter.set(snapshot));
     await this.saveQueue;
+    this.persisted();
     this.listeners.forEach((l) => l(this.doc));
     return this.doc;
   }
@@ -135,8 +149,18 @@ export class DocStore {
     this.doc.revision += 1;
     this.doc.updatedAt = new Date().toISOString();
     await this.adapter.set(this.doc);
+    this.persisted();
     this.listeners.forEach((l) => l(this.doc));
     return this.doc;
+  }
+
+  /** Refreshes the derived first-paint cache; never allowed to break a save. */
+  private persisted(): void {
+    try {
+      this.onPersist?.(this.doc);
+    } catch {
+      /* the cache is optional */
+    }
   }
 
   async reset(): Promise<Doc> {

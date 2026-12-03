@@ -319,6 +319,19 @@ main { flex: 1; }
 }
 .dial-tile img { width: 58%; height: 58%; object-fit: contain; }
 .dial-tile .letter { font-size: calc(var(--icon-size, 64px) * 0.4); font-weight: 600; color: #fff; }
+/* Placeholder tiles: only shown when no snapshot exists and the load passed 1 s. */
+.dial-skeleton { pointer-events: none; }
+.dial-skeleton .dial-tile {
+  background: rgba(255, 255, 255, 0.06);
+  animation: fnt-skeleton-pulse 1.2s ease-in-out infinite;
+}
+@keyframes fnt-skeleton-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dial-skeleton .dial-tile { animation: none; }
+}
 .dial:not(.dial-folder):not(.dial-add) .dial-tile {
   background: transparent;
   border-color: transparent;

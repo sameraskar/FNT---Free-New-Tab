@@ -1,0 +1,116 @@
+import type { Doc } from '../types';
+import { APP_VERSION, SCHEMA_VERSION } from '../config';
+
+/**
+ * A derived, synchronously readable cache of the last persisted document.
+ *
+ * It exists only so the first frame can paint the real grid before
+ * chrome.storage.local answers. It is never read as an authority: boot always
+ * loads the real document and reconciles against it.
+ *
+ * localStorage is the only web storage that is synchronous and shared with the
+ * new tab document's own origin, so it is the only place a first-paint read can
+ * come from. Its quota is a few megabytes; icons are the only large field, so
+ * the writer trims icon data (largest first) once the payload passes the budget.
+ */
+export const SNAPSHOT_KEY = 'fnt.snapshot.v1';
+/** Safe under the ~5 MB per-origin localStorage quota, in UTF-16 code units. */
+export const SNAPSHOT_MAX_CHARS = 2_000_000;
+
+export interface BootSnapshot {
+  appVersion: string;
+  schemaVersion: number;
+  savedAt: number;
+  doc: Doc;
+  /** Favicon sources resolved in the previous session, keyed by dial URL. */
+  iconHints: Record<string, string | null>;
+}
+
+function storage(): Storage | null {
+  try {
+    const s = (globalThis as { localStorage?: Storage }).localStorage;
+    return s ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Drops icon payloads until the serialised snapshot fits the budget. */
+export function fitToBudget(doc: Doc, maxChars = SNAPSHOT_MAX_CHARS): { doc: Doc; trimmed: number } {
+  const copy = structuredClone(doc);
+  const withIcons = copy.dials.filter((d) => typeof d.iconData === 'string' && d.iconData.length > 0);
+  let size = JSON.stringify(copy).length;
+  if (size <= maxChars) return { doc: copy, trimmed: 0 };
+  withIcons.sort((a, b) => (b.iconData?.length ?? 0) - (a.iconData?.length ?? 0));
+  let trimmed = 0;
+  for (const dial of withIcons) {
+    if (size <= maxChars) break;
+    const before = dial.iconData?.length ?? 0;
+    delete dial.iconData;
+    size -= before;
+    trimmed += 1;
+  }
+  return { doc: copy, trimmed };
+}
+
+export function isSnapshotValid(raw: unknown): raw is BootSnapshot {
+  if (!raw || typeof raw !== 'object') return false;
+  const s = raw as Partial<BootSnapshot>;
+  if (s.appVersion !== APP_VERSION) return false;
+  if (s.schemaVersion !== SCHEMA_VERSION) return false;
+  const doc = s.doc;
+  if (!doc || typeof doc !== 'object') return false;
+  if (doc.schemaVersion !== SCHEMA_VERSION) return false;
+  if (!Array.isArray(doc.dials) || !Array.isArray(doc.folders) || !doc.settings) return false;
+  return true;
+}
+
+export function readBootSnapshot(): { doc: Doc; iconHints: Record<string, string | null> } | null {
+  const s = storage();
+  if (!s) return null;
+  let parsed: unknown;
+  try {
+    const text = s.getItem(SNAPSHOT_KEY);
+    if (!text) return null;
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isSnapshotValid(parsed)) {
+    s.removeItem(SNAPSHOT_KEY);
+    return null;
+  }
+  const hints = parsed.iconHints && typeof parsed.iconHints === 'object' ? parsed.iconHints : {};
+  return { doc: parsed.doc, iconHints: hints };
+}
+
+export function writeBootSnapshot(
+  doc: Doc,
+  iconHints: Record<string, string | null> = {},
+): { written: boolean; chars: number; trimmed: number } {
+  const s = storage();
+  if (!s) return { written: false, chars: 0, trimmed: 0 };
+  const { doc: fitted, trimmed } = fitToBudget(doc);
+  const payload: BootSnapshot = {
+    appVersion: APP_VERSION,
+    schemaVersion: SCHEMA_VERSION,
+    savedAt: Date.now(),
+    doc: fitted,
+    iconHints,
+  };
+  const text = JSON.stringify(payload);
+  try {
+    s.setItem(SNAPSHOT_KEY, text);
+    return { written: true, chars: text.length, trimmed };
+  } catch {
+    // Quota or a disabled store: drop the snapshot rather than grow it.
+    try { s.removeItem(SNAPSHOT_KEY); } catch { /* ignore */ }
+    return { written: false, chars: text.length, trimmed };
+  }
+}
+
+export function clearBootSnapshot(): void {
+  const s = storage();
+  if (!s) return;
+  try { s.removeItem(SNAPSHOT_KEY); } catch { /* ignore */ }
+}

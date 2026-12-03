@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Free New Tab — Startup Performance</title>
+<style>
+  :root { --ink:#1c2330; --muted:#5b6577; --line:#dde3ec; --accent:#2b6cb0; --good:#1d7a46; --bad:#b4342c; }
+  * { box-sizing: border-box; }
+  body { font: 15px/1.55 Georgia, 'Times New Roman', serif; color: var(--ink); max-width: 860px; margin: 40px auto; padding: 0 24px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 19px; margin: 28px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+  p.meta { color: var(--muted); font-size: 13px; margin: 0 0 24px; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; font-family: 'Segoe UI', system-ui, sans-serif; font-size: 13.5px; }
+  th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
+  th { background: #f2f5fa; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .good { color: var(--good); font-weight: 600; }
+  .bad { color: var(--bad); font-weight: 600; }
+  code { font: 12.5px/1.4 Consolas, monospace; background: #f2f5fa; padding: 1px 4px; border-radius: 3px; }
+  ul { padding-left: 22px; }
+  li { margin: 4px 0; }
+  .callout { border-left: 3px solid var(--accent); background: #f4f8fd; padding: 10px 14px; margin: 14px 0; }
+  footer { margin-top: 32px; color: var(--muted); font-size: 12.5px; border-top: 1px solid var(--line); padding-top: 10px; }
+  @media print { body { margin: 12mm; max-width: none; } h2 { break-after: avoid; } table { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<h1>Free New Tab — Startup Performance</h1>
+<p class="meta">Report of the startup-path analysis and fix · 2026-12-03 · All measurements from this run</p>
+
+<h2>Problem</h2>
+<p>On a new tab a "Loading your grid…" message was visible before the dials appeared, and on a busy
+machine icons took noticeably long. Once loaded, everything was smooth — so the cost was all in the boot path.</p>
+
+<h2>Causes found</h2>
+<ul>
+  <li><strong>Everything waited on storage.</strong> <code>boot()</code> in <code>src/app.ts</code> inserted the
+  loading message and then awaited <code>DocStore.load()</code> — a <code>chrome.storage.local.get</code> — before
+  rendering anything. First paint tracked storage latency one-to-one (137&nbsp;ms at 0&nbsp;ms simulated delay,
+  524&nbsp;ms at 400&nbsp;ms).</li>
+  <li><strong>Chained behind the same await:</strong> search box creation, rail construction (all rail buttons and
+  wiring), theme application and the wallpaper load. None of it is needed for the first frame.</li>
+  <li><strong>Icons blocked their tiles.</strong> Tiles showed a blank square until a favicon resolved, and every
+  boot re-probed candidate favicon URLs over the network, with no memory of which URL had won last time.</li>
+</ul>
+
+<h2>Fix</h2>
+<ul>
+  <li><code>src/data/snapshot.ts</code> (new) — a derived snapshot in <code>localStorage</code>
+  (<code>fnt.snapshot.v1</code>): last document plus resolved favicon hints, version-guarded on app and schema
+  version, icon payloads trimmed largest-first to a 2&nbsp;MB character budget. localStorage was chosen because it is
+  the only synchronous storage on the extension origin. It is never a second source of truth: the
+  <code>DocStore</code> <code>onPersist</code> hook rewrites it on every save, import (replace) and factory reset.</li>
+  <li><code>src/data/boot-sequence.ts</code> (new) — paint the snapshot immediately → await the authoritative
+  document → adopt it without repainting when revisions match, repaint once when they differ. The skeleton arms only
+  when no snapshot exists, after 1000&nbsp;ms.</li>
+  <li><code>src/app.ts</code> — the loading text is gone. Rail construction, settings wiring and keyboard shortcuts
+  run in <code>requestIdleCallback</code> after first paint; saves are gated until the authoritative document is in
+  memory; a failed storage read keeps the snapshot on screen instead of a dead end.</li>
+  <li><code>src/ui/grid.ts</code> — tiles paint their letter at final size instantly; icons decode asynchronously
+  (<code>decoding="async"</code>) and fill their own tile on load, moving nothing. Favicon hints seed the cache so
+  the next boot skips re-probing.</li>
+  <li><code>src/boot-timing.ts</code> (new) — with <code>localStorage.fntDebug = "1"</code>, the console logs
+  <code>[fnt] boot:</code> first-paint and full-load timings; they are also on
+  <code>&lt;html data-boot-first-paint&gt;</code>. Local console only, no network.</li>
+  <li><code>src/styles.css</code> — the skeleton is a pulsing grid of empty tiles, static under
+  <code>prefers-reduced-motion</code>.</li>
+</ul>
+
+<h2>Measured</h2>
+<p>jsdom harness with a simulated <code>chrome.storage.local</code> delay, 12 dials, run before and after the change
+in the same environment. These are simulated numbers, not real browser paint timings.</p>
+<table>
+  <tr><th>Storage delay</th><th class="num">Before: first dial</th><th class="num">After: first dial (warm)</th><th class="num">After: full load</th></tr>
+  <tr><td>0 ms</td><td class="num">137 ms</td><td class="num good">46 ms</td><td class="num">53 ms</td></tr>
+  <tr><td>60 ms</td><td class="num">184 ms</td><td class="num good">53 ms</td><td class="num">122 ms</td></tr>
+  <tr><td>150 ms</td><td class="num">274 ms</td><td class="num good">45 ms</td><td class="num">203 ms</td></tr>
+  <tr><td>400 ms</td><td class="num">524 ms</td><td class="num good">49 ms</td><td class="num">455 ms</td></tr>
+</table>
+<p>The warm path is flat at ~45–55&nbsp;ms regardless of storage speed. A cold first run (no snapshot yet) still pays
+storage latency once (55/97/205/453&nbsp;ms) but shows real dials, no loading text. With no snapshot and a
+1500&nbsp;ms storage delay, the skeleton appeared at 1057&nbsp;ms and the real grid replaced it at 1558&nbsp;ms —
+skeleton after the 1&nbsp;s rule, empty tiles, no text.</p>
+
+<h2>Verification</h2>
+<ul>
+  <li><code>npm run typecheck</code> — exit 0, no diagnostics.</li>
+  <li><code>npm test</code> — 79 tests, 79 pass, 0 fail (12 new: snapshot round-trip, invalidation on schema and app
+  version change, refresh on import/reset/save, budget trimming, snapshot-paints-before-load, skeleton timing rules).</li>
+  <li><code>npm run build</code> — chromium 232.7&nbsp;KB unpacked / 72.0&nbsp;KB zipped; firefox 232.9 / 72.1&nbsp;KB
+  (before: 219.2 / 66.8&nbsp;KB — the growth is the snapshot and boot modules).</li>
+  <li>No schema, storage key, permission, identity or feature-behaviour change.</li>
+</ul>
+
+<div class="callout"><strong>To verify on your own machine:</strong> run
+<code>localStorage.setItem('fntDebug','1')</code> in the new tab's devtools console, then open a new tab and read the
+<code>[fnt] boot:</code> line. First open after the update is cold; every later one should be ~45–55&nbsp;ms to first paint.</div>
+
+<h2>Open items</h2>
+<ul>
+  <li>Real-browser confirmation of the timings (the jsdom numbers above are simulated).</li>
+  <li>The new skeleton styles were not rendered in a live browser here; they are covered by jsdom UI tests only.</li>
+</ul>
+
+<footer>Free New Tab · startup performance report · generated 2026-12-03</footer>
+</body>
+</html>

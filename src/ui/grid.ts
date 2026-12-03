@@ -41,40 +41,72 @@ export function clearFaviconCache(): void {
   faviconCache.clear();
 }
 
-function paintFavicon(tile: HTMLElement, dial: Dial, mode: DialStyle): void {
-  const cached = faviconCache.get(dial.url);
-  if (cached === null) {
-    renderLetter(tile, dial, mode);
-    return;
+/**
+ * Resolved favicon sources learned this session, cached in the boot snapshot so
+ * the next start can use the winning URL directly instead of re-probing.
+ */
+export function faviconHints(): Record<string, string | null> {
+  const hints: Record<string, string | null> = {};
+  let count = 0;
+  for (const [url, src] of faviconCache) {
+    if (count >= 200) break;
+    hints[url] = src;
+    count += 1;
   }
-  const start = cached ?? initialIconSrc(dial.url);
-  if (!start) {
-    renderLetter(tile, dial, mode);
-    return;
+  return hints;
+}
+
+export function primeFaviconHints(hints: Record<string, string | null> | undefined): void {
+  if (!hints) return;
+  for (const [url, src] of Object.entries(hints)) {
+    if (typeof url !== 'string') continue;
+    if (typeof src === 'string' || src === null) faviconCache.set(url, src);
   }
-  const img = el('img', { src: start, alt: '', draggable: 'false' });
-  tile.classList.remove('tile-letter');
+}
+
+/** Paints a decoded image over the letter that is already in the tile. */
+function swapInIcon(tile: HTMLElement, src: string, dial: Dial, mode: DialStyle): void {
+  const img = el('img', { src, alt: '', draggable: 'false', decoding: 'async' });
   img.addEventListener(
-    'error',
+    'load',
     () => {
-      void resolveDialIcon(dial.url).then((resolved) => {
-        faviconCache.set(dial.url, resolved);
-        if (!tile.isConnected) return;
-        if (resolved) {
-          tile.classList.remove('tile-letter');
-          tile.replaceChildren(el('img', { src: resolved, alt: '', draggable: 'false' }));
-        } else renderLetter(tile, dial, mode);
-      });
+      if (!tile.isConnected) return;
+      tile.classList.remove('tile-letter');
+      tile.replaceChildren(img);
     },
     { once: true },
   );
-  tile.append(img);
+  img.addEventListener(
+    'error',
+    () =>
+      void resolveDialIcon(dial.url).then((resolved) => {
+        faviconCache.set(dial.url, resolved);
+        if (!tile.isConnected) return;
+        if (resolved && resolved !== src) swapInIcon(tile, resolved, dial, mode);
+        else if (!tile.querySelector('img')) renderLetter(tile, dial, mode);
+      }),
+    { once: true },
+  );
+}
+
+/**
+ * The tile is painted with its letter at final size immediately; the favicon
+ * decodes off the main thread and fills the same tile when it arrives, so a
+ * slow or failing icon never leaves a blank tile or moves its neighbours.
+ */
+function paintFavicon(tile: HTMLElement, dial: Dial, mode: DialStyle): void {
+  renderLetter(tile, dial, mode);
+  const cached = faviconCache.get(dial.url);
+  if (cached === null) return;
+  const start = cached ?? initialIconSrc(dial.url);
+  if (!start) return;
+  swapInIcon(tile, start, dial, mode);
 }
 
 export function dialTile(dial: Dial, mode: DialStyle = 'icon'): HTMLElement {
   if (dial.iconType === 'upload' && dial.iconData) {
     const tile = el('div', { class: 'dial-tile', 'aria-hidden': 'true' });
-    tile.append(el('img', { src: dial.iconData, alt: '', draggable: 'false' }));
+    tile.append(el('img', { src: dial.iconData, alt: '', draggable: 'false', decoding: 'async' }));
     return tile;
   }
   if (dial.iconType === 'favicon') {
@@ -265,6 +297,19 @@ function renderDots(container: HTMLElement, pageCount: number, page: number, ctx
     });
     host.append(dot);
   }
+}
+
+/** Neutral placeholder tiles shown only when no snapshot exists and the load is slow. */
+export function renderSkeleton(container: HTMLElement, tiles: number): void {
+  container.dataset.skeleton = 'true';
+  for (let i = 0; i < Math.max(0, tiles); i += 1) {
+    container.append(el('div', { class: 'dial dial-skeleton', 'aria-hidden': 'true' }, el('div', { class: 'dial-tile' })));
+  }
+}
+
+export function clearSkeleton(container: HTMLElement): void {
+  container.querySelectorAll('.dial-skeleton').forEach((node) => node.remove());
+  delete container.dataset.skeleton;
 }
 
 export function renderGrid(container: HTMLElement, ctx: GridContext): void {

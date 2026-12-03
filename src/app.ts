@@ -1,9 +1,13 @@
 import type { Dial, Doc, Folder } from './types';
 import { APP_NAME } from './config';
 import { createStorage, DocStore } from './data/store';
+import { createDefaultDoc } from './data/defaults';
 import { addFolder, deleteFolder, moveDial } from './data/ops';
+import { runBootSequence } from './data/boot-sequence';
+import { readBootSnapshot, writeBootSnapshot } from './data/snapshot';
+import { bootLog, logBootSummary, recordBootTimings } from './boot-timing';
 import { createSearch } from './ui/search';
-import { openDialEditor, renderGrid, dialTile } from './ui/grid';
+import { clearSkeleton, faviconHints, openDialEditor, primeFaviconHints, renderGrid, renderSkeleton, dialTile } from './ui/grid';
 import { openSettings } from './ui/settings';
 import { createRail } from './ui/panels';
 import { createWeatherPanel } from './ui/weather';
@@ -28,10 +32,12 @@ function applyTheme(): void {
 }
 
 function mutate(fn: (doc: Doc) => void, message?: string): Promise<void> {
-  return store.save(fn).then(() => {
-    rerender();
-    if (message) void import('./ui/dom').then(({ toast }) => toast(message));
-  });
+  return bootGate
+    .then(() => store.save(fn))
+    .then(() => {
+      rerender();
+      if (message) void import('./ui/dom').then(({ toast }) => toast(message));
+    });
 }
 
 function rerender(): void {
@@ -47,6 +53,9 @@ const adapter = createStorage();
 
 let search: ReturnType<typeof createSearch> | null = null;
 let rail: ReturnType<typeof createRail> | null = null;
+/** Held until the authoritative document is in memory, so a save can never overwrite it. */
+let bootGate: Promise<void> = Promise.resolve();
+let releaseBoot: () => void = () => undefined;
 
 function openDialEditorFromGrid(): void {
   openDialEditor(null, gridCtx);
@@ -233,15 +242,81 @@ function openSettingsPanel(): void {
   });
 }
 
+/** Defers non-grid wiring until after the first frame, so it cannot delay paint. */
+function afterPaint(fn: () => void): void {
+  const g = globalThis as {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  };
+  if (typeof g.requestIdleCallback === 'function') g.requestIdleCallback(fn, { timeout: 300 });
+  else setTimeout(fn, 0);
+}
+
 async function boot(): Promise<void> {
   buildShell();
-  const grid = document.getElementById('grid')!;
-  grid.append(el('p', { class: 'empty-state', text: 'Loading your grid…' }));
+  const gridEl = document.getElementById('grid')!;
+  const snapshot = readBootSnapshot();
+  store = new DocStore(adapter, snapshot?.doc ?? createDefaultDoc(), (doc) => {
+    // Derived cache, refreshed on every save, import (replace) and reset.
+    writeBootSnapshot(doc, faviconHints());
+  });
+  if (snapshot) primeFaviconHints(snapshot.iconHints);
+  bootGate = new Promise<void>((resolve) => { releaseBoot = resolve; });
+  store.subscribe(() => void notifyBackground('todos:changed'));
 
+  let searchWired = false;
+  const ensureSearch = () => {
+    if (searchWired) return;
+    searchWired = true;
+    search = createSearch(
+      () => store.get().settings,
+      async (id) => { await mutate((d) => { d.settings.searchEngineId = id; }); },
+    );
+    document.getElementById('search-slot')!.append(search.element);
+  };
+
+  const skeletonTiles = () => {
+    const s = createDefaultDoc().settings;
+    return s.columns * s.rows;
+  };
+
+  let outcome;
   try {
-    store = await DocStore.load(adapter);
+    outcome = await runBootSequence({
+      readSnapshot: () => snapshot?.doc ?? null,
+      loadAuthoritative: async () => (await adapter.get()) ?? createDefaultDoc(),
+      render: (doc, source) => {
+        store.adopt(doc);
+        applyTheme();
+        renderGrid(gridEl, gridCtx);
+        gridEl.setAttribute('aria-busy', 'false');
+        ensureSearch();
+        void applyWallpaper(store.get().settings, adapter);
+        // Seed the cache for the next cold start (a snapshot already equals the doc).
+        if (source === 'authoritative') writeBootSnapshot(doc, faviconHints());
+      },
+      adopt: (doc) => {
+        store.adopt(doc);
+        writeBootSnapshot(doc, faviconHints());
+      },
+      showSkeleton: () => {
+        renderSkeleton(gridEl, skeletonTiles());
+        gridEl.setAttribute('aria-busy', 'true');
+      },
+      hideSkeleton: () => {
+        clearSkeleton(gridEl);
+        gridEl.setAttribute('aria-busy', 'false');
+      },
+      log: bootLog,
+    });
   } catch (err) {
-    grid.replaceChildren(
+    releaseBoot();
+    if (gridEl.querySelector('.dial')) {
+      // The snapshot already painted a usable page; keep it instead of a dead end.
+      void import('./ui/dom').then(({ toast }) => toast('Could not read local data; showing the last saved view.'));
+      console.warn('[fnt] authoritative load failed:', err);
+      return;
+    }
+    gridEl.replaceChildren(
       el('div', { class: 'empty-state', role: 'alert' },
         el('p', { text: `Could not read local data: ${(err as Error).message}` }),
         el('button', {
@@ -252,49 +327,49 @@ async function boot(): Promise<void> {
     return;
   }
 
-  search = createSearch(
-    () => store.get().settings,
-    async (id) => { await mutate((d) => { d.settings.searchEngineId = id; }); },
-  );
-  document.getElementById('search-slot')!.append(search.element);
-
   const weatherPanel = createWeatherPanel({
     getDoc: () => store.get(),
     mutate,
   });
+  releaseBoot();
 
-  rail = createRail(
-    {
-      getDoc: () => store.get(),
-      mutate,
-      openWeather: () => weatherPanel(),
-    },
-    document.body,
-    () => openSettingsPanel(),
-  );
+  // Everything below needs the loaded document but not the first frame: rail,
+  // settings wiring and listener hookup run after paint. Panel data itself loads
+  // when a panel is first opened, and weather only when its panel is opened.
+  afterPaint(() => {
+    rail = createRail(
+      {
+        getDoc: () => store.get(),
+        mutate,
+        openWeather: () => weatherPanel(),
+      },
+      document.body,
+      () => openSettingsPanel(),
+    );
+    rail.refresh();
+    rail.applyMode();
 
-  // keyboard shortcuts
-  document.addEventListener('keydown', (e) => {
-    const target = e.target as HTMLElement;
-    const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable;
-    if (typing) return;
-    if (e.key === '/') {
-      e.preventDefault();
-      search?.focus();
-    } else if (e.key.toLowerCase() === 'n' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      e.preventDefault();
-      gridCtx.addDial();
+    document.addEventListener('keydown', (e) => {
+      const target = e.target as HTMLElement;
+      const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable;
+      if (typing) return;
+      if (e.key === '/') {
+        e.preventDefault();
+        search?.focus();
+      } else if (e.key.toLowerCase() === 'n' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        gridCtx.addDial();
+      }
+    });
+
+    recordBootTimings(outcome);
+    logBootSummary(outcome);
+
+    if (document.documentElement.dataset.readyFlag !== '1') {
+      document.documentElement.dataset.readyFlag = '1';
+      document.documentElement.dataset.appReady = 'true';
     }
   });
-
-  grid.setAttribute('aria-busy', 'false');
-  rerender();
-  store.subscribe(() => void notifyBackground('todos:changed'));
-
-  if (document.documentElement.dataset.readyFlag !== '1') {
-    document.documentElement.dataset.readyFlag = '1';
-    document.documentElement.dataset.appReady = 'true';
-  }
 }
 
 void boot();
