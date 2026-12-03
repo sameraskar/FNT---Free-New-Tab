@@ -702,3 +702,44 @@ test('a solid colour wallpaper renders flat: no gradient layer above the chosen 
   assert.match(layer.style.backgroundImage, /url\(/, 'preset layer still paints its image');
   assert.notEqual(flatDom.window.getComputedStyle(glow).display, 'none', 'glow still renders for non-flat wallpapers');
 });
+
+test('the dark theme styles native form chrome: color-scheme plus readable select options', () => {
+  const rootBlock = css.match(/:root\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(
+    rootBlock,
+    /color-scheme:\s*dark/,
+    'the theme declares color-scheme: dark so opened select lists and other native chrome render dark',
+  );
+
+  const selectBlock = css.match(/\.select\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(selectBlock, /color-scheme:\s*inherit/, 'the select follows the document colour scheme');
+
+  const optionBlock = css.match(/\.select option\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(optionBlock, /background-color:\s*var\(--surface-solid\)/, 'options paint an explicit dark background');
+  assert.match(optionBlock, /color:\s*var\(--fg\)/, 'options paint explicit light text');
+
+  // The token pair those rules point at must be readable and in the right direction.
+  const token = (name) => {
+    const found = rootBlock.match(new RegExp(`${name}\\s*:\\s*(#[0-9a-fA-F]{6})\\b`));
+    assert.ok(found, `${name} is defined as a hex colour in :root`);
+    return found[1];
+  };
+  const luminance = (hex) => {
+    const channels = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+    const [r, g, b] = channels.map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const bgLum = luminance(token('--surface-solid'));
+  const fgLum = luminance(token('--fg'));
+  assert.ok(bgLum < 0.2, 'the option background token is dark');
+  const ratio = (Math.max(bgLum, fgLum) + 0.05) / (Math.min(bgLum, fgLum) + 0.05);
+  assert.ok(ratio >= 4.5, `option text contrast is ${ratio.toFixed(2)}:1, at least 4.5:1`);
+
+  // Every native select in the UI must use the themed class, or none of the above reaches it.
+  for (const file of ['../src/ui/settings.ts', '../src/ui/grid.ts', '../src/app.ts']) {
+    const source = readFileSync(new URL(file, import.meta.url), 'utf8');
+    for (const call of source.matchAll(/el\('select'[^\n]*/g)) {
+      assert.match(call[0], /class: 'select'/, `a native select is unthemed in ${file}: ${call[0]}`);
+    }
+  }
+});
