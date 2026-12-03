@@ -87,6 +87,10 @@ button {
     radial-gradient(900px 500px at 90% 110%, rgba(79, 141, 247, 0.06), transparent 70%);
   pointer-events: none;
 }
+/* A solid colour wallpaper stays flat: no gradient layer may sit on top of it. */
+#wallpaper[data-wallpaper-flat="true"] .wp-glow {
+  display: none;
+}
 
 /* ---------- shell ---------- */
 @media (min-width: 721px) {

@@ -268,6 +268,13 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
     }));
   }
   const color = el('input', { type: 'color', value: wp.color, 'aria-label': 'Solid background colour', style: 'width:44px;height:30px;background:none;border:1px solid var(--line);border-radius:8px' });
+  const colorPreview = el('span', {
+    class: 'swatch',
+    'aria-hidden': 'true',
+    'data-role': 'color-preview',
+    style: `background:${wp.color};width:44px;height:30px`,
+    title: 'Flat colour preview',
+  });
   color.addEventListener('input', async () => {
     await setWallpaper(ctx, { mode: 'color', color: color.value });
     ctx.rerenderAll();
@@ -292,7 +299,7 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
     el('div', { class: 'setting-row' }, el('div', { text: 'Gradients' }), gradients),
     el('div', { class: 'setting-row' },
       el('div', {}, el('div', { text: 'Solid colour' })),
-      el('div', { class: 'control' }, color,
+      el('div', { class: 'control' }, colorPreview, color,
         el('button', { class: 'btn', type: 'button', text: 'Upload image', onclick: () => upload.click() }), upload)),
     rangeRow('Blur', wp.blur, 0, 40, 1, (v) => `${v}px`, async (v) => { await setWallpaper(ctx, { blur: v }); ctx.rerenderAll(); }),
     rangeRow('Dark mask', wp.dim, 0, 80, 1, (v) => `${v}%`, async (v) => { await setWallpaper(ctx, { dim: v }); ctx.rerenderAll(); }),

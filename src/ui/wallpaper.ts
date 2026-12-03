@@ -87,7 +87,10 @@ export async function applyWallpaper(settings: Settings, adapter: StorageAdapter
   const dim = root.querySelector<HTMLElement>('.wp-dim');
   if (!layer || !dim) return;
   const resolved = await resolveWallpaperBackground(settings, adapter);
-  layer.style.backgroundImage = resolved.image ?? 'none';
+  const flatColor = !resolved.image;
+  root.dataset.wallpaperMode = settings.wallpaper.mode;
+  root.dataset.wallpaperFlat = String(flatColor);
+  layer.style.backgroundImage = flatColor ? 'none' : (resolved.image as string);
   layer.style.backgroundColor = resolved.color ?? '#121417';
   layer.style.filter = settings.wallpaper.blur > 0 ? `blur(${settings.wallpaper.blur}px)` : 'none';
   dim.style.opacity = String(settings.wallpaper.dim / 100);

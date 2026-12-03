@@ -645,3 +645,60 @@ test('Hidden removes the rail, hot zone and summon button while keeping Settings
 test('no console or jsdom errors during the desktop and mobile scenarios', () => {
   assert.deepEqual(consoleErrors, [], consoleErrors.join('\n'));
 });
+
+test('a solid colour wallpaper renders flat: no gradient layer above the chosen colour', async () => {
+  const { applyWallpaper } = await import('../.test-build/ui/wallpaper.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const flatDom = new JSDOM(
+    `<!doctype html><html><head><style>${css}</style></head><body>
+      <div id="wallpaper" aria-hidden="true">
+        <div class="wp-layer"></div>
+        <div class="wp-dim"></div>
+        <div class="wp-glow"></div>
+      </div>
+    </body></html>`,
+    { pretendToBeVisual: true },
+  );
+  const flatDoc = flatDom.window.document;
+  const layer = flatDoc.querySelector('.wp-layer');
+  const glow = flatDoc.querySelector('.wp-glow');
+  const settings = createDefaultDoc().settings;
+  settings.wallpaper.mode = 'color';
+  settings.wallpaper.color = '#1b1b1b';
+  settings.wallpaper.dim = 30;
+  settings.wallpaper.blur = 0;
+
+  const prevDocument = globalThis.document;
+  globalThis.document = flatDoc;
+  try {
+    await applyWallpaper(settings, { getBlob: async () => null });
+  } finally {
+    globalThis.document = prevDocument;
+  }
+
+  assert.equal(layer.style.backgroundImage, 'none', 'colour layer assigns no background image');
+  assert.equal(/gradient/i.test(layer.style.backgroundImage), false, 'no gradient in the wallpaper layer');
+  assert.equal(flatDom.window.getComputedStyle(layer).backgroundImage, 'none', 'no gradient computed on the layer');
+  assert.equal(
+    flatDom.window.getComputedStyle(layer).backgroundColor,
+    'rgb(27, 27, 27)',
+    'layer paints exactly the chosen colour',
+  );
+  assert.equal(
+    flatDom.window.getComputedStyle(glow).display,
+    'none',
+    'the radial-gradient glow layer does not render over a solid colour',
+  );
+
+  // Other wallpaper types keep their gradient behaviour.
+  settings.wallpaper.mode = 'preset';
+  globalThis.document = flatDoc;
+  try {
+    await applyWallpaper(settings, { getBlob: async () => null });
+  } finally {
+    globalThis.document = prevDocument;
+  }
+  assert.equal(/gradient/i.test(layer.style.backgroundImage), false, 'preset uses a bundled image, not a gradient');
+  assert.match(layer.style.backgroundImage, /url\(/, 'preset layer still paints its image');
+  assert.notEqual(flatDom.window.getComputedStyle(glow).display, 'none', 'glow still renders for non-flat wallpapers');
+});
