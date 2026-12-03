@@ -13,6 +13,14 @@ const SHORT_NAME = configSource.match(/APP_SHORT_NAME = '([^']+)'/)?.[1] ?? APP_
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 const APP_VERSION = pkg.version;
 
+// Single source for the Firefox identity: the gecko id and the data collection
+// declaration are written from here, so both stay consistent.
+const GECKO = {
+  id: 'freenewtab@example.com',
+  strict_min_version: '115.0',
+  data_collection_permissions: { required: ['none'] },
+};
+
 function manifestFor(browser) {
   const base = {
     manifest_version: 3,
@@ -39,7 +47,7 @@ function manifestFor(browser) {
     base.optional_permissions = ['bookmarks', 'history', 'management'];
     base.background = { scripts: ['background.js'] };
     base.browser_specific_settings = {
-      gecko: { id: 'freenewtab@example.com', strict_min_version: '115.0' },
+      gecko: { ...GECKO, data_collection_permissions: { required: [...GECKO.data_collection_permissions.required] } },
     };
   }
   return base;
