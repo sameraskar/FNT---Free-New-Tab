@@ -4,6 +4,13 @@ All notable changes to Free New Tab are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-03
+
+### Changed
+
+- Faster startup: the real dial grid paints immediately from a local snapshot of the last known state, with no loading message and no await on extension storage before the first paint. The authoritative document then loads and is reconciled in place.
+- Naming cleanup across the codebase and documentation: the backup importer, its tests, fixture and docs now use neutral names, and user-facing text describes importing a backup exported from another new tab page.
+
 ## [1.0.0] - 2026-12-03
 
 First public release.
