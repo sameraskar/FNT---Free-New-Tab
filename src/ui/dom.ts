@@ -8,7 +8,6 @@ export function el<K extends keyof HTMLElementTagNameMap>(
     if (value === undefined || value === null) continue;
     if (key === 'class') node.className = String(value);
     else if (key === 'text') node.textContent = String(value);
-    else if (key === 'html') node.innerHTML = String(value);
     else if (key.startsWith('on') && typeof value === 'function') {
       node.addEventListener(key.slice(2).toLowerCase(), value as EventListener);
     } else if (key === 'dataset' && typeof value === 'object') {
