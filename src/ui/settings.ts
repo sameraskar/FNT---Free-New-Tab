@@ -1,0 +1,675 @@
+import type { Doc, ImportReport, Settings } from '../types';
+import { APP_NAME, APP_VERSION } from '../config';
+import { BUILTIN_ENGINES, validateTemplate } from '../data/engines';
+import { exportDoc, importDoc } from '../data/backup';
+import { applyInfinityImport, parseInfinityBackup } from '../data/infinity';
+import { attachInfinityIcons, downloadIcons } from '../data/icon-import';
+import { deleteDial } from '../data/ops';
+import { downloadText } from '../platform/index';
+import { el, icon, openDialog, toast } from './dom';
+import {
+  GRADIENTS,
+  PRESETS,
+  compressImage,
+} from './wallpaper';
+import { clearWeatherCache } from './weather';
+import { clearFaviconCache } from './grid';
+import { clearIconCache, resolveDialIcon } from './icons';
+
+interface SettingsCtx {
+  getDoc: () => Doc;
+  mutate: (fn: (doc: Doc) => void, msg?: string) => Promise<void>;
+  replaceDoc: (doc: Doc) => Promise<void>;
+  reset: () => Promise<void>;
+  pickWallpaper: (file: File) => Promise<string>;
+  rerenderAll: () => void;
+  addDial: () => void;
+  newFolder: () => void;
+}
+
+export function openSettings(ctx: SettingsCtx): void {
+  const body = el('div', {});
+  const draw = () => {
+    body.replaceChildren();
+    const doc = ctx.getDoc();
+    const s = doc.settings;
+
+    body.append(
+      section('Appearance', [
+        styleRow(s.dialStyle, async (v) => {
+          await ctx.mutate((d) => { d.settings.dialStyle = v; });
+          ctx.rerenderAll();
+        }),
+        toggleRow('Show search box', s.showSearch, async (v) => {
+          await ctx.mutate((d) => { d.settings.showSearch = v; });
+          ctx.rerenderAll();
+        }),
+        toggleRow('Show dial labels', s.showLabels, async (v) => {
+          await ctx.mutate((d) => { d.settings.showLabels = v; });
+          ctx.rerenderAll();
+        }),
+        toggleRow('Rounded icon tiles', s.roundedIcons, async (v) => {
+          await ctx.mutate((d) => { d.settings.roundedIcons = v; });
+          ctx.rerenderAll();
+        }),
+        toggleRow('Hover glow', s.hoverGlow !== false, async (v) => {
+          await ctx.mutate((d) => { d.settings.hoverGlow = v; });
+          ctx.rerenderAll();
+        }, 'A blue glow behind the icon artwork on hover and keyboard focus.'),
+        sidebarRow(s.sidebarMode, async (v) => {
+          await ctx.mutate((d) => { d.settings.sidebarMode = v; });
+          ctx.rerenderAll();
+        }),
+        rangeRow('Icon size', s.iconSize, 40, 96, 2, (v) => `${v}px`, async (v) => {
+          await ctx.mutate((d) => { d.settings.iconSize = v; });
+          ctx.rerenderAll();
+        }),
+        el('div', { class: 'setting-row' },
+          el('div', {}, el('div', { text: 'Icons' }), el('div', { class: 'hint', text: 'Re-check favicon.ico, the apple-touch-icon paths and the browser favicon cache for every dial still showing a letter tile.' })),
+          el('button', {
+            class: 'btn',
+            type: 'button',
+            text: 'Refresh icons',
+            onclick: async (e: MouseEvent) => {
+              const btn = e.currentTarget as HTMLButtonElement;
+              btn.disabled = true;
+              btn.textContent = 'Refreshing…';
+              try {
+                clearFaviconCache();
+                clearIconCache();
+                const remote = ctx.getDoc().dials.filter((d) => d.sourceIconUrl && d.iconSource !== 'user');
+                const downloads = await downloadIcons(remote.map((d) => d.sourceIconUrl as string));
+                const restored = new Map<string, string>();
+                for (const dial of remote) {
+                  const result = downloads.get(dial.sourceIconUrl as string);
+                  if (result?.ok) restored.set(dial.id, result.dataUrl);
+                }
+                if (restored.size > 0) {
+                  await ctx.mutate((d) => {
+                    for (const dial of d.dials) {
+                      const data = restored.get(dial.id);
+                      if (!data) continue;
+                      dial.iconType = 'upload';
+                      dial.iconData = data;
+                      dial.iconSource = 'backup';
+                    }
+                  });
+                }
+                let fixed = 0;
+                let total = 0;
+                for (const dial of ctx.getDoc().dials) {
+                  if (dial.iconType === 'upload') continue;
+                  total += 1;
+                  if (await resolveDialIcon(dial.url)) fixed += 1;
+                }
+                ctx.rerenderAll();
+                toast(`Re-downloaded ${restored.size} backup icon${restored.size === 1 ? '' : 's'}; ${fixed + restored.size} of ${total + restored.size} dials now have an icon`);
+              } finally {
+                btn.disabled = false;
+                btn.textContent = 'Refresh icons';
+              }
+            },
+          })),
+      ]),
+      section('Grid', [
+        rangeRow('Columns', s.columns, 3, 10, 1, (v) => `${v}`, async (v) => {
+          await ctx.mutate((d) => { d.settings.columns = v; });
+          ctx.rerenderAll();
+        }),
+        rangeRow('Row gap', s.spacing, 8, 56, 2, (v) => `${v}px`, async (v) => {
+          await ctx.mutate((d) => { d.settings.spacing = v; });
+          ctx.rerenderAll();
+        }),
+        el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:4px 0 0', text: 'Dials flow across pages of columns × rows; use the dots at the bottom to change page. Rows sets how many dials fit on a page.' }),
+        el('div', { class: 'setting-row' },
+          el('div', {}, el('div', { text: 'Create' }), el('div', { class: 'hint', text: 'The same two actions live on the last grid tile and on a right-click in the grid.' })),
+          el('div', { style: 'display:flex;gap:8px;flex:none' },
+            el('button', { class: 'btn', type: 'button', text: 'New folder', onclick: () => ctx.newFolder() }),
+            el('button', { class: 'btn btn-primary', type: 'button', text: 'Add dial', onclick: () => ctx.addDial() }))),
+      ]),
+      wallpaperSection(ctx, draw),
+      searchSection(ctx, draw),
+      weatherSection(ctx, draw),
+      backupSection(ctx, draw),
+      aboutSection(),
+    );
+  };
+  draw();
+  openDialog({ title: 'Settings', body, wide: true });
+}
+
+function setWallpaper(ctx: SettingsCtx, patch: Partial<Settings['wallpaper']>): Promise<void> {
+  return ctx.mutate((d) => {
+    Object.assign(d.settings.wallpaper, patch);
+    d.wallpaperMeta = { updatedAt: new Date().toISOString() };
+  });
+}
+
+function section(title: string, children: Array<HTMLElement>): HTMLElement {
+  return el('section', { class: 'settings-section' }, el('h3', { text: title }), ...children);
+}
+
+function styleRow(value: Settings['dialStyle'], onChange: (v: Settings['dialStyle']) => Promise<void> | void): HTMLElement {
+  const options: Array<{ id: Settings['dialStyle']; label: string; hint: string }> = [
+    { id: 'icon', label: 'Icon only', hint: 'Just the site icon and its label' },
+    { id: 'boxed', label: 'Boxed', hint: 'Icon inside a rounded tile' },
+  ];
+  const group = el('div', { class: 'style-choice', role: 'radiogroup', 'aria-label': 'Dial style' });
+  for (const option of options) {
+    const button = el('button', {
+      class: `style-option${option.id === value ? ' is-active' : ''}`,
+      type: 'button',
+      role: 'radio',
+      'aria-checked': String(option.id === value),
+      onclick: async () => {
+        group.querySelectorAll('.style-option').forEach((b) => {
+          b.classList.toggle('is-active', b === button);
+          b.setAttribute('aria-checked', String(b === button));
+        });
+        await onChange(option.id);
+      },
+    },
+      el('span', { class: `style-swatch style-${option.id}`, 'aria-hidden': 'true' }),
+      el('span', {}, el('span', { style: 'display:block', text: option.label }), el('span', { class: 'hint', text: option.hint })));
+    group.append(button);
+  }
+  return el('div', { class: 'setting-row setting-row-stack' }, el('div', { text: 'Dial style' }), group);
+}
+
+function sidebarRow(value: Settings['sidebarMode'], onChange: (v: Settings['sidebarMode']) => Promise<void> | void): HTMLElement {
+  const options: Array<{ id: Settings['sidebarMode']; label: string; hint: string }> = [
+    { id: 'always', label: 'Always visible', hint: 'Rail stays open, as before' },
+    { id: 'auto', label: 'Auto-hide', hint: 'Slides in from the right edge' },
+    { id: 'hidden', label: 'Hidden', hint: 'No rail, no panels' },
+  ];
+  const group = el('div', { class: 'style-choice seg-choice', role: 'radiogroup', 'aria-label': 'Sidebar visibility' });
+  for (const option of options) {
+    const button = el('button', {
+      class: `style-option${option.id === value ? ' is-active' : ''}`,
+      type: 'button',
+      role: 'radio',
+      'aria-checked': String(option.id === value),
+      'aria-label': option.label,
+      onclick: async () => {
+        group.querySelectorAll('.style-option').forEach((b) => {
+          b.classList.toggle('is-active', b === button);
+          b.setAttribute('aria-checked', String(b === button));
+        });
+        await onChange(option.id);
+      },
+    },
+      el('span', {}, el('span', { style: 'display:block', text: option.label }), el('span', { class: 'hint', text: option.hint })));
+    group.append(button);
+  }
+  return el('div', { class: 'setting-row setting-row-stack' },
+    el('div', {}, el('div', { text: 'Sidebar' }), el('div', { class: 'hint', text: 'The right-hand rail of panels. Auto-hide reveals it from the last 14 px of the right edge, or with the round edge button.' })),
+    group);
+}
+
+function toggleRow(label: string, checked: boolean, onChange: (v: boolean) => Promise<void> | void, hint?: string): HTMLElement {
+  const btn = el('button', {
+    class: 'toggle',
+    type: 'button',
+    role: 'switch',
+    'aria-checked': String(checked),
+    'aria-label': label,
+    onclick: async () => {
+      const next = btn.getAttribute('aria-checked') !== 'true';
+      btn.setAttribute('aria-checked', String(next));
+      await onChange(next);
+    },
+  });
+  return el('div', { class: 'setting-row' },
+    el('div', {}, el('div', { text: label }), hint ? el('div', { class: 'hint', text: hint }) : null),
+    btn);
+}
+
+function rangeRow(label: string, value: number, min: number, max: number, step: number, fmt: (n: number) => string, onChange: (v: number) => Promise<void> | void): HTMLElement {
+  const input = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(value), 'aria-label': label });
+  const valueEl = el('span', { class: 'row-sub', style: 'min-width:44px;text-align:right', text: fmt(value) });
+  input.addEventListener('input', () => { valueEl.textContent = fmt(Number(input.value)); });
+  input.addEventListener('change', () => void onChange(Number(input.value)));
+  return el('div', { class: 'setting-row' }, el('div', { text: label }), el('div', { class: 'control' }, input, valueEl));
+}
+
+function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
+  const s = ctx.getDoc().settings;
+  const wp = s.wallpaper;
+  const presets = el('div', { class: 'swatches' });
+  for (const preset of PRESETS) {
+    presets.append(el('button', {
+      class: 'swatch',
+      type: 'button',
+      title: preset.name,
+      'aria-label': `Wallpaper: ${preset.name}`,
+      'aria-pressed': String(wp.mode === 'preset' && wp.presetId === preset.id),
+      style: `background:${preset.swatch};width:44px;height:30px`,
+      onclick: async () => {
+        await setWallpaper(ctx, { mode: 'preset', presetId: preset.id });
+        ctx.rerenderAll();
+        redraw();
+      },
+    }));
+  }
+  const gradients = el('div', { class: 'swatches' });
+  for (const g of GRADIENTS) {
+    gradients.append(el('button', {
+      class: 'swatch',
+      type: 'button',
+      title: g.name,
+      'aria-label': `Gradient: ${g.name}`,
+      'aria-pressed': String(wp.mode === 'gradient' && wp.gradientId === g.id),
+      style: `background:${g.css};width:44px;height:30px`,
+      onclick: async () => {
+        await setWallpaper(ctx, { mode: 'gradient', gradientId: g.id });
+        ctx.rerenderAll();
+        redraw();
+      },
+    }));
+  }
+  const color = el('input', { type: 'color', value: wp.color, 'aria-label': 'Solid background colour', style: 'width:44px;height:30px;background:none;border:1px solid var(--line);border-radius:8px' });
+  color.addEventListener('input', async () => {
+    await setWallpaper(ctx, { mode: 'color', color: color.value });
+    ctx.rerenderAll();
+  });
+
+  const upload = el('input', { type: 'file', accept: 'image/*', hidden: true });
+  upload.addEventListener('change', async () => {
+    const file = upload.files?.[0];
+    if (!file) return;
+    try {
+      await ctx.pickWallpaper(file);
+      toast('Wallpaper saved locally');
+      ctx.rerenderAll();
+      redraw();
+    } catch (err) {
+      toast(`Could not use that image: ${(err as Error).message}`);
+    }
+  });
+
+  return section('Wallpaper', [
+    el('div', { class: 'setting-row' }, el('div', { text: 'Bundled presets' }), presets),
+    el('div', { class: 'setting-row' }, el('div', { text: 'Gradients' }), gradients),
+    el('div', { class: 'setting-row' },
+      el('div', {}, el('div', { text: 'Solid colour' })),
+      el('div', { class: 'control' }, color,
+        el('button', { class: 'btn', type: 'button', text: 'Upload image', onclick: () => upload.click() }), upload)),
+    rangeRow('Blur', wp.blur, 0, 40, 1, (v) => `${v}px`, async (v) => { await setWallpaper(ctx, { blur: v }); ctx.rerenderAll(); }),
+    rangeRow('Dark mask', wp.dim, 0, 80, 1, (v) => `${v}%`, async (v) => { await setWallpaper(ctx, { dim: v }); ctx.rerenderAll(); }),
+    toggleRow('Change daily', s.dailyWallpaper, async (v) => { await ctx.mutate((d) => { d.settings.dailyWallpaper = v; }); ctx.rerenderAll(); }, 'Picks a bundled preset once a day. No download.'),
+    toggleRow('Random preset each open', s.randomWallpaper, async (v) => { await ctx.mutate((d) => { d.settings.randomWallpaper = v; }); ctx.rerenderAll(); }),
+    el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:4px 0 0', text: 'Uploads are compressed and stored in IndexedDB. Bundled wallpapers are original SVG artwork made for this project (see CREDITS.md).' }),
+  ]);
+}
+
+function searchSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
+  const s = ctx.getDoc().settings;
+  const select = el('select', { class: 'select', 'aria-label': 'Default search engine', style: 'max-width:200px' });
+  for (const engine of [...BUILTIN_ENGINES, ...s.customEngines]) {
+    const option = el('option', { value: engine.id, text: engine.name });
+    select.append(option);
+  }
+  select.value = s.searchEngineId;
+  select.addEventListener('change', async () => {
+    await ctx.mutate((d) => { d.settings.searchEngineId = select.value; });
+    ctx.rerenderAll();
+  });
+
+  const name = el('input', { class: 'input', placeholder: 'Engine name', 'aria-label': 'New engine name' });
+  const template = el('input', { class: 'input', placeholder: 'https://example.com/search?q=%s', 'aria-label': 'New engine URL template' });
+  const error = el('div', { class: 'error', role: 'alert' });
+  const add = el('button', {
+    class: 'btn',
+    type: 'button',
+    text: 'Add engine',
+    onclick: async () => {
+      error.textContent = '';
+      if (!name.value.trim()) { error.textContent = 'Enter a name.'; return; }
+      if (!validateTemplate(template.value)) { error.textContent = 'Use an https address containing %s where the query goes.'; return; }
+      await ctx.mutate((d) => {
+        const id = `custom-${Date.now().toString(36)}`;
+        d.settings.customEngines.push({ id, name: name.value.trim(), urlTemplate: template.value.trim(), color: '#4F8DF7' });
+        d.settings.searchEngineId = id;
+      }, 'Search engine added');
+      ctx.rerenderAll();
+      redraw();
+    },
+  });
+  const custom = el('div', {});
+  for (const engine of s.customEngines) {
+    custom.append(
+      el('div', { class: 'setting-row' },
+        el('span', { text: engine.name }),
+        el('button', {
+          class: 'mini-btn',
+          type: 'button',
+          'aria-label': `Remove ${engine.name}`,
+          onclick: async () => {
+            await ctx.mutate((d) => {
+              d.settings.customEngines = d.settings.customEngines.filter((e) => e.id !== engine.id);
+              if (d.settings.searchEngineId === engine.id) d.settings.searchEngineId = 'google';
+            }, 'Engine removed');
+            ctx.rerenderAll();
+            redraw();
+          },
+        }, icon('trash'))),
+    );
+  }
+
+  return section('Search', [
+    el('div', { class: 'setting-row' }, el('div', { text: 'Default engine' }), select),
+    el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:0 0 10px', text: 'Engines are bundled with the extension. There are no search suggestions, so keystrokes never leave the page.' }),
+    el('div', { class: 'field' }, el('label', { text: 'Custom engine' }), name, template, error),
+    add,
+    custom,
+  ]);
+}
+
+function weatherSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
+  const s = ctx.getDoc().settings;
+  const unit = el('select', { class: 'select', 'aria-label': 'Temperature unit', style: 'max-width:130px' },
+    el('option', { value: 'c', text: 'Celsius' }),
+    el('option', { value: 'f', text: 'Fahrenheit' }));
+  unit.value = s.temperatureUnit;
+  unit.addEventListener('change', async () => {
+    await ctx.mutate((d) => { d.settings.temperatureUnit = unit.value as 'c' | 'f'; });
+    clearWeatherCache();
+    redraw();
+  });
+  return section('Weather', [
+    el('div', { class: 'setting-row' }, el('div', { text: 'Temperature unit' }), unit),
+    el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:4px 0 0', text: 'Weather uses Open-Meteo and its geocoding service. Nothing is requested until you add a city in the Weather panel.' }),
+  ]);
+}
+
+function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
+  const s = ctx.getDoc().settings;
+  const input = el('input', { type: 'file', accept: '.json,application/json', hidden: true });
+  const infinityInput = el('input', { type: 'file', accept: '.infinity,application/json', hidden: true });
+
+  input.addEventListener('change', async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    await runOwnImport(ctx, text, redraw);
+    input.value = '';
+  });
+  infinityInput.addEventListener('change', async () => {
+    const file = infinityInput.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    await runInfinityImport(ctx, text, redraw);
+    infinityInput.value = '';
+  });
+
+  const last = s.lastExportAt ? new Date(s.lastExportAt).toLocaleString() : 'Never';
+
+  return section('Backup', [
+    el('div', { class: 'setting-row' },
+      el('div', {}, el('div', { text: 'Export data' }), el('div', { class: 'hint', text: `Last export: ${last}` })),
+      el('div', { class: 'control' },
+        el('button', { class: 'btn', type: 'button', text: 'Export', onclick: () => void runExport(ctx, false, redraw) }),
+        el('button', { class: 'btn', type: 'button', text: 'Export encrypted', onclick: () => void runExport(ctx, true, redraw) }))),
+    el('div', { class: 'setting-row' },
+      el('div', {}, el('div', { text: 'Restore' }), el('div', { class: 'hint', text: 'Plain or encrypted backup from this extension.' })),
+      el('div', { class: 'control' },
+        el('button', { class: 'btn', type: 'button', text: 'Import', onclick: () => input.click() }), input)),
+    el('div', { class: 'setting-row' },
+      el('div', {}, el('div', { text: 'Import Infinity backup' }), el('div', { class: 'hint', text: 'Reads a .infinity export and converts dials, folders, to-dos and notes.' })),
+      el('div', { class: 'control' },
+        el('button', { class: 'btn', type: 'button', text: 'Choose file', onclick: () => infinityInput.click() }), infinityInput)),
+    el('div', { class: 'setting-row' },
+      el('div', {}, el('div', { text: 'Reset to defaults' }), el('div', { class: 'hint', text: 'Removes dials, folders, to-dos and notes on this device.' })),
+      el('button', {
+        class: 'btn btn-danger',
+        type: 'button',
+        text: 'Reset',
+        onclick: () => {
+          openDialog({
+            title: 'Reset everything?',
+            lede: 'This clears the local document and restores the four starter dials. It cannot be undone unless you exported a backup first.',
+            actions: [
+              { label: 'Cancel', kind: 'ghost', onClick: () => undefined },
+              {
+                label: 'Reset',
+                kind: 'danger',
+                onClick: async () => {
+                  await ctx.reset();
+                  ctx.rerenderAll();
+                  redraw();
+                  toast('Reset to defaults');
+                },
+              },
+            ],
+          });
+        },
+      })),
+  ]);
+}
+
+function aboutSection(): HTMLElement {
+  return section('About', [
+    el('p', { class: 'hint', style: 'color:var(--muted);font-size:12px;line-height:1.7;margin:0 0 8px', text: `${APP_NAME} ${APP_VERSION} — a local-only new tab page. No account, no sync, no analytics, no remote code, no web fonts. Everything is bundled with the extension.` }),
+    el('div', { style: 'font-size:12px;color:var(--muted);margin-bottom:6px', text: 'Every network endpoint this extension can contact:' }),
+    el('ul', { class: 'about-list' },
+      el('li', { text: 'geocoding-api.open-meteo.com — city search, only after you open Weather and search.' }),
+      el('li', { text: 'api.open-meteo.com — forecast, only after you add a city. Cached for 30 minutes.' }),
+      el('li', { text: 'The origin of a site you add — only if this browser lacks a favicon cache and the icon is requested.' })),
+    el('p', { class: 'hint', style: 'color:var(--muted);font-size:12px;line-height:1.7;margin:10px 0 0', text: 'One deliberate exception: when you import an Infinity backup with the icon option ticked (or click Refresh icons), this page downloads the icon images linked in that backup from lh3.googleusercontent.com — the addresses literally written in the file you chose. They are stored locally in this browser. There is no background or automatic fetching of any kind.' }),
+    el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:10px 0 0', text: 'Bookmarks, history, top sites and installed apps are read through browser APIs only after you grant the matching optional permission.' }),
+  ]);
+}
+
+async function runExport(ctx: SettingsCtx, encrypted: boolean, redraw: () => void): Promise<void> {
+  let passphrase: string | null = null;
+  if (encrypted) {
+    const pass = el('input', { class: 'input', type: 'password', autocomplete: 'new-password', 'aria-label': 'Passphrase' });
+    const confirm = el('input', { class: 'input', type: 'password', autocomplete: 'new-password', 'aria-label': 'Repeat passphrase' });
+    const error = el('div', { class: 'error', role: 'alert' });
+    const ok = await new Promise<boolean>((resolve) => {
+      openDialog({
+        title: 'Encrypt this export',
+        lede: 'The file is protected with AES-GCM and a key derived from your passphrase. If you lose the passphrase, that exported file cannot be recovered. Data in the browser is unaffected.',
+        body: el('div', {}, el('div', { class: 'field' }, el('label', { text: 'Passphrase (at least 8 characters)' }), pass),
+          el('div', { class: 'field' }, el('label', { text: 'Repeat passphrase' }), confirm), error),
+        actions: [
+          { label: 'Cancel', kind: 'ghost', onClick: () => { resolve(false); } },
+          {
+            label: 'Export',
+            kind: 'primary',
+            onClick: () => {
+              if (pass.value.length < 8) { error.textContent = 'Use at least 8 characters.'; return false; }
+              if (pass.value !== confirm.value) { error.textContent = 'The passphrases do not match.'; return false; }
+              resolve(true);
+            },
+          },
+        ],
+        onClose: () => resolve(false),
+      });
+    });
+    if (!ok) return;
+    passphrase = pass.value;
+  }
+
+  const doc = ctx.getDoc();
+  const exportedAt = new Date().toISOString();
+  const text = await exportDoc(doc, { passphrase });
+  await ctx.mutate((d) => { d.settings.lastExportAt = exportedAt; });
+  const name = `free-new-tab-backup-${exportedAt.slice(0, 10)}${encrypted ? '-encrypted' : ''}.json`;
+  downloadText(name, text);
+  toast(encrypted ? 'Encrypted backup downloaded' : 'Backup downloaded');
+  redraw();
+}
+
+async function runOwnImport(ctx: SettingsCtx, text: string, redraw: () => void): Promise<void> {
+  let passphrase: string | undefined;
+  const first = await importDoc(text);
+  if (!first.ok && first.encrypted) {
+    const pass = el('input', { class: 'input', type: 'password', autocomplete: 'current-password', 'aria-label': 'Backup passphrase' });
+    const error = el('div', { class: 'error', role: 'alert', text: first.error ?? '' });
+    const submitted = await new Promise<boolean>((resolve) => {
+      openDialog({
+        title: 'Backup passphrase',
+        lede: 'This backup is encrypted. Enter the passphrase used when it was exported.',
+        body: el('div', {}, el('div', { class: 'field' }, pass), error),
+        actions: [
+          { label: 'Cancel', kind: 'ghost', onClick: () => { resolve(false); } },
+          { label: 'Unlock', kind: 'primary', onClick: () => { resolve(true); } },
+        ],
+        onClose: () => resolve(false),
+      });
+    });
+    if (!submitted) return;
+    passphrase = pass.value;
+  }
+  const result = await importDoc(text, passphrase);
+  if (!result.ok || !result.doc) {
+    openDialog({ title: 'Could not import', lede: result.error ?? 'The file could not be read.', actions: [{ label: 'Close', kind: 'ghost', onClick: () => undefined }] });
+    return;
+  }
+  const hasData = ctx.getDoc().dials.length > 0 || ctx.getDoc().folders.length > 0 || ctx.getDoc().todos.length > 0 || ctx.getDoc().notes.length > 0;
+  const proceed = hasData ? await confirmReplace('Restore this backup?', 'This replaces every dial, folder, to-do, note and setting on this device with the contents of the file.') : true;
+  if (!proceed) return;
+  await ctx.replaceDoc(result.doc);
+  ctx.rerenderAll();
+  redraw();
+  toast('Backup restored');
+}
+
+function confirmReplace(title: string, message: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v: boolean) => { if (!done) { done = true; resolve(v); } };
+    openDialog({
+      title,
+      lede: message,
+      actions: [
+        { label: 'Cancel', kind: 'ghost', onClick: () => finish(false) },
+        { label: 'Replace', kind: 'danger', onClick: () => finish(true) },
+      ],
+      onClose: () => finish(false),
+    });
+  });
+}
+
+async function runInfinityImport(ctx: SettingsCtx, text: string, redraw: () => void): Promise<void> {
+  const parsed = parseInfinityBackup(text);
+  if (!parsed.ok || !parsed.data) {
+    openDialog({
+      title: 'Could not read this Infinity backup',
+      lede: parsed.error ?? 'The file could not be read.',
+      actions: [{ label: 'Close', kind: 'ghost', onClick: () => undefined }],
+    });
+    return;
+  }
+  const doc = ctx.getDoc();
+  const hasData = doc.dials.length > 0 || doc.folders.length > 0 || doc.todos.length > 0 || doc.notes.length > 0;
+  const iconChoice = el('input', { type: 'checkbox' }) as HTMLInputElement;
+  iconChoice.checked = true;
+  const iconToggle = el('label', { style: 'display:flex;gap:8px;align-items:flex-start;font-size:12px;line-height:1.55;margin-top:14px;cursor:pointer' },
+    iconChoice,
+    el('span', { text: 'Download the icons linked in this backup and store them locally (one-time download, about 1.5 MB for a typical backup)' }));
+
+  const choice = await new Promise<{ mode: 'replace' | 'merge'; downloadIcons: boolean } | null>((resolve) => {
+    let done = false;
+    const finish = (v: { mode: 'replace' | 'merge'; downloadIcons: boolean } | null) => {
+      if (!done) {
+        done = true;
+        resolve(v);
+      }
+    };
+    const pick = (mode: 'replace' | 'merge') => finish({ mode, downloadIcons: iconChoice.checked });
+    const body = el('div', {},
+      el('p', { class: 'hint', text: `The backup contains ${parsed.data!.dials.length} dials, ${parsed.data!.todos.length} to-dos and ${parsed.data!.notes.length} notes.` }),
+      iconToggle,
+      el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:8px 0 0', text: 'The images are requested once, now, from the lh3.googleusercontent.com links in this file, and stored in this browser. Unticked, nothing is downloaded. Wallpaper links are never fetched.' }),
+      hasData
+        ? el('ul', { class: 'about-list', style: 'margin-top:12px' },
+            el('li', { text: 'Merge: add the backup’s dials, to-dos and notes; skip dials whose URL is already present, and attach downloaded icons to those existing dials.' }),
+            el('li', { text: 'Replace: clear this profile first, then import the backup.' }))
+        : null,
+    );
+    openDialog({
+      title: 'Import Infinity backup',
+      body,
+      actions: hasData
+        ? [
+            { label: 'Cancel', kind: 'ghost', onClick: () => finish(null) },
+            { label: 'Merge', onClick: () => pick('merge') },
+            { label: 'Replace everything', kind: 'danger', onClick: () => pick('replace') },
+          ]
+        : [
+            { label: 'Cancel', kind: 'ghost', onClick: () => finish(null) },
+            { label: 'Import', kind: 'primary', onClick: () => pick('replace') },
+          ],
+      onClose: () => finish(null),
+    });
+  });
+  if (!choice) return;
+
+  const { doc: next, report } = applyInfinityImport(parsed.data, doc, choice.mode);
+  await ctx.replaceDoc(next);
+  ctx.rerenderAll();
+  redraw();
+
+  if (choice.downloadIcons) {
+    const total = parsed.data.dials.filter((d) => d.sourceIconUrl).length;
+    if (total > 0) {
+      toast(`Downloading ${total} icon${total === 1 ? '' : 's'}…`);
+      const withIcons = await attachInfinityIcons(next, parsed.data, report);
+      await ctx.replaceDoc(withIcons);
+      ctx.rerenderAll();
+      redraw();
+    }
+  }
+  showImportReport(report);
+}
+
+export function showImportReport(report: ImportReport): void {
+  const cells = el('div', { class: 'report-grid' },
+    cell(String(report.dials), 'Dials'),
+    cell(String(report.folders), 'Folders'),
+    cell(String(report.todos), 'To-dos'),
+    cell(String(report.notes), 'Notes'),
+    cell(String(report.settings.length), 'Settings'),
+    cell(String(report.duplicatesSkipped), 'Duplicates skipped'),
+  );
+  const expected = report.sampleCounts;
+  const mismatch: string[] = [];
+  if (expected) {
+    if (report.dials !== expected.dials) mismatch.push(`dials: expected ${expected.dials}, imported ${report.dials}`);
+    if (report.folders !== expected.folders) mismatch.push(`folders: expected ${expected.folders}, imported ${report.folders}`);
+    if (report.todos !== expected.todos) mismatch.push(`to-dos: expected ${expected.todos}, imported ${report.todos}`);
+    if (report.notes !== expected.notes) mismatch.push(`notes: expected ${expected.notes}, imported ${report.notes}`);
+  }
+
+  const skipped = el('ul', { class: 'report-skipped' });
+  if (report.skipped.length === 0) skipped.append(el('li', { text: 'Nothing was skipped.' }));
+  for (const item of report.skipped) skipped.append(el('li', { text: `${item.group}: ${item.detail}` }));
+
+  const icons = report.icons;
+  const iconLine = icons
+    ? el('p', { class: 'hint' },
+        `Icons downloaded ${icons.downloaded} of ${icons.total}.` +
+          (icons.failed.length ? ` Download failed for: ${icons.failed.join(', ')}. Those dials keep their favicon or letter tile.` : '') +
+          (icons.keptExisting.length ? ` Kept your own icon on: ${icons.keptExisting.join(', ')}.` : ''))
+    : el('p', { class: 'hint', text: 'Icons linked in the backup were not downloaded. Dials use the browser favicon or a letter tile.' });
+
+  const body = el('div', {},
+    el('p', { class: 'lede', text: `Mode: ${report.mode === 'replace' ? 'replaced this profile' : 'merged with existing data'}. ${report.pagesFlattened} Infinity grid page(s) flattened into one growing grid.` }),
+    cells,
+    expected
+      ? el('p', { class: `hint${mismatch.length ? ' report-warn' : ''}`, text: mismatch.length ? `Count check against the documented sample: ${mismatch.join('; ')}.` : 'Counts match the documented sample (44 dials, 0 folders, 0 to-dos, 1 note).' })
+      : el('p', { class: 'hint', text: 'No sample count baseline available for this file.' }),
+    el('h3', { style: 'font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);margin:16px 0 4px', text: 'Skipped' }),
+    skipped,
+    iconLine,
+    el('p', { class: 'hint', text: 'Wallpaper URLs from the backup are never fetched.' }),
+  );
+  openDialog({ title: 'Infinity import report', body, wide: true, actions: [{ label: 'Done', kind: 'primary', onClick: () => undefined }] });
+}
+
+function cell(n: string, k: string): HTMLElement {
+  return el('div', { class: 'report-cell' }, el('div', { class: 'n', text: n }), el('div', { class: 'k', text: k }));
+}
+

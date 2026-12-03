@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Free New Tab — Infinity icon import: implementation and QA report</title>
+<style>
+  @page { size: A4; margin: 20mm 18mm 18mm; }
+  :root {
+    --ink: #16161d;
+    --muted: #5f5f6b;
+    --line: #e4e2dc;
+    --paper: #fbfaf7;
+    --accent: #5b3df5;
+    --ok: #0f7b4a;
+    --warn: #a35200;
+  }
+  * { box-sizing: border-box; }
+  html { background: #eceae4; }
+  body {
+    margin: 0;
+    padding: 24px 16px;
+    font: 15px/1.62 "Inter", "Segoe UI", system-ui, sans-serif;
+    color: var(--ink);
+    background: var(--paper);
+    max-width: 860px;
+    margin-inline: auto;
+  }
+  main { padding: 0 4mm; }
+  header.cover { padding: 8mm 0 10mm; border-bottom: 2px solid var(--ink); margin-bottom: 10mm; }
+  .kicker { font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: var(--accent); font-weight: 700; margin: 0 0 10px; }
+  h1 { font-size: 32px; line-height: 1.12; letter-spacing: -.02em; margin: 0 0 10px; }
+  .lede { font-size: 16px; color: var(--muted); max-width: 62ch; margin: 0; }
+  .meta { margin-top: 18px; font-size: 12px; color: var(--muted); display: flex; gap: 18px; flex-wrap: wrap; }
+  h2 { font-size: 20px; letter-spacing: -.01em; margin: 0 0 8px; padding-top: 2px; }
+  section { page-break-before: always; padding-top: 4mm; }
+  section.first { page-break-before: avoid; }
+  h3 { font-size: 14px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 20px 0 6px; }
+  p { margin: 0 0 10px; }
+  ul { margin: 0 0 12px; padding-left: 18px; }
+  li { margin: 0 0 5px; }
+  code { font: 12.5px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; background: #f0eee8; padding: 1px 4px; border-radius: 3px; }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0 14px; font-size: 13.5px; }
+  th, td { text-align: left; vertical-align: top; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); border-bottom: 1.5px solid var(--ink); }
+  tr:last-child td { border-bottom: none; }
+  .pass { color: var(--ok); font-weight: 600; white-space: nowrap; }
+  .fail { color: #b00020; font-weight: 600; white-space: nowrap; }
+  .skip { color: var(--warn); font-weight: 600; white-space: nowrap; }
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 14px 0 4px; }
+  .card { border: 1px solid var(--line); border-top: 3px solid var(--accent); padding: 12px 14px; background: #fff; }
+  .card .n { font-size: 26px; font-weight: 700; letter-spacing: -.02em; display: block; }
+  .card .l { font-size: 12px; color: var(--muted); }
+  .note { border-left: 3px solid var(--accent); background: #f4f2fb; padding: 10px 14px; margin: 14px 0; font-size: 14px; }
+  .note.open { border-left-color: var(--warn); background: #fdf6ec; }
+  footer { margin-top: 14mm; padding-top: 4mm; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+  @media print {
+    html, body { background: #fff; }
+    body { padding: 0; max-width: none; }
+    main { padding: 0; }
+    a { color: inherit; text-decoration: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+
+<header class="cover">
+  <p class="kicker">Implementation &amp; QA report</p>
+  <h1>Infinity backup icons, downloaded once and stored locally</h1>
+  <p class="lede">Free New Tab now imports the tile images referenced by an Infinity backup — the <code>bgImage</code> links on <code>lh3.googleusercontent.com</code> — stores them in the browser, attaches them to existing dials on re-import, and embeds them in its own exports.</p>
+  <div class="meta">
+    <span>Project: Free New Tab</span>
+    <span>Date: 2 December 2026</span>
+    <span>Scope: icon import feature and its test suite</span>
+  </div>
+</header>
+
+<section class="first">
+  <h2>What the feature does</h2>
+  <p>Infinity does not embed icons in its backup file. Every dial carries a <code>bgImage</code> link of the form <code>https://lh3.googleusercontent.com/d/&lt;id&gt;</code>, including the custom icons the user uploaded to Infinity. The importer now reads those links and offers to fetch them once, during the user-initiated import.</p>
+
+  <div class="cards">
+    <div class="card"><span class="n">4</span><span class="l">downloads in parallel</span></div>
+    <div class="card"><span class="n">10 s</span><span class="l">per-icon timeout</span></div>
+    <div class="card"><span class="n">512 KB</span><span class="l">maximum icon size</span></div>
+  </div>
+
+  <h3>Behaviour</h3>
+  <ul>
+    <li>The import dialog gained a checkbox, ticked by default: “Download the icons linked in this backup and store them locally (one-time download, about 1.5 MB for a typical backup)”. Unticked, the importer behaves exactly as before and makes no request.</li>
+    <li>Each linked image is fetched once, required to be an <code>image/*</code> response of at most 512 KB, and stored as a data URL in that dial's <code>iconData</code> with <code>iconType: "upload"</code>, <code>iconSource: "backup"</code> and the source link kept in <code>sourceIconUrl</code>.</li>
+    <li>A failed, timed-out, oversized or non-image download never fails the import. The dial falls back to favicon then letter tile, and the report names it.</li>
+    <li>Merge mode matches dials by the importer's existing URL rule, so a re-import attaches icons to dials that already exist and creates no duplicates. A user-uploaded icon is never overwritten.</li>
+    <li><strong>Refresh icons</strong> re-downloads any dial that carries a backup <code>sourceIconUrl</code>.</li>
+    <li>Free New Tab exports serialise the stored data URLs, so restoring such a backup needs no Google request at all.</li>
+  </ul>
+
+  <h3>Storage choice and compatibility</h3>
+  <p>Icons are stored as data URLs inside the existing document, in the extension's <code>chrome.storage.local</code> — not IndexedDB blobs. The new dial fields (<code>iconSource</code>, <code>sourceIconUrl</code>) are optional, so the schema version, storage keys, Firefox gecko ID, Chromium key and package names are unchanged and older profiles keep working. The About section names <code>lh3.googleusercontent.com</code> and states that the fetch happens only during import or a manual Refresh icons click, with no background fetching.</p>
+</section>
+
+<section>
+  <h2>Risk map: what was tested first</h2>
+  <table>
+    <thead><tr><th>Risk</th><th>Journey / boundary</th><th>Coverage</th></tr></thead>
+    <tbody>
+      <tr><td>Network misuse</td><td>Unticked option; invalid URL scheme; no background fetch</td><td class="pass">Automated (unit + UI)</td></tr>
+      <tr><td>Partial failure</td><td>HTTP error, non-image type, oversize (header and body), timeout, empty body</td><td class="pass">Automated</td></tr>
+      <tr><td>Data loss on re-import</td><td>Merge with an existing profile; zero duplicates; user upload preserved</td><td class="pass">Automated</td></tr>
+      <tr><td>Resource abuse</td><td>Pool bound of 4; duplicate URLs fetched once</td><td class="pass">Automated</td></tr>
+      <tr><td>Round-trip fidelity</td><td>Export embeds icons; import restores them offline</td><td class="pass">Automated</td></tr>
+      <tr><td>Real backup</td><td>44-dial sample against live Google URLs</td><td class="pass">Run manually</td></tr>
+      <tr><td>Visual layout</td><td>1280 px screenshot of dials with real icons</td><td class="skip">Not run</td></tr>
+    </tbody>
+  </table>
+  <p>The suite is deterministic: no fixed sleeps, all waits poll a condition, and each test builds its own document. No test needed quarantining.</p>
+</section>
+
+<section>
+  <h2>Verification results</h2>
+  <table>
+    <thead><tr><th>Check</th><th>Result</th><th>Evidence</th></tr></thead>
+    <tbody>
+      <tr><td><code>npm run typecheck</code></td><td class="pass">Passed</td><td>exit 0, no diagnostics</td></tr>
+      <tr><td><code>npm test</code></td><td class="pass">Passed</td><td>51 tests, 51 pass, 0 fail, 0 skipped</td></tr>
+      <tr><td><code>npm run build</code></td><td class="pass">Passed</td><td>chromium 197.2 KB unpacked / 61.4 KB zipped; firefox 197.4 KB / 61.4 KB</td></tr>
+    </tbody>
+  </table>
+
+  <h3>New and updated tests</h3>
+  <ul>
+    <li><code>tests/icon-import.test.mjs</code> (10 tests): limits; success stores and marks the dial; every failure mode falls back and is counted; oversized body without a Content-Length header; non-http scheme never requested; merge re-import attaches icons with zero duplicates across two passes; a user upload is kept; unticked means zero requests; pool stays at 4 with de-duplicated URLs; export round trip keeps data URLs and source links.</li>
+    <li><code>tests/ui.test.mjs</code>: two end-to-end dialog tests drive a real file through the hidden input. Unticked — checkbox is checked by default, then no fetch at all and no downloaded icons. Ticked — 44 requests, 44 of 44 reported downloaded, no duplicate dials, and the grid renders <code>data:image/png;base64,…</code> images. Also asserts the About wording and the report's “Icons downloaded X of Y” line.</li>
+    <li><code>tests/infinity-import.test.mjs</code>: the old assertion that vendor icon URLs are never copied was replaced by the new contract — the link is recorded, no icon is stored and no request is made at parse time.</li>
+  </ul>
+
+  <h3>Real backup against the network</h3>
+  <p>The user's <code>samples/infinityBackup-2026-12-1.infinity</code> was imported through the real pipeline: <strong>44 of 44 icons downloaded in 5.4 s</strong>, each roughly 30–50 KB. A cold first run reached 8 of 44 because the sandbox's outbound proxy throttles parallel connections and 36 requests hit the 10 s timeout; individual retries succeeded, and the warm run fetched all 44. Timeouts are handled exactly as specified, so the cold run only cost those dials their pictures for that attempt.</p>
+</section>
+
+<section>
+  <h2>Open items</h2>
+  <div class="note open">
+    <p><strong>The requested 1280 px screenshot was not produced.</strong> This session has no browser tool, and headless Edge is blocked by the sandbox (<code>crashpad … Access is denied</code>), so nothing could be rendered. The jsdom UI test does confirm that imported dials render their stored icons as data URLs.</p>
+    <p><strong>The Refresh icons re-download path has no direct test.</strong> Its download primitive is covered by the failure-path tests; the button wiring was reviewed but not exercised automatically.</p>
+    <p><strong>No commit.</strong> The folder is not a git repository, so there is no history entry for this change.</p>
+  </div>
+
+  <h3>Release readiness</h3>
+  <p>Functionally ready: typecheck, the full suite and both packages pass, and the real backup restores its icons. Sign-off is still needed for the visual rule (390 px and 1280 px in a loaded browser), which this environment cannot render.</p>
+
+  <h3>Assumptions</h3>
+  <p><strong>Assumptions</strong>: data URLs in the existing document (not IndexedDB blobs), kept in exports; an existing user-uploaded icon is preserved rather than overwritten on re-import; <code>sourceIconUrl</code> travels inside Free New Tab exports so restore stays offline. Manifest permissions unchanged, so the fetch relies on the server's <code>Access-Control-Allow-Origin: *</code>.</p>
+</section>
+
+<footer>
+  Free New Tab — implementation and QA report, 2 December 2026. Files: <code>src/data/icon-import.ts</code>, <code>src/data/infinity.ts</code>, <code>src/ui/settings.ts</code>, <code>src/ui/grid.ts</code>, <code>src/types.ts</code>, <code>src/data/doc.ts</code>, <code>tests/icon-import.test.mjs</code>, <code>tests/ui.test.mjs</code>.
+</footer>
+
+</main>
+</body>
+</html>

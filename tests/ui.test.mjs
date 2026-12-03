@@ -1,0 +1,647 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { JSDOM, VirtualConsole } from 'jsdom';
+
+const consoleErrors = [];
+const virtualConsole = new VirtualConsole();
+virtualConsole.on('jsdomError', (err) => consoleErrors.push(err.message));
+virtualConsole.on('error', (...args) => consoleErrors.push(args.join(' ')));
+
+const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+  url: 'https://newtab.test/newtab.html',
+  pretendToBeVisual: true,
+  virtualConsole,
+});
+
+const globalProps = [
+  'window', 'document', 'HTMLElement', 'Element', 'Node', 'Event', 'KeyboardEvent',
+  'MouseEvent', 'CustomEvent', 'getComputedStyle', 'localStorage', 'navigator',
+  'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'Element',
+];
+for (const key of globalProps) {
+  if (dom.window[key] === undefined) continue;
+  try {
+    Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true, writable: true });
+  } catch {
+    /* read-only global in this Node version */
+  }
+}
+globalThis.window = dom.window;
+
+// Re-bind this file's DOM: with --test-isolation=none other test files share globals.
+function bindAppGlobals() {
+  for (const key of globalProps) {
+    if (dom.window[key] === undefined) continue;
+    try {
+      Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true, writable: true });
+    } catch {
+      /* read-only global in this Node version */
+    }
+  }
+  globalThis.window = dom.window;
+}
+
+// Minimal extension API so permission gating and storage follow the real code path.
+const store = {};
+globalThis.chrome = {
+  runtime: {
+    id: 'test-extension',
+    sendMessage: async () => undefined,
+    getURL: (path) => `https://newtab.test/${path}`,
+  },
+  storage: {
+    local: {
+      get: async (key) => (typeof key === 'string' ? { [key]: store[key] } : { ...store }),
+      set: async (obj) => { Object.assign(store, obj); },
+      remove: async (key) => { delete store[key]; },
+    },
+  },
+  permissions: {
+    contains: async () => false,
+    request: async () => false,
+  },
+};
+
+const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+
+function waitFor(predicate, timeout = 3000, what = 'condition') {
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const tick = () => {
+      try {
+        const value = predicate();
+        if (value) return resolve(value);
+      } catch (err) {
+        return reject(err);
+      }
+      if (Date.now() - started > timeout) return reject(new Error(`Timed out waiting for ${what}`));
+      setTimeout(tick, 25);
+    };
+    tick();
+  });
+}
+
+const bootApp = async () => {
+  if (dom.window.document.documentElement.dataset.appReady === 'true') return;
+  await import('../.test-build/newtab.js');
+  await waitFor(() => dom.window.document.documentElement.dataset.appReady === 'true', 3000, 'app boot');
+};
+
+const pressKey = (key) => {
+  dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+};
+
+test('new tab renders the compact shell: search first, one corner line, no heading stack', async () => {
+  bindAppGlobals();
+  dom.window.innerWidth = 1280;
+  dom.window.innerHeight = 800;
+  await import('../.test-build/newtab.js');
+  await waitFor(() => dom.window.document.documentElement.dataset.appReady === 'true', 3000, 'app boot');
+
+  const doc = dom.window.document;
+  assert.equal(doc.querySelector('h1'), null, 'no big heading');
+  assert.equal(doc.querySelector('.eyebrow'), null, 'no eyebrow');
+  assert.equal(doc.querySelector('.hero'), null, 'no hero stack');
+  assert.equal(doc.querySelector('.grid-head'), null, 'no section heading row');
+  const shell = doc.querySelector('.shell');
+  assert.equal(shell.firstElementChild.className, 'topbar', 'search row is the first block');
+  const topbar = doc.querySelector('.topbar');
+  assert.ok(topbar.querySelector('.brand').textContent.includes('Free New Tab'));
+  assert.ok(topbar.querySelector('.brand').textContent.includes('Local workspace'));
+  assert.ok(topbar.querySelector('[aria-label="Settings"]'), 'gear in the same row');
+  assert.equal(topbar.querySelectorAll('.btn').length, 1, 'one compact button at most, not a toolbar');
+  assert.ok(doc.querySelector('#grid .dial'), 'grid follows the search row directly');
+  assert.equal(doc.body.textContent.includes('Your tabs, at rest'), false);
+  assert.equal(doc.body.textContent.includes('INFINITY CLONE'), false);
+  assert.equal(doc.querySelectorAll('#grid .dial:not(.dial-add)').length, 4, 'exactly the four starter dials');
+  assert.equal(doc.querySelectorAll('#grid .dial-label, #grid .dial-add').length >= 4, true);
+  assert.ok(doc.querySelector('#wallpaper .wp-layer'), 'wallpaper layer exists');
+  assert.equal(doc.querySelector('#grid').getAttribute('aria-busy'), 'false');
+  assert.equal(doc.querySelector('#page-dots').hidden, true, 'no dots for a single page');
+});
+
+test('search shows the bundled engine switcher', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  doc.querySelector('.engine-btn').click();
+  await waitFor(() => !doc.querySelector('.engine-menu').hidden, 2000, 'engine menu');
+  const names = [...doc.querySelectorAll('.engine-menu button .engine-name')].map((n) => n.textContent);
+  for (const expected of ['Google', 'Bing', 'DuckDuckGo', 'Baidu', 'Yandex', 'Ecosia', 'Brave', 'Startpage']) {
+    assert.ok(names.includes(expected), `engine ${expected} listed`);
+  }
+  assert.equal(doc.querySelector('.engine-menu button[aria-selected="true"] .engine-name').textContent, 'Google');
+  pressKey('Escape');
+  await waitFor(() => doc.querySelector('.engine-menu').hidden, 2000, 'engine menu closes');
+});
+
+test('the main flow adds a dial through the dialog and it appears in the grid', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  const addButton = doc.querySelector('#grid .dial-add');
+  addButton.click();
+  const dialog = await waitFor(() => doc.querySelector('.dialog'), 2000, 'dial dialog');
+  assert.equal(dialog.getAttribute('role'), 'dialog');
+
+  dialog.querySelector('#dial-url').value = 'example.org';
+  dialog.querySelector('#dial-title').value = 'Example';
+  const submit = [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Add dial');
+  submit.click();
+  await waitFor(() => doc.querySelectorAll('#grid .dial:not(.dial-add)').length === 5, 3000, 'new dial in grid');
+  const labels = [...doc.querySelectorAll('#grid .dial-label')].map((n) => n.textContent);
+  assert.ok(labels.includes('Example'));
+});
+
+test('dial style defaults to icon only and boxed can be switched in settings', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  const grid = doc.querySelector('#grid');
+  assert.equal(grid.dataset.dialStyle, 'icon', 'icon-only is the default');
+  assert.equal(grid.querySelector('.dial:not(.dial-add)').classList.contains('dial-folder'), false);
+
+  doc.querySelector('.topbar [aria-label="Settings"]').click();
+  const dialog = await waitFor(() => doc.querySelector('.dialog.wide'), 2000, 'settings dialog');
+  const styleGroup = dialog.querySelector('[aria-label="Dial style"]');
+  assert.ok(styleGroup, 'dial style control exists in Appearance');
+  assert.equal(styleGroup.querySelectorAll('.style-option').length, 2);
+  assert.ok(styleGroup.querySelector('.style-option.is-active').textContent.includes('Icon only'));
+  [...styleGroup.querySelectorAll('.style-option')].find((b) => b.textContent.includes('Boxed')).click();
+  await waitFor(() => grid.dataset.dialStyle === 'boxed', 2000, 'boxed style applied');
+  [...styleGroup.querySelectorAll('.style-option')].find((b) => b.textContent.includes('Icon only')).click();
+  await waitFor(() => grid.dataset.dialStyle === 'icon', 2000, 'back to icon only');
+  pressKey('Escape');
+  await waitFor(() => !doc.querySelector('.dialog.wide'), 2000, 'settings closes');
+});
+
+test('folders keep their boxed preview in icon-only mode', async () => {
+  bindAppGlobals();
+  const { renderGrid } = await import('../.test-build/ui/grid.js');
+  const doc = dom.window.document;
+  const container = doc.createElement('div');
+  doc.body.append(container);
+  const dial = { id: 'd1', title: 'Docs', url: 'https://example.com', folderId: 'f1', position: 0, iconType: 'letter', color: '#4F8DF7', createdAt: 1 };
+  renderGrid(container, {
+    getDoc: () => ({ dials: [dial], folders: [{ id: 'f1', title: 'Work', position: 0 }], settings: { columns: 4, rows: 3, dialStyle: 'icon', showLabels: true } }),
+    mutate: async () => {},
+    addDial: () => {},
+    newFolder: () => {},
+    editDial: () => {},
+    openFolder: () => {},
+  });
+  const folder = container.querySelector('.dial-folder');
+  assert.ok(folder, 'folder tile rendered');
+  assert.ok(folder.querySelector('.dial-tile .mini img, .dial-tile .mini'), 'folder shows a mini preview');
+  assert.equal(container.dataset.dialStyle, 'icon');
+  container.remove();
+});
+
+test('page dots appear when the grid exceeds one page and switch pages', async () => {
+  bindAppGlobals();
+  const { renderGrid } = await import('../.test-build/ui/grid.js');
+  const doc = dom.window.document;
+  doc.getElementById('page-dots')?.remove();
+  const host = doc.createElement('nav');
+  host.id = 'page-dots';
+  doc.body.append(host);
+  const container = doc.createElement('div');
+  doc.body.append(container);
+  const dials = Array.from({ length: 9 }, (_, i) => ({ id: `d${i}`, title: `D${i}`, url: `https://e${i}.example`, folderId: null, position: i, iconType: 'letter', color: '#4F8DF7', createdAt: i }));
+  const ctx = {
+    getDoc: () => ({ dials, folders: [], settings: { columns: 4, rows: 2, dialStyle: 'icon', showLabels: true } }),
+    mutate: async () => {},
+    addDial: () => {},
+    newFolder: () => {},
+    editDial: () => {},
+    openFolder: () => {},
+  };
+  renderGrid(container, ctx);
+  const dots = host.querySelectorAll('.page-dot');
+  assert.equal(dots.length, 2, '9 dials + add tile over 2 pages of 8');
+  assert.ok(dots[0].classList.contains('is-active'));
+  dots[1].click();
+  assert.ok(host.querySelectorAll('.page-dot')[1].classList.contains('is-active'), 'second page active');
+  assert.ok(container.querySelectorAll('.dial').length >= 1);
+  host.remove();
+  container.remove();
+});
+
+test('folders can be created from the empty-grid context menu and open an overlay', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  const grid = doc.querySelector('#grid');
+  grid.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 40 }));
+  const menu = await waitFor(() => doc.querySelector('.ctx-menu'), 2000, 'grid context menu');
+  assert.ok([...menu.querySelectorAll('button')].some((b) => b.textContent === 'Add dial'));
+  [...menu.querySelectorAll('button')].find((b) => b.textContent === 'New folder').click();
+  const dialog = await waitFor(() => doc.querySelector('.dialog'), 2000, 'folder dialog');
+  dialog.querySelector('input').value = 'Work';
+  [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Create').click();
+  const overlay = await waitFor(() => doc.querySelector('.folder-panel'), 2000, 'folder overlay');
+  assert.ok(overlay.textContent.includes('Work'));
+  assert.ok(overlay.querySelector('.close, [aria-label="Close folder"]') || overlay);
+  overlay.querySelector('[aria-label="Close folder"]').click();
+  await waitFor(() => !doc.querySelector('.folder-panel'), 2000, 'folder overlay closes');
+});
+
+test('todo panel opens from the rail, adds an item and shows the badge', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  const railButton = doc.querySelector('.rail [aria-label="To-dos"]');
+  railButton.click();
+  const panel = await waitFor(() => doc.querySelector('.panel.open'), 2000, 'panel opens');
+  assert.equal(panel.getAttribute('aria-hidden'), 'false');
+  assert.ok(panel.querySelector('h2').textContent.includes('To-dos'));
+
+  const input = panel.querySelector('input[type="text"]');
+  input.value = 'Write the final report';
+  input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  input.form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  await waitFor(() => [...panel.querySelectorAll('.todo-text')].some((t) => t.value === 'Write the final report'), 3000, 'todo appears');
+  await waitFor(() => doc.querySelector('.rail [aria-label="To-dos"] .badge')?.textContent === '1', 3000, 'badge shows 1');
+
+  pressKey('Escape');
+  await waitFor(() => !doc.querySelector('.panel.open'), 2000, 'panel closes');
+});
+
+test('bookmarks panel gates on permission instead of failing', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  doc.querySelector('.rail [aria-label="Bookmarks"]').click();
+  await waitFor(() => doc.querySelector('.panel.open'), 2000, 'panel opens');
+  await waitFor(() => doc.querySelector('.panel.open .permission-gate'), 2000, 'permission gate');
+  const gate = doc.querySelector('.panel.open .permission-gate');
+  assert.ok(gate.textContent.includes('browser bookmarks'));
+  assert.ok(gate.textContent.includes('Allow access'));
+  [...gate.querySelectorAll('button')].find((b) => b.textContent === 'Allow access').click();
+  await waitFor(() => doc.querySelector('.panel.open .permission-gate')?.textContent.includes('declined'), 2000, 'decline is explained');
+  pressKey('Escape');
+});
+
+test('mobile width keeps the rail, grid and search interaction reachable', async () => {
+  bindAppGlobals();
+  await bootApp();
+  dom.window.innerWidth = 390;
+  const doc = dom.window.document;
+  assert.ok(doc.querySelector('.topbar .brand'), 'corner label exists (hidden by CSS at this width)');
+  assert.ok(doc.querySelector('.topbar [aria-label="Settings"]'), 'settings reachable at mobile width');
+  assert.ok(doc.querySelector('.rail'), 'rail present at mobile width');
+  assert.ok(doc.querySelector('#grid .dial'), 'dials present at mobile width');
+  assert.ok(css.includes('@media (max-width: 720px)'), 'mobile breakpoint defined');
+  assert.ok(css.includes('@media (prefers-reduced-motion: reduce)'), 'reduced motion supported');
+  assert.ok(css.includes('minmax(0, 1fr)'), 'grid cannot overflow on long content');
+
+  doc.querySelector('.engine-btn').click();
+  await waitFor(() => !doc.querySelector('.engine-menu').hidden, 2000, 'mobile engine menu');
+  const names = [...doc.querySelectorAll('.engine-menu button .engine-name')].map((n) => n.textContent);
+  assert.ok(names.includes('Startpage'), 'mobile menu lists bundled engines');
+  const input = doc.querySelector('.search input');
+  input.value = 'kimi';
+  input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  assert.equal(input.value, 'kimi');
+  pressKey('Escape');
+  await waitFor(() => doc.querySelector('.engine-menu').hidden, 2000, 'mobile menu closes');
+});
+
+test('grid shows an honest empty state when there is no data', async () => {
+  bindAppGlobals();
+  const { renderGrid } = await import('../.test-build/ui/grid.js');
+  const container = dom.window.document.createElement('div');
+  let mutated = false;
+  renderGrid(container, {
+    getDoc: () => ({ dials: [], folders: [], settings: { showLabels: true } }),
+    mutate: async (fn) => { mutated = true; },
+    addDial: () => {},
+    newFolder: () => {},
+    editDial: () => {},
+    openFolder: () => {},
+  });
+  assert.ok(container.textContent.includes('Your grid is empty.'));
+  assert.ok(mutated === false);
+});
+
+test('settings exposes every group and the honest endpoint list', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  doc.querySelector('.topbar [aria-label="Settings"]').click();
+  const dialog = await waitFor(() => doc.querySelector('.dialog.wide'), 2000, 'settings dialog');
+  const text = dialog.textContent;
+  for (const group of ['Appearance', 'Grid', 'Wallpaper', 'Search', 'Weather', 'Backup', 'About']) {
+    assert.ok(text.includes(group), `settings group ${group}`);
+  }
+  assert.ok(text.includes('geocoding-api.open-meteo.com'));
+  assert.ok(text.includes('api.open-meteo.com'));
+  assert.ok(text.includes('Import Infinity backup'));
+  assert.ok(text.includes('Export encrypted'));
+  assert.ok(text.includes('lh3.googleusercontent.com'), 'About names the icon host honestly');
+  assert.ok(/no background or automatic fetching/i.test(text), 'About says the icon fetch is import-time only');
+  pressKey('Escape');
+  await waitFor(() => !doc.querySelector('.dialog.wide'), 2000, 'settings closes');
+});
+
+test('import report shows counts, skips and a visible mismatch warning', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const { showImportReport } = await import('../.test-build/ui/settings.js');
+  const doc = dom.window.document;
+  showImportReport({
+    source: 'infinity',
+    mode: 'merge',
+    dials: 43,
+    folders: 0,
+    todos: 0,
+    notes: 1,
+    weatherCities: 0,
+    settings: ['layout.col'],
+    skipped: [{ group: 'weather', detail: '1 saved city skipped: no coordinates' }],
+    duplicatesSkipped: 2,
+    pagesFlattened: 2,
+    sampleCounts: { dials: 44, folders: 0, todos: 0, notes: 1 },
+  });
+  const dialog = await waitFor(() => doc.querySelector('.dialog.wide'), 2000, 'report dialog');
+  assert.ok(dialog.textContent.includes('Infinity import report'));
+  assert.ok(dialog.textContent.includes('dials: expected 44, imported 43'));
+  assert.ok(dialog.textContent.includes('weather: 1 saved city skipped'));
+  assert.ok(dialog.textContent.includes('Duplicates skipped'));
+  [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Done').click();
+  await waitFor(() => !doc.querySelector('.dialog.wide'), 2000, 'report dismissed');
+});
+
+test('import report states how many icons downloaded and names the dials that failed', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const { showImportReport } = await import('../.test-build/ui/settings.js');
+  const doc = dom.window.document;
+  showImportReport({
+    source: 'infinity',
+    mode: 'merge',
+    dials: 3,
+    folders: 0,
+    todos: 0,
+    notes: 0,
+    weatherCities: 0,
+    settings: [],
+    skipped: [],
+    duplicatesSkipped: 0,
+    pagesFlattened: 1,
+    icons: { total: 3, downloaded: 2, failed: ['Twitter'], keptExisting: [] },
+  });
+  const dialog = await waitFor(() => doc.querySelector('.dialog.wide'), 2000, 'report dialog');
+  assert.ok(dialog.textContent.includes('Icons downloaded 2 of 3.'));
+  assert.ok(dialog.textContent.includes('Download failed for: Twitter.'));
+  [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Done').click();
+  await waitFor(() => !doc.querySelector('.dialog.wide'), 2000, 'report dismissed');
+});
+
+test('weather makes no request before a city, then caches Open-Meteo results', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  dom.window.localStorage.clear();
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  const payload = {
+    current: { temperature_2m: 21.4, weather_code: 0, wind_speed_10m: 12 },
+    daily: { time: ['2026-12-02', '2026-12-03'], temperature_2m_max: [22, 21], temperature_2m_min: [14, 13] },
+  };
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    if (String(url).includes('geocoding-api.open-meteo.com')) {
+      return { ok: true, json: async () => ({ results: [{ id: 1, name: 'Lisbon', country: 'Portugal', admin1: 'Lisboa', latitude: 38.7, longitude: -9.1 }] }) };
+    }
+    return { ok: true, json: async () => payload };
+  };
+  try {
+    doc.querySelector('.rail [aria-label="Weather"]').click();
+    const dialog = await waitFor(() => doc.querySelector('.dialog.wide'), 2000, 'weather dialog');
+    assert.ok(dialog.textContent.includes('No cities saved yet'));
+    assert.ok(dialog.textContent.includes('Open-Meteo'));
+    assert.equal(calls.length, 0, 'no weather request before a city exists');
+
+    const input = dialog.querySelector('input[type="search"]');
+    input.value = 'Lisbon';
+    input.form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    const result = await waitFor(() => [...dialog.querySelectorAll('.list-row')].find((r) => r.textContent.includes('Lisbon')), 2000, 'city result');
+    result.click();
+    await waitFor(() => dialog.textContent.includes('21°C'), 3000, 'forecast shown');
+    assert.equal(calls.filter((c) => c.includes('/v1/forecast')).length, 1);
+    assert.equal(calls.filter((c) => c.includes('geocoding')).length, 1);
+    pressKey('Escape');
+    await waitFor(() => !doc.querySelector('.dialog.wide'), 2000, 'weather closes');
+
+    doc.querySelector('.rail [aria-label="Weather"]').click();
+    const again = await waitFor(() => doc.querySelector('.dialog.wide'), 2000, 'weather reopens');
+    await waitFor(() => again.textContent.includes('21°C'), 2000, 'cached forecast shown');
+    assert.equal(calls.filter((c) => c.includes('/v1/forecast')).length, 1, 'cached within 30 minutes, no second call');
+    pressKey('Escape');
+    await waitFor(() => !doc.querySelector('.dialog.wide'), 2000, 'weather closes again');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+const openSettingsDialog = async () => {
+  const doc = dom.window.document;
+  doc.querySelector('.topbar [aria-label="Settings"]').click();
+  return waitFor(() => doc.querySelector('.dialog.wide'), 2000, 'settings dialog');
+};
+
+const lastDialog = () => {
+  const scrims = dom.window.document.querySelectorAll('.scrim');
+  return scrims.length ? scrims[scrims.length - 1].querySelector('.dialog') : null;
+};
+
+const pickInfinityFile = async (dialog, text) => {
+  const input = dialog.querySelector('input[type="file"][accept*=".infinity"]');
+  const file = new dom.window.File([text], 'backup.infinity', { type: 'application/json' });
+  Object.defineProperty(file, 'text', { value: async () => text });
+  Object.defineProperty(input, 'files', { value: [file], configurable: true });
+  input.dispatchEvent(new dom.window.Event('change'));
+  return waitFor(() => {
+    const top = lastDialog();
+    return top && top.getAttribute('aria-label') === 'Import Infinity backup' ? top : null;
+  }, 3000, 'import choice dialog');
+};
+
+test('unticked icon option performs zero network requests during a real file import', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  const fixture = readFileSync(new URL('./fixtures/infinity-anonymised.infinity', import.meta.url), 'utf8');
+  const before = doc.querySelectorAll('#grid .dial:not(.dial-add)').length;
+  let calls = 0;
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return { ok: false, status: 500, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0) };
+  };
+  try {
+    const settings = await openSettingsDialog();
+    const choice = await pickInfinityFile(settings, fixture);
+    const checkbox = choice.querySelector('input[type="checkbox"]');
+    assert.ok(checkbox.checked, 'the download option is ticked by default');
+    assert.ok(choice.textContent.includes('Download the icons linked in this backup'));
+    checkbox.checked = false;
+    [...choice.querySelectorAll('button')].find((b) => b.textContent === 'Merge').click();
+
+    const report = await waitFor(() => { const top = lastDialog(); return top && top.getAttribute('aria-label') === 'Infinity import report' ? top : null; }, 5000, 'import report');
+    assert.ok(report.textContent.includes('Icons linked in the backup were not downloaded'));
+    assert.equal(calls, 0, 'no fetch at all when the option is unticked');
+    assert.ok(doc.querySelectorAll('#grid .dial:not(.dial-add)').length > before, 'dials were imported');
+    assert.equal(doc.querySelectorAll('#grid .dial img[src^="data:image"]').length, 0, 'no downloaded icons');
+    [...report.querySelectorAll('button')].find((b) => b.textContent === 'Done').click();
+    await waitFor(() => (lastDialog()?.getAttribute('aria-label') ?? '') !== 'Infinity import report', 3000, 'report closed');
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('ticked icon option downloads through the dialog and the grid renders the stored image', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  const fixture = readFileSync(new URL('./fixtures/infinity-anonymised.infinity', import.meta.url), 'utf8');
+  const before = doc.querySelectorAll('#grid .dial:not(.dial-add)').length;
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const requested = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    requested.push(String(url));
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: (name) => (name.toLowerCase() === 'content-type' ? 'image/png' : null) },
+      arrayBuffer: async () => png.buffer.slice(0),
+    };
+  };
+  try {
+    const settings = await openSettingsDialog();
+    const choice = await pickInfinityFile(settings, fixture);
+    [...choice.querySelectorAll('button')].find((b) => b.textContent === 'Merge').click();
+
+    const report = await waitFor(() => { const top = lastDialog(); return top && top.getAttribute('aria-label') === 'Infinity import report' ? top : null; }, 8000, 'import report');
+    assert.ok(/Icons downloaded 44 of 44\./.test(report.textContent), report.textContent.slice(0, 400));
+    assert.equal(requested.length, 44, 'one request per backup icon, no duplicates');
+    assert.equal(new Set(requested).size, 44, 'no URL fetched twice');
+    assert.equal(doc.querySelectorAll('#grid .dial:not(.dial-add)').length, before, 'merge created no duplicates');
+    assert.ok(doc.querySelectorAll('#grid .dial img[src^="data:image/png;base64,"').length > 0, 'stored icons render in the grid');
+  } finally {
+    globalThis.fetch = original;
+  }
+  const report = lastDialog();
+  if (report && report.getAttribute('aria-label') === 'Infinity import report') {
+    [...report.querySelectorAll('button')].find((b) => b.textContent === 'Done')?.click();
+    await waitFor(() => (lastDialog()?.getAttribute('aria-label') ?? '') !== 'Infinity import report', 3000, 'report closed');
+  }
+});
+
+const setSidebarMode = async (label) => {
+  const doc = dom.window.document;
+  const expected = { 'Always visible': 'always', 'Auto-hide': 'auto', Hidden: 'hidden' }[label];
+  const dialog = await openSettingsDialog();
+  const group = dialog.querySelector('[aria-label="Sidebar visibility"]');
+  assert.ok(group, 'Sidebar control exists under Appearance');
+  assert.equal(group.querySelectorAll('.style-option').length, 3, 'three sidebar choices');
+  [...group.querySelectorAll('.style-option')].find((b) => b.textContent.includes(label)).click();
+  await waitFor(() => doc.body.dataset.sidebar === expected, 2000, `sidebar ${label}`);
+  pressKey('Escape');
+  await waitFor(() => !doc.querySelector('.dialog.wide'), 2000, 'settings dialog closes');
+};
+
+const fire = (node, type) => node.dispatchEvent(new dom.window.Event(type));
+
+test('sidebar defaults to auto-hide: rail hidden at rest, hot zone and summon reveal it, leave delay hides it', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  assert.equal(doc.body.dataset.sidebar, 'auto', 'auto-hide is the default');
+
+  const rail = doc.querySelector('.rail');
+  const summon = doc.querySelector('.rail-summon');
+  const hotzone = doc.querySelector('.rail-hotzone');
+  assert.ok(rail && summon && hotzone, 'rail, summon button and hot zone exist in auto mode');
+  assert.equal(rail.classList.contains('open'), false, 'rail starts hidden');
+  assert.equal(rail.getAttribute('aria-hidden'), 'true');
+  assert.equal(summon.getAttribute('aria-expanded'), 'false');
+  assert.ok(css.includes('body[data-sidebar="auto"] .rail:not(.open)'), 'auto mode slides the rail away in CSS');
+  assert.ok(/\.rail-hotzone\s*\{[^}]*width:\s*14px/.test(css), 'hot zone is the last 14 px');
+
+  fire(hotzone, 'pointerenter');
+  assert.equal(rail.classList.contains('open'), true, 'hot zone entry reveals the rail');
+  assert.equal(rail.getAttribute('aria-hidden'), 'false');
+
+  fire(rail, 'pointerleave');
+  await waitFor(() => !rail.classList.contains('open'), 3000, 'rail hides after the leave delay');
+
+  summon.click();
+  assert.equal(rail.classList.contains('open'), true, 'summon button opens the rail');
+  assert.equal(summon.getAttribute('aria-expanded'), 'true');
+  summon.click();
+  assert.equal(rail.classList.contains('open'), false, 'summon button toggles it closed');
+
+  summon.click();
+  pressKey('Escape');
+  assert.equal(rail.classList.contains('open'), false, 'Escape closes the rail');
+});
+
+test('an open rail panel keeps the rail visible until the panel closes', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  const rail = doc.querySelector('.rail');
+  doc.querySelector('.rail [aria-label="To-dos"]').click();
+  await waitFor(() => doc.querySelector('.panel').classList.contains('open'), 2000, 'todo panel opens');
+  assert.equal(rail.classList.contains('open'), true);
+
+  fire(rail, 'pointerenter');
+  fire(rail, 'pointerleave');
+  await waitFor(() => doc.querySelector('.panel').classList.contains('open'), 700, 'panel still open');
+  assert.equal(rail.classList.contains('open'), true, 'rail stays visible while a panel is open');
+
+  pressKey('Escape');
+  await waitFor(() => !doc.querySelector('.panel').classList.contains('open'), 2000, 'panel closes');
+  await waitFor(() => !rail.classList.contains('open'), 3000, 'rail hides after the panel closes');
+});
+
+test('Always visible keeps the rail out from load and removes the summon button and hot zone', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  await setSidebarMode('Always visible');
+  assert.equal(doc.body.dataset.sidebar, 'always');
+  const rail = doc.querySelector('.rail');
+  assert.ok(rail, 'rail exists');
+  assert.equal(rail.classList.contains('open'), true, 'rail is shown with no interaction');
+  assert.equal(doc.querySelector('.rail-summon'), null, 'no summon button in Always mode');
+  assert.equal(doc.querySelector('.rail-hotzone'), null, 'no hot zone in Always mode');
+
+  await setSidebarMode('Auto-hide');
+  assert.ok(doc.querySelector('.rail-summon'), 'summon returns in auto mode');
+  assert.equal(dom.window.document.querySelector('.rail').classList.contains('open'), false, 'switching back starts hidden');
+});
+
+test('Hidden removes the rail, hot zone and summon button while keeping Settings reachable', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  await setSidebarMode('Hidden');
+  assert.equal(doc.body.dataset.sidebar, 'hidden');
+  assert.equal(doc.querySelector('.rail'), null, 'no rail in the DOM');
+  assert.equal(doc.querySelector('.rail-summon'), null, 'no summon button in the DOM');
+  assert.equal(doc.querySelector('.rail-hotzone'), null, 'no hot zone in the DOM');
+  assert.ok(doc.querySelector('.topbar [aria-label="Settings"]'), 'header gear still reaches Settings');
+
+  await setSidebarMode('Auto-hide');
+  assert.ok(doc.querySelector('.rail'), 'rail returns when the mode changes back');
+  assert.equal(doc.body.dataset.sidebar, 'auto');
+});
+
+test('no console or jsdom errors during the desktop and mobile scenarios', () => {
+  assert.deepEqual(consoleErrors, [], consoleErrors.join('\n'));
+});

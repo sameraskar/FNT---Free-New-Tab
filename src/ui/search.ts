@@ -1,0 +1,122 @@
+import type { SearchEngine, Settings } from '../types';
+import { BUILTIN_ENGINES, buildSearchUrl, engineById } from '../data/engines';
+import { el, icon, toast } from './dom';
+
+export interface SearchHandle {
+  element: HTMLElement;
+  refresh: (settings: Settings) => void;
+  focus: () => void;
+}
+
+export function createSearch(
+  getSettings: () => Settings,
+  onEngineChange: (id: string) => void,
+): SearchHandle {
+  const input = el('input', {
+    type: 'text',
+    name: 'q',
+    placeholder: 'Search the web — no suggestions leave this page',
+    autocomplete: 'off',
+    spellcheck: 'false',
+    'aria-label': 'Search query',
+    enterkeyhint: 'search',
+  });
+
+  const engineBtn = el('button', { class: 'engine-btn', type: 'button', 'aria-haspopup': 'listbox', 'aria-expanded': 'false' });
+  const submit = el('button', { class: 'search-submit', type: 'submit', text: 'Search' });
+  const form = el('form', { class: 'search', role: 'search', novalidate: true });
+
+  const menu = el('div', { class: 'engine-menu', role: 'listbox', hidden: true, 'aria-label': 'Search engines' });
+  let menuOpen = false;
+  const closeMenu = () => {
+    menuOpen = false;
+    menu.hidden = true;
+    engineBtn.setAttribute('aria-expanded', 'false');
+  };
+
+  function engineList(): SearchEngine[] {
+    return [...BUILTIN_ENGINES, ...getSettings().customEngines];
+  }
+
+  function renderEngineMenu() {
+    menu.replaceChildren();
+    const current = getSettings().searchEngineId;
+    for (const engine of engineList()) {
+      const item = el(
+        'button',
+        {
+          type: 'button',
+          role: 'option',
+          'aria-selected': String(engine.id === current),
+          onclick: () => {
+            onEngineChange(engine.id);
+            closeMenu();
+            input.focus();
+          },
+        },
+        el('span', { class: 'engine-mark', style: `background:${engine.color}`, text: engine.name.slice(0, 1).toUpperCase() }),
+        el('span', { class: 'engine-name', text: engine.name }),
+      );
+      menu.append(item);
+    }
+  }
+
+  function renderEngineButton() {
+    const engine = engineById(getSettings().searchEngineId, getSettings().customEngines);
+    engineBtn.replaceChildren(
+      el('span', { class: 'engine-mark', style: `background:${engine.color}`, 'aria-hidden': 'true', text: engine.name.slice(0, 1).toUpperCase() }),
+      el('span', { class: 'engine-name', text: engine.name }),
+    );
+    engineBtn.setAttribute('aria-label', `Search engine: ${engine.name}. Change search engine`);
+  }
+
+  engineBtn.addEventListener('click', () => {
+    if (menuOpen) {
+      closeMenu();
+      return;
+    }
+    renderEngineMenu();
+    menuOpen = true;
+    menu.hidden = false;
+    engineBtn.setAttribute('aria-expanded', 'true');
+    const rect = engineBtn.getBoundingClientRect();
+    menu.style.left = `${Math.min(rect.left, window.innerWidth - 210)}px`;
+    menu.style.top = `${rect.bottom + 8}px`;
+    menu.style.position = 'fixed';
+    menu.querySelector<HTMLButtonElement>('button')?.focus();
+  });
+
+  document.addEventListener('click', (e) => {
+    if (menuOpen && !menu.contains(e.target as Node) && !engineBtn.contains(e.target as Node)) closeMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && menuOpen) {
+      closeMenu();
+      engineBtn.focus();
+    }
+  });
+
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const query = input.value.trim();
+    if (!query) {
+      input.focus();
+      toast('Type something to search');
+      return;
+    }
+    const engine = engineById(getSettings().searchEngineId, getSettings().customEngines);
+    window.location.assign(buildSearchUrl(engine, query));
+  });
+
+  form.append(engineBtn, input, submit);
+  document.body.append(menu);
+
+  return {
+    element: form,
+    refresh: () => {
+      renderEngineButton();
+      if (menuOpen) renderEngineMenu();
+    },
+    focus: () => input.focus(),
+  };
+}

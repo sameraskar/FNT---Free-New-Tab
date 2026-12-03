@@ -1,0 +1,947 @@
+{
+  "version": "v2",
+  "browserEnv": "chrome",
+  "editionEnv": "pro",
+  "backupType": "local",
+  "time": 1735689600000,
+  "extVersion": "11.0.41",
+  "data": {
+    "site": {
+      "sites": [
+        [
+          {
+            "uuid": "anon-1",
+            "id": "siteId-ko038ykddg5rsexj2em156tbqp3",
+            "type": "web",
+            "name": "Example site 1",
+            "target": "https://example.com/site-1",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-1.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-2",
+            "id": "siteId-qgsuujkkqweeplyk32vjii23bzs",
+            "type": "web",
+            "name": "Example site 2",
+            "target": "https://example.com/site-2",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-2.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-3",
+            "id": "siteId-6b6kuox01uf0re3v3j23uni2nlo",
+            "type": "web",
+            "name": "Example site 3",
+            "target": "https://example.com/site-3",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-3.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-4",
+            "id": "siteId-7v2fst8alcf4ig1sxsuya3ioepv",
+            "type": "web",
+            "name": "Example site 4",
+            "target": "https://example.com/site-4",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-4.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-5",
+            "id": "siteId-fmu81nb2h9i9kjdlyh5sdv26o5i",
+            "type": "web",
+            "name": "Example site 5",
+            "target": "https://example.com/site-5",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-5.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-6",
+            "id": "siteId-dba9brozc6knwsmzgfmlvob1c5p",
+            "type": "web",
+            "name": "Example site 6",
+            "target": "https://example.com/site-6",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-6.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-7",
+            "id": "siteId-grg03onyoad4b1bd4k3it2fdooh",
+            "type": "web",
+            "name": "Example site 7",
+            "target": "https://example.com/site-7",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-7.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-8",
+            "id": "siteId-kfu0kbuou398cnocdabggkonafl",
+            "type": "web",
+            "name": "Example site 8",
+            "target": "https://example.com/site-8",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-8.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-9",
+            "id": "siteId-0smxlmutd7xvj3l5phbe6ag0y6l",
+            "type": "web",
+            "name": "Example site 9",
+            "target": "https://example.com/site-9",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-9.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-10",
+            "id": "siteId-lf96zatrtcs6mfrbjangi1eo69h",
+            "type": "web",
+            "name": "Example site 10",
+            "target": "https://example.com/site-10",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-10.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-11",
+            "id": "siteId-56hv0t0eeeko0uq3vkkdr6k5y4g",
+            "type": "web",
+            "name": "Example site 11",
+            "target": "https://example.com/site-11",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-11.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-12",
+            "id": "siteId-1ui5l4icskwbrp8z2foqzqegvec",
+            "type": "web",
+            "name": "Example site 12",
+            "target": "https://example.com/site-12",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-12.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-13",
+            "id": "siteId-emyodmnwbutc36qwd7bp28w53l4",
+            "type": "web",
+            "name": "Example site 13",
+            "target": "https://example.com/site-13",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-13.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-14",
+            "id": "siteId-a6estbpsjs02s6o0ftc5ojrx6nj",
+            "type": "web",
+            "name": "Example site 14",
+            "target": "https://example.com/site-14",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-14.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-15",
+            "id": "siteId-1k86e34s604psry04hg67gbk3l0",
+            "type": "web",
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-15.png",
+            "target": "https://example.com/site-15",
+            "name": "Example site 15",
+            "updatetime": 1795512501663,
+            "bgColor": "#333333",
+            "bgText": "#ffffff",
+            "bgFont": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-16",
+            "id": "siteId-b682obwocmkopek8agoehvwa5d0",
+            "type": "web",
+            "name": "Example site 16",
+            "target": "https://example.com/site-16",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-16.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-17",
+            "id": "siteId-5c1eodhle9j3z289xfo3egzrv56",
+            "type": "web",
+            "name": "Example site 17",
+            "target": "https://example.com/site-17",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-17.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-18",
+            "id": "siteId-gx8dj1ht7kzope3hne8qpsnfyb3",
+            "type": "web",
+            "name": "Example site 18",
+            "target": "https://example.com/site-18",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-18.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-19",
+            "id": "siteId-wv3mpgmn6j1ohaxxehbomob0v5b",
+            "type": "web",
+            "name": "Example site 19",
+            "target": "https://example.com/site-19",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-19.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-20",
+            "id": "siteId-lu60n3rhvm1svxjwagt1n1kp8k9",
+            "type": "web",
+            "name": "Example site 20",
+            "target": "https://example.com/site-20",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-20.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-21",
+            "id": "siteId-hu650prt7nr486k7vovfqinaknr",
+            "type": "web",
+            "name": "Example site 21",
+            "target": "https://example.com/site-21",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-21.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-22",
+            "id": "siteId-u57ho16q38kvhvncb4i2v5sqk5m",
+            "type": "web",
+            "name": "Example site 22",
+            "target": "https://example.com/site-22",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-22.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-23",
+            "id": "siteId-86k6p2z0im19o1u1b203v4jow1k",
+            "type": "web",
+            "name": "Example site 23",
+            "target": "https://example.com/site-23",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-23.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-24",
+            "id": "siteId-go1iel22x5o9vywj561e22ufhy9",
+            "type": "web",
+            "name": "Example site 24",
+            "target": "https://example.com/site-24",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-24.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-25",
+            "id": "siteId-666sve8ho49hmejojyhgzlr08qf",
+            "type": "web",
+            "name": "Example site 25",
+            "target": "https://example.com/site-25",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-25.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-26",
+            "id": "siteId-2s9ydwxjo7pt1l57uylm9z215zj",
+            "type": "web",
+            "name": "Example site 26",
+            "target": "https://example.com/site-26",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-26.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-27",
+            "id": "siteId-yrhpzkuixziie8pms13gv71vknh",
+            "type": "web",
+            "name": "Example site 27",
+            "target": "https://example.com/site-27",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-27.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-28",
+            "id": "siteId-bhdw7lljov57hgx235xjk389rsq",
+            "type": "web",
+            "name": "Example site 28",
+            "target": "https://example.com/site-28",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-28.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-29",
+            "id": "siteId-z1ktftvsef4vwemddd51d9emf49",
+            "type": "web",
+            "name": "Example site 29",
+            "target": "https://example.com/site-29",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-29.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-30",
+            "id": "siteId-09rtm3hk3cojoc7gwv3vyk5olwu",
+            "type": "web",
+            "name": "Example site 30",
+            "target": "https://example.com/site-30",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-30.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-31",
+            "id": "siteId-rk84hmhxprbjr6ik5a1wcpttc2m",
+            "type": "web",
+            "name": "Example site 31",
+            "target": "https://example.com/site-31",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-31.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-32",
+            "id": "siteId-l9hu4kf85d0cx7i1k8tatj1180n",
+            "type": "web",
+            "name": "Example site 32",
+            "target": "https://example.com/site-32",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-32.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-33",
+            "id": "siteId-zbd84zt1us0eb6tan9p4tyda83h",
+            "type": "web",
+            "name": "Example site 33",
+            "target": "https://example.com/site-33",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-33.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-34",
+            "id": "siteId-rpqzycljft2uv4b8b2pyhd26x7s",
+            "type": "web",
+            "name": "Example site 34",
+            "target": "https://example.com/site-34",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-34.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-35",
+            "id": "siteId-vkapqvj3howrz3bcorbv7dadsd6",
+            "type": "web",
+            "name": "Example site 35",
+            "target": "https://example.com/site-35",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-35.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-36",
+            "id": "siteId-lrw44elvgfoonlulubhhfxvmmh4",
+            "type": "web",
+            "name": "Example site 36",
+            "target": "https://example.com/site-36",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-36.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-37",
+            "id": "siteId-s2qc9aonqdybfo5ha059ye2gyzu",
+            "type": "web",
+            "name": "Example site 37",
+            "target": "https://example.com/site-37",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-37.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-38",
+            "id": "siteId-mfft4dtm1r7zie5tlo2r9v0etbn",
+            "type": "web",
+            "name": "Example site 38",
+            "target": "https://example.com/site-38",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-38.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-39",
+            "id": "siteId-qcgxmr7wqab3rnp497agt82s5vf",
+            "type": "web",
+            "name": "Example site 39",
+            "target": "https://example.com/site-39",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-39.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-40",
+            "id": "siteId-o9rs0jkwd8lk8jodapkix5ecumt",
+            "type": "web",
+            "name": "Example site 40",
+            "target": "https://example.com/site-40",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-40.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          }
+        ],
+        [
+          {
+            "uuid": "anon-41",
+            "id": "siteId-la836q0ktrzy8tmug31kxud5xhj",
+            "type": "web",
+            "name": "Example site 41",
+            "target": "https://example.com/site-41",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-41.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-42",
+            "id": "siteId-x614flzjrlj6x1ciyoknab5pf15",
+            "type": "web",
+            "name": "Example site 42",
+            "target": "https://example.com/site-42",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-42.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-43",
+            "id": "siteId-0fqfu3oc9vgsn31p0z1r9zvwepn",
+            "type": "web",
+            "name": "Example site 43",
+            "target": "https://example.com/site-43",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-43.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          },
+          {
+            "uuid": "anon-44",
+            "id": "siteId-hwya2r9gey89zbd6jnbqbgisst2",
+            "type": "web",
+            "name": "Example site 44",
+            "target": "https://example.com/site-44",
+            "updatetime": 1795080666198,
+            "bgType": "image",
+            "bgImage": "https://cdn.example.com/icon-44.png",
+            "bgColor": "#333333",
+            "bgFont": "#ffffff",
+            "bgText": "#ffffff",
+            "bgColorImage": "#222222"
+          }
+        ]
+      ]
+    },
+    "setting": {
+      "setting": {
+        "notice": {
+          "gmail": false,
+          "gmailVoice": false,
+          "gmailNumber": false,
+          "todoNumber": false
+        },
+        "link": {
+          "icon": false,
+          "search": false,
+          "bookmark": true,
+          "history": true
+        },
+        "view": {
+          "topBookmark": false,
+          "topUseful": false,
+          "windmill": false,
+          "pagin": false,
+          "hideInfinityAI": true,
+          "isShowHomepageBtn": true,
+          "isHideIcp": true,
+          "scaleSide": 0.85,
+          "scaleMain": 1.16
+        },
+        "layout": {
+          "row": 5,
+          "col": 8,
+          "rowGap": 0.14,
+          "colGap": 0.63,
+          "custom": true,
+          "customItem": [
+            5,
+            8
+          ]
+        },
+        "animation": {
+          "easing": "linear"
+        },
+        "icon": {
+          "miniMode": false,
+          "shadow": true,
+          "startAnimation": false,
+          "opacity": 1,
+          "radius": 0.5,
+          "scale": 0.7,
+          "isHideIconName": false
+        },
+        "search": {
+          "hide": false,
+          "searchSuggest": true,
+          "keepSearchInput": false,
+          "hideCategory": true,
+          "hideButton": true,
+          "shadow": false,
+          "scale": 0.61,
+          "radius": 0.5,
+          "opacity": 0.85
+        },
+        "font": {
+          "shadow": false,
+          "size": 12,
+          "color": "rgba(255,255,255,1)"
+        },
+        "_v1Setting": {
+          "isAutoSync": true,
+          "presetColumn": 2,
+          "presetRow": 5,
+          "location": "",
+          "tempUnitC": true,
+          "lastWallpaperId": ""
+        }
+      }
+    },
+    "wallpaper": {
+      "id": "__wp_color__oofj2s7vzjms3u9b4586l",
+      "rawUrl": "blob:chrome-extension://aadnmeanpbokjjahcnikajejglihibpd/a0216abc-21dc-4456-a40a-5ab79070640c",
+      "wpSourceName": "New wallpaper library",
+      "type": "color",
+      "switchType": "disabled",
+      "color": "rgba(27, 27, 27, 1)",
+      "timeEnd": 1795080666198,
+      "index": -1,
+      "opacity": 0,
+      "blur": 0,
+      "cloudRecentUsed": [
+        "__wp_color__oofj2s7vzjms3u9b4586l"
+      ],
+      "cloudRecentUsedOrder": {
+        "__wp_color__oofj2s7vzjms3u9b4586l": 1796139902966
+      },
+      "customColorItems": [
+        {
+          "type": "color",
+          "id": "__wp_color__oofj2s7vzjms3u9b4586l",
+          "content": "rgba(27, 27, 27, 1)",
+          "similarColor": "1b1b1b"
+        }
+      ],
+      "nextPage": 0,
+      "totalPage": -1,
+      "wpExt": "jpeg"
+    },
+    "searcher": {
+      "searchEngine": {
+        "custom": [],
+        "addList": [],
+        "current": {
+          "name": "Google",
+          "uuid": "a22dcc25c75de3f58cb518e32c576865",
+          "logo": "https://infinity-permanent.infinitynewtab.com/infinity/search-add/google.png",
+          "desc": "Google Search is a search engine developed by Google. It is the largest, most influential search engine on the internet",
+          "types": [
+            {
+              "name": "Web",
+              "url": "https://www.google.com/search?q="
+            },
+            {
+              "name": "Images",
+              "url": "https://www.google.com/search?tbm=isch&q="
+            },
+            {
+              "name": "News",
+              "url": "https://www.google.com/search?tbm=nws&q="
+            },
+            {
+              "name": "Video",
+              "url": "https://www.google.com/search?tbm=vid&q="
+            },
+            {
+              "name": "Maps",
+              "url": "https://www.google.com/maps/preview?q="
+            }
+          ],
+          "hide": true
+        },
+        "all": [
+          {
+            "name": "Google",
+            "uuid": "a22dcc25c75de3f58cb518e32c576865",
+            "logo": "https://infinity-permanent.infinitynewtab.com/infinity/search-add/google.png",
+            "desc": "Google Search is a search engine developed by Google. It is the largest, most influential search engine on the internet",
+            "types": [
+              {
+                "name": "Web",
+                "url": "https://www.google.com/search?q="
+              },
+              {
+                "name": "Images",
+                "url": "https://www.google.com/search?tbm=isch&q="
+              },
+              {
+                "name": "News",
+                "url": "https://www.google.com/search?tbm=nws&q="
+              },
+              {
+                "name": "Video",
+                "url": "https://www.google.com/search?tbm=vid&q="
+              },
+              {
+                "name": "Maps",
+                "url": "https://www.google.com/maps/preview?q="
+              }
+            ],
+            "hide": true
+          },
+          {
+            "name": "DuckDuckGo",
+            "uuid": "569CD6FB4F6502B918DB8B30EC235384",
+            "logo": "https://infinity-permanent.infinitynewtab.com/infinity/search-add/duckduckgo.png",
+            "desc": "DuckDuckGo focuses on importing contents from major Web 2.0 sites besides being a  traditional search engines The philosophy of the website is to respect users' privacy, promising not to monitor or document search contents.",
+            "types": [
+              {
+                "name": "Web",
+                "url": "https://duckduckgo.com/?isource=infinity&iname=duckduckgo&itype=web&q="
+              },
+              {
+                "name": "Images",
+                "url": "https://duckduckgo.com/?isource=infinity&iname=duckduckgo&t=h_&dbexp=a&iax=1&ia=images&q="
+              },
+              {
+                "name": "News",
+                "url": "https://duckduckgo.com/?isource=infinity&iname=duckduckgo&t=h_&dbexp=a&ia=news&q="
+              },
+              {
+                "name": "Video",
+                "url": "https://duckduckgo.com/?isource=infinity&iname=duckduckgo&t=h_&iax=1&ia=videos&q="
+              }
+            ]
+          },
+          {
+            "name": "Bing",
+            "uuid": "5a6afaa65c95a841f6149c4e1591a637",
+            "logo": "https://infinity-permanent.infinitynewtab.com/infinity/search-add/bing_new.png",
+            "desc": "Bing is a search engine developed by Microsoft",
+            "types": [
+              {
+                "name": "Web",
+                "url": "https://cn.bing.com/search?isource=infinity&iname=bing&itype=web&q="
+              },
+              {
+                "name": "Images",
+                "url": "https://cn.bing.com/images/search?isource=infinity&iname=bing&q="
+              },
+              {
+                "name": "News",
+                "url": "https://global.bing.com/news/search?isource=infinity&iname=bing&q="
+              },
+              {
+                "name": "Video",
+                "url": "https://cn.bing.com/videos/search?isource=infinity&iname=bing&q="
+              },
+              {
+                "name": "Maps",
+                "url": "https://www.bing.com/ditu/?isource=infinity&iname=bing&q="
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "todo": {
+      "todoList": []
+    },
+    "note": {
+      "list": [
+        {
+          "content": "",
+          "id": "42bdfb65-460f-4043-b642-1a6d4516a88f",
+          "time": 1546811740985,
+          "title": "",
+          "updatetime": 1795080666198,
+          "fontSize": 14
+        }
+      ],
+      "checkedId": "42bdfb65-460f-4043-b642-1a6d4516a88f"
+    },
+    "weather": {
+      "list": [
+        {
+          "cid": "X0000",
+          "updateTime": 1796130720000,
+          "updateIntervalMills": 28800000,
+          "items": [
+            {
+              "time": 1796083200000,
+              "conditionCode": "502",
+              "tmpMin": "14",
+              "tmpMax": "23",
+              "windScale": "3-4",
+              "humidity": "80",
+              "pressure": "1008"
+            },
+            {
+              "time": 1796169600000,
+              "conditionCode": "502",
+              "tmpMin": "12",
+              "tmpMax": "21",
+              "windScale": "3-4",
+              "humidity": "63",
+              "pressure": "1013"
+            },
+            {
+              "time": 1796256000000,
+              "conditionCode": "502",
+              "tmpMin": "12",
+              "tmpMax": "20",
+              "windScale": "3-4",
+              "humidity": "65",
+              "pressure": "1016"
+            },
+            {
+              "time": 1796342400000,
+              "conditionCode": "502",
+              "tmpMin": "12",
+              "tmpMax": "21",
+              "windScale": "1-3",
+              "humidity": "56",
+              "pressure": "1014"
+            },
+            {
+              "time": 1796428800000,
+              "conditionCode": "102",
+              "tmpMin": "11",
+              "tmpMax": "20",
+              "windScale": "1-3",
+              "humidity": "69",
+              "pressure": "1012"
+            },
+            {
+              "time": 1796515200000,
+              "conditionCode": "100",
+              "tmpMin": "11",
+              "tmpMax": "18",
+              "windScale": "1-3",
+              "humidity": "59",
+              "pressure": "1015"
+            },
+            {
+              "time": 1796601600000,
+              "conditionCode": "502",
+              "tmpMin": "6",
+              "tmpMax": "20",
+              "windScale": "1-3",
+              "humidity": "74",
+              "pressure": "1015"
+            }
+          ],
+          "name": "Example City"
+        }
+      ],
+      "unit": "celsius"
+    }
+  }
+}

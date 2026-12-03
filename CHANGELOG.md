@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes to Free New Tab are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.0.0] - 2026-12-03
+
+First public release.
+
+### Added
+
+- Local-first new tab page with a centred search box, 11 bundled search engines, an engine switcher and custom engine templates.
+- Speed dial grid with add, edit, delete, live-reflow drag and drop reordering, right-click menu and letter-tile icon fallback.
+- Folders with mini previews, overlay panels, rename, reorder and a choice of what happens to their dials on delete.
+- Icon-only and boxed dial styles, hover glow, adjustable icon size, spacing and labels.
+- Original bundled wallpapers, gradients, solid colours, local uploads, blur, dark mask, daily change and random selection.
+- Right rail with bookmarks, history, top sites, apps and extensions, to-dos with a badge count, notes and weather.
+- Sidebar visibility setting with always visible, auto-hide and hidden modes.
+- Weather through Open-Meteo with multiple saved cities, a five-day forecast, Celsius or Fahrenheit and 30 minute caching.
+- Backup export and import in the extension's own format, including optional AES-GCM encrypted export.
+- Importer for Infinity New Tab `.infinity` backups, with merge or replace, a count report, and optional one-time download of the backup's dial icons.
+- Chromium and Firefox builds from one TypeScript codebase, with honest Firefox limits for the management API and favicon service.

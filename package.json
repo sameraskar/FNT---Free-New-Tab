@@ -1,0 +1,19 @@
+{
+  "name": "infinity-clone",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A quiet, fully local new tab page: speed dials, folders, search and panels.",
+  "scripts": {
+    "build": "node build.mjs",
+    "build:chromium": "node build.mjs chromium",
+    "build:firefox": "node build.mjs firefox",
+    "test": "tsc -p tsconfig.json --outDir .test-build && node scripts/fix-specifiers.mjs .test-build && node --test --test-isolation=none tests",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "fflate": "^0.8.2",
+    "jsdom": "^25.0.1",
+    "typescript": "^5.7.2"
+  }
+}

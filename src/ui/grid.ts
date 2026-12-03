@@ -1,0 +1,474 @@
+import type { Dial, DialStyle, Doc, Folder } from '../types';
+import { addDial as addDialOp, deleteDial, deleteFolder, moveDial, normalizeUrl, reorderFolder, reorderRootDial } from '../data/ops';
+import { attachGridDrag } from './drag';
+import { faviconUrl, openUrl } from '../platform/index';
+import { el, hostnameOf, icon, openDialog, toast } from './dom';
+import { compressIcon } from './wallpaper';
+import { initialIconSrc, resolveDialIcon } from './icons';
+
+export interface GridContext {
+  getDoc: () => Doc;
+  mutate: (fn: (doc: Doc) => void, message?: string) => Promise<void>;
+  addDial: () => void;
+  newFolder: () => void;
+  editDial: (dial: Dial) => void;
+  openFolder: (folder: Folder) => void;
+}
+
+function renderLetter(tile: HTMLElement, dial: Dial, mode: DialStyle): void {
+  tile.replaceChildren();
+  tile.classList.add('tile-letter');
+  tile.style.setProperty('--tile-color', dial.color ?? '#4F8DF7');
+  if (mode === 'boxed') {
+    tile.style.background = `linear-gradient(155deg, ${dial.color ?? '#4F8DF7'}33, ${dial.color ?? '#4F8DF7'}14)`;
+  }
+  tile.append(el('span', {
+    class: 'letter',
+    style: `color:${dial.color ?? '#fff'}`,
+    text: (dial.title || '?').trim().charAt(0).toUpperCase(),
+  }));
+}
+
+function letterTile(dial: Dial, mode: DialStyle): HTMLElement {
+  const tile = el('div', { class: 'dial-tile', 'aria-hidden': 'true' });
+  renderLetter(tile, dial, mode);
+  return tile;
+}
+
+const faviconCache = new Map<string, string | null>();
+
+export function clearFaviconCache(): void {
+  faviconCache.clear();
+}
+
+function paintFavicon(tile: HTMLElement, dial: Dial, mode: DialStyle): void {
+  const cached = faviconCache.get(dial.url);
+  if (cached === null) {
+    renderLetter(tile, dial, mode);
+    return;
+  }
+  const start = cached ?? initialIconSrc(dial.url);
+  if (!start) {
+    renderLetter(tile, dial, mode);
+    return;
+  }
+  const img = el('img', { src: start, alt: '', draggable: 'false' });
+  tile.classList.remove('tile-letter');
+  img.addEventListener(
+    'error',
+    () => {
+      void resolveDialIcon(dial.url).then((resolved) => {
+        faviconCache.set(dial.url, resolved);
+        if (!tile.isConnected) return;
+        if (resolved) {
+          tile.classList.remove('tile-letter');
+          tile.replaceChildren(el('img', { src: resolved, alt: '', draggable: 'false' }));
+        } else renderLetter(tile, dial, mode);
+      });
+    },
+    { once: true },
+  );
+  tile.append(img);
+}
+
+export function dialTile(dial: Dial, mode: DialStyle = 'icon'): HTMLElement {
+  if (dial.iconType === 'upload' && dial.iconData) {
+    const tile = el('div', { class: 'dial-tile', 'aria-hidden': 'true' });
+    tile.append(el('img', { src: dial.iconData, alt: '', draggable: 'false' }));
+    return tile;
+  }
+  if (dial.iconType === 'favicon') {
+    const tile = el('div', { class: 'dial-tile', 'aria-hidden': 'true' });
+    paintFavicon(tile, dial, mode);
+    return tile;
+  }
+  return letterTile(dial, mode);
+}
+
+function folderTile(folder: Folder, children: Dial[]): HTMLElement {
+  const tile = el('div', { class: 'dial-tile', 'aria-hidden': 'true' });
+  const inner = el('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:3px;width:100%;height:100%;padding:9px' });
+  for (let i = 0; i < 4; i++) {
+    const child = children[i];
+    const mini = el('div', { class: 'mini' });
+    if (child) {
+      const src = child.iconType === 'favicon' ? initialIconSrc(child.url) ?? faviconUrl(child.url, 32) : null;
+      if (src) {
+        const img = el('img', { src, alt: '', draggable: 'false' });
+        img.addEventListener('error', () => {
+          const browserSrc = child.iconType === 'favicon' ? faviconUrl(child.url, 32) : null;
+          if (browserSrc && img.src !== browserSrc) {
+            img.src = browserSrc;
+            return;
+          }
+          mini.textContent = child.title.charAt(0).toUpperCase();
+        });
+        mini.append(img);
+      } else mini.textContent = child.title.charAt(0).toUpperCase();
+    }
+    inner.append(mini);
+  }
+  tile.append(inner);
+  return tile;
+}
+
+export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: string | null = null): void {
+  const isNew = !dial;
+  const doc = ctx.getDoc();
+  const urlInput = el('input', { class: 'input', type: 'url', placeholder: 'example.com', value: dial?.url ?? '', autocomplete: 'off' });
+  const titleInput = el('input', { class: 'input', type: 'text', placeholder: 'Optional — defaults to the site name', value: dial?.title ?? '' });
+  const error = el('div', { class: 'error', role: 'alert' });
+  const iconRow = el('div', { class: 'setting-row' });
+  let iconData = dial?.iconData;
+  let iconType = dial?.iconType ?? 'favicon';
+  const iconPreview = el('div', { class: 'dial-tile', style: 'width:44px;height:44px;border-radius:12px' });
+  if (dial) iconPreview.append(dialTile({ ...dial, iconType }, doc.settings.dialStyle ?? 'icon'));
+  else iconPreview.append(el('span', { style: 'color:var(--faint);font-size:18px', text: '+' }));
+  const upload = el('input', { type: 'file', accept: 'image/*', hidden: true });
+  upload.addEventListener('change', async () => {
+    const file = upload.files?.[0];
+    if (!file) return;
+    try {
+      iconData = await compressIcon(file);
+      iconType = 'upload';
+      iconPreview.replaceChildren(el('img', { src: iconData, alt: '', style: 'width:70%;height:70%' }));
+    } catch {
+      error.textContent = 'Could not read that image.';
+    }
+  });
+  iconRow.append(
+    el('div', {}, el('div', { text: 'Custom icon' }), el('div', { class: 'hint', text: 'Square images work best; stored locally.' })),
+    el('div', { class: 'control' }, iconPreview, el('button', { class: 'btn', type: 'button', text: 'Upload', onclick: () => upload.click() }), upload),
+  );
+
+  const folderSelect = el('select', { class: 'select' });
+  folderSelect.append(el('option', { value: '', text: 'No folder' }));
+  for (const f of doc.folders) folderSelect.append(el('option', { value: f.id, text: f.title }));
+  folderSelect.value = dial?.folderId ?? folderId ?? '';
+  if (!isNew) {
+    folderSelect.addEventListener('change', () => {
+      // saved on submit
+    });
+  }
+
+  const body = el(
+    'div',
+    {},
+    el('div', { class: 'field' }, el('label', { for: 'dial-url', text: 'Address' }), urlInput),
+    el('div', { class: 'field' }, el('label', { for: 'dial-title', text: 'Label' }), titleInput),
+    el('div', { class: 'field' }, el('label', { text: 'Folder' }), folderSelect),
+    iconRow,
+    isNew ? el('p', { class: 'hint', style: 'margin:4px 0 12px;color:var(--faint);font-size:12px;line-height:1.6', text: 'The label defaults to the site name. Icons are resolved from the site itself: favicon.ico, then its apple-touch icon or page icon, then the browser cache — and a letter tile if none load.' }) : null,
+    error,
+  );
+  urlInput.id = 'dial-url';
+  titleInput.id = 'dial-title';
+
+  const dialog = openDialog({
+    title: isNew ? 'Add dial' : 'Edit dial',
+    lede: isNew ? 'A shortcut in your grid. Everything stays on this device.' : undefined,
+    body,
+    actions: [
+      { label: 'Cancel', kind: 'ghost', onClick: () => undefined },
+      {
+        label: isNew ? 'Add dial' : 'Save',
+        kind: 'primary',
+        onClick: async () => {
+          const url = urlInput.value.trim();
+          const title = titleInput.value.trim();
+          if (!url) {
+            error.textContent = 'Enter an address.';
+            urlInput.focus();
+            return false;
+          }
+          try {
+            await ctx.mutate((d) => {
+              const clean = normalizeUrl(url);
+              if (!clean) throw new Error('Enter a valid http(s) address.');
+              if (isNew) {
+                const created = addDialOp(d, clean, title);
+                created.iconType = iconType;
+                created.iconData = iconData;
+                created.iconSource = iconData ? 'user' : undefined;
+                created.sourceIconUrl = undefined;
+                created.folderId = folderSelect.value || folderId;
+                if (created.folderId) {
+                  const max = Math.max(-1, ...d.dials.filter((x) => x.folderId === created.folderId).map((x) => x.position));
+                  created.position = max + 1;
+                }
+              } else {
+                const target = d.dials.find((x) => x.id === dial.id);
+                if (!target) return;
+                target.url = clean;
+                target.title = title || target.title;
+                target.iconType = iconType;
+                target.iconData = iconData;
+                target.iconSource = iconData ? 'user' : undefined;
+                target.sourceIconUrl = undefined;
+                const nextFolder = folderSelect.value || null;
+                if (target.folderId !== nextFolder) {
+                  moveDial(d, target.id, nextFolder, null);
+                }
+              }
+            }, isNew ? 'Dial added' : 'Dial saved');
+          } catch (err) {
+            error.textContent = (err as Error).message;
+            return false;
+          }
+          return true;
+        },
+      },
+    ],
+  });
+  void dialog;
+}
+
+function closeContextMenus(): void {
+  document.querySelectorAll('.ctx-menu').forEach((m) => m.remove());
+}
+document.addEventListener('click', closeContextMenus);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeContextMenus();
+});
+
+function contextMenu(x: number, y: number, items: Array<{ label: string; onClick: () => void; danger?: boolean }>): void {
+  closeContextMenus();
+  const menu = el('div', { class: 'ctx-menu', role: 'menu' });
+  for (const item of items) {
+    menu.append(el('button', { type: 'button', role: 'menuitem', text: item.label, style: item.danger ? 'color:#ff9d94' : '', onclick: item.onClick }));
+  }
+  document.body.append(menu);
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(x, window.innerWidth - rect.width - 8)}px`;
+  menu.style.top = `${Math.min(y, window.innerHeight - rect.height - 8)}px`;
+  menu.querySelector<HTMLButtonElement>('button')?.focus();
+}
+
+const pageState = new WeakMap<HTMLElement, number>();
+
+function renderDots(container: HTMLElement, pageCount: number, page: number, ctx: GridContext): void {
+  const host = document.getElementById('page-dots');
+  if (!host) return;
+  host.replaceChildren();
+  host.hidden = pageCount <= 1;
+  for (let i = 0; i < pageCount; i++) {
+    const dot = el('button', {
+      class: `page-dot${i === page ? ' is-active' : ''}`,
+      type: 'button',
+      'aria-label': `Page ${i + 1} of ${pageCount}`,
+      'data-page': String(i),
+      'aria-current': i === page ? 'true' : 'false',
+      onclick: () => {
+        pageState.set(container, i);
+        renderGrid(container, ctx);
+      },
+    });
+    host.append(dot);
+  }
+}
+
+export function renderGrid(container: HTMLElement, ctx: GridContext): void {
+  const doc = ctx.getDoc();
+  const settings = doc.settings;
+  const style: DialStyle = settings.dialStyle ?? 'icon';
+  container.dataset.dialStyle = style;
+  container.dataset.hoverGlow = settings.hoverGlow === false ? 'off' : 'on';
+  container.classList.toggle('no-labels', settings.showLabels === false);
+  const rootDials = doc.dials.filter((d) => d.folderId === null).sort((a, b) => a.position - b.position);
+  const folders = [...doc.folders].sort((a, b) => a.position - b.position);
+  const pageSize = Math.max(1, settings.columns * settings.rows);
+  const items: Array<{ kind: 'dial'; dial: Dial } | { kind: 'folder'; folder: Folder }> = [
+    ...rootDials.map((dial) => ({ kind: 'dial' as const, dial })),
+    ...folders.map((folder) => ({ kind: 'folder' as const, folder })),
+  ];
+  const pageCount = Math.max(1, Math.ceil((items.length + 1) / pageSize));
+  let page = pageState.get(container) ?? 0;
+  if (page > pageCount - 1) page = pageCount - 1;
+  if (page < 0) page = 0;
+  pageState.set(container, page);
+  const visible = items.slice(page * pageSize, page * pageSize + pageSize);
+  container.replaceChildren();
+
+  if (items.length === 0) {
+    container.append(
+      el(
+        'div',
+        { class: 'empty-state' },
+        el('p', { style: 'margin:0 0 4px;color:var(--fg);font-size:14px', text: 'Your grid is empty.' }),
+        el('p', { style: 'margin:0;font-size:13px', text: 'Add a dial to start — it stays on this device.' }),
+      ),
+    );
+  }
+
+  const makeDialEl = (dial: Dial): HTMLElement => {
+    const node = el('a', {
+      class: 'dial',
+      href: dial.url,
+      draggable: 'false',
+      'data-dial-id': dial.id,
+      title: hostnameOf(dial.url),
+      'aria-label': `${dial.title} — ${hostnameOf(dial.url)}`,
+    });
+    node.addEventListener('click', (e) => {
+      if (e.metaKey || e.ctrlKey) {
+        e.preventDefault();
+        openUrl(dial.url);
+      }
+    });
+    node.append(dialTile(dial, style));
+    if (ctx.getDoc().settings.showLabels !== false) node.append(el('span', { class: 'dial-label', text: dial.title }));
+    return node;
+  };
+
+  const makeFolderEl = (folder: Folder): HTMLElement => {
+    const children = doc.dials.filter((d) => d.folderId === folder.id).sort((a, b) => a.position - b.position);
+    const node = el('button', {
+      class: 'dial dial-folder',
+      type: 'button',
+      'data-folder-id': folder.id,
+      'aria-label': `Folder ${folder.title}, ${children.length} dials`,
+    });
+    node.append(folderTile(folder, children));
+    node.append(el('span', { class: 'dial-label', text: folder.title }));
+    node.addEventListener('click', () => ctx.openFolder(folder));
+    return node;
+  };
+
+  for (const item of visible) {
+    if (item.kind === 'dial') container.append(makeDialEl(item.dial));
+    else container.append(makeFolderEl(item.folder));
+  }
+
+  const addTile = el('button', {
+    class: 'dial dial-add',
+    type: 'button',
+    'aria-label': 'Add dial',
+    title: 'Add dial',
+  }, el('div', { class: 'dial-tile', 'aria-hidden': 'true' }, el('span', { class: 'add-plus', text: '+' })));
+  addTile.append(el('span', { class: 'dial-label', text: 'Add dial' }));
+  addTile.addEventListener('click', () => ctx.addDial());
+  if (page === pageCount - 1) container.append(addTile);
+
+  renderDots(container, pageCount, page, ctx);
+
+  const pageSizeOf = (): number => Math.max(1, ctx.getDoc().settings.columns * ctx.getDoc().settings.rows);
+  attachGridDrag(container, {
+    page: () => pageState.get(container) ?? 0,
+    pageCount: () => {
+      const current = ctx.getDoc();
+      const total = current.dials.filter((d) => d.folderId === null).length + current.folders.length + 1;
+      return Math.max(1, Math.ceil(total / pageSizeOf()));
+    },
+    switchPage: (target) => {
+      pageState.set(container, target);
+      renderGrid(container, ctx);
+    },
+    rerender: () => renderGrid(container, ctx),
+    intoFolder: (dialId, folderId) => {
+      void ctx.mutate((d) => moveDial(d, dialId, folderId, null), 'Moved into folder');
+    },
+    commit: (move) => {
+      const current = ctx.getDoc();
+      const size = pageSizeOf();
+      const root = current.dials.filter((d) => d.folderId === null).sort((a, b) => a.position - b.position);
+      const folderList = [...current.folders].sort((a, b) => a.position - b.position);
+      const items: Array<{ kind: 'dial' | 'folder'; id: string }> = [
+        ...root.map((d) => ({ kind: 'dial' as const, id: d.id })),
+        ...folderList.map((f) => ({ kind: 'folder' as const, id: f.id })),
+      ];
+      const isDragged = (item: { kind: string; id: string }) => item.kind === move.kind && item.id === move.id;
+      const filtered = items.filter((item) => !isDragged(item));
+      const pageStart = move.page * size;
+      const before = items.slice(0, pageStart).filter((item) => !isDragged(item)).length;
+      const slot = Math.max(0, Math.min(before + move.slot, filtered.length));
+      const targetIndex = filtered.slice(0, slot).filter((item) => item.kind === move.kind).length;
+      void ctx.mutate((d) => {
+        if (move.kind === 'dial') reorderRootDial(d, move.id, Math.min(targetIndex, root.length - 1));
+        else reorderFolder(d, move.id, Math.min(targetIndex, folderList.length - 1));
+      }, move.kind === 'dial' ? 'Dials reordered' : 'Folders reordered');
+    },
+  });
+
+  // context menu
+  container.addEventListener('contextmenu', (e) => {
+    const dialEl = (e.target as HTMLElement).closest<HTMLElement>('[data-dial-id]');
+    const folderEl = (e.target as HTMLElement).closest<HTMLElement>('[data-folder-id]');
+    if (folderEl?.dataset.folderId) {
+      e.preventDefault();
+      const folder = ctx.getDoc().folders.find((f) => f.id === folderEl.dataset.folderId);
+      if (!folder) return;
+      contextMenu(e.clientX, e.clientY, [
+        { label: 'Open folder', onClick: () => ctx.openFolder(folder) },
+        {
+          label: 'Rename folder',
+          onClick: () =>
+            openDialog({
+              title: 'Rename folder',
+              body: el('div', { class: 'field' }, el('label', { text: 'Name' }), el('input', { class: 'input', id: 'folder-name', value: folder.title })),
+              actions: [
+                { label: 'Cancel', kind: 'ghost', onClick: () => undefined },
+                {
+                  label: 'Save',
+                  kind: 'primary',
+                  onClick: async () => {
+                    const value = (document.getElementById('folder-name') as HTMLInputElement).value.trim();
+                    await ctx.mutate((d) => {
+                      const f = d.folders.find((x) => x.id === folder.id);
+                      if (f && value) f.title = value;
+                    }, 'Folder renamed');
+                  },
+                },
+              ],
+            }),
+        },
+        {
+          label: 'Delete folder',
+          danger: true,
+          onClick: () =>
+            openDialog({
+              title: `Delete “${folder.title}”?`,
+              lede: 'Choose what happens to the dials inside.',
+              actions: [
+                { label: 'Cancel', kind: 'ghost', onClick: () => undefined },
+                {
+                  label: 'Move dials out',
+                  onClick: () => void ctx.mutate((d) => deleteFolder(d, folder.id, true), 'Folder deleted, dials kept'),
+                },
+                {
+                  label: 'Delete dials too',
+                  kind: 'danger',
+                  onClick: () => void ctx.mutate((d) => deleteFolder(d, folder.id, false), 'Folder and dials deleted'),
+                },
+              ],
+            }),
+        },
+      ]);
+      return;
+    }
+    if (dialEl?.dataset.dialId) {
+      e.preventDefault();
+      const dial = ctx.getDoc().dials.find((d) => d.id === dialEl.dataset.dialId);
+      if (!dial) return;
+      contextMenu(e.clientX, e.clientY, [
+        { label: 'Open in new tab', onClick: () => openUrl(dial.url) },
+        { label: 'Edit dial', onClick: () => ctx.editDial(dial) },
+        ...(dial.folderId
+          ? [{ label: 'Move out of folder', onClick: () => void ctx.mutate((d) => moveDial(d, dial.id, null, null), 'Dial moved out') }]
+          : []),
+        {
+          label: 'Delete dial',
+          danger: true,
+          onClick: async () => {
+            await ctx.mutate((d) => deleteDial(d, dial.id), 'Dial deleted');
+          },
+        },
+      ]);
+      return;
+    }
+    e.preventDefault();
+    contextMenu(e.clientX, e.clientY, [
+      { label: 'Add dial', onClick: () => ctx.addDial() },
+      { label: 'New folder', onClick: () => ctx.newFolder() },
+    ]);
+  });
+}

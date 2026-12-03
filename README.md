@@ -1,0 +1,98 @@
+# Free New Tab
+
+A private, local-first new tab page. No account, no tracking, and your data never leaves your browser: speed dials, folders, notes, bookmarks and settings are stored on your own computer, and the full backup file is yours to keep.
+
+## What it is and why
+
+Most new tab pages want an account, a sync service or a feed. Free New Tab does one job: it gives you a calm, fast start page that works entirely offline. Everything is bundled with the extension. There is no server of ours, no analytics, no telemetry and no remote code, and the network surface is deliberately tiny (listed in full below).
+
+If you are moving from Infinity New Tab, Settings can import a backup exported from it, so your dials, notes and icons come across. Nothing else about any other product is involved.
+
+## Features
+
+- **Speed dials**: add, edit, delete and reorder by drag and drop, with live reflow while you drag (the other dials move aside as you go), or drag a dial onto a folder to file it.
+- **Folders**: tiles with a mini preview of their contents, an overlay panel, rename and delete (you choose whether the dials inside are kept or removed), and reordering inside the folder.
+- **Dial style**: icon only (default) or boxed, with a configurable hover glow, icon size, spacing and label visibility.
+- **Right rail**: bookmarks, browsing history, top sites, installed apps and extensions, to-dos with an unfinished count badge, notes, and weather.
+- **Auto-hide sidebar**: the rail can be always visible, auto-hide behind a right-edge hot zone, or hidden, with the settings gear always reachable.
+- **Search**: 11 bundled search engines, an engine switcher beside the box, and custom engines via an `https://…/%s` template. No suggestions, so keystrokes stay on the page.
+- **Wallpapers**: original bundled images, gradients, solid colours, local uploads, plus blur, dark mask, daily change and random options.
+- **Backup**: export and import your own JSON backup, optionally encrypted with AES-GCM from a passphrase you choose, and import an Infinity New Tab `.infinity` backup, including its dial icons.
+- **To-dos and notes**: stored locally, surviving browser restarts.
+
+## Network calls the extension can make
+
+This is the complete list. Nothing else is contacted, ever.
+
+1. **Open-Meteo, weather only, and only after you add a city.** `geocoding-api.open-meteo.com` for city search and `api.open-meteo.com` for the forecast. Results are cached for 30 minutes. There is no geolocation, no weather request before you add a city, and no API key.
+2. **Favicon and apple-touch-icon probing.** For a dial you added, the page tries `/favicon.ico`, `/apple-touch-icon.png` and `/apple-touch-icon-precomposed.png` on that dial's own origin, loaded as images, then the browser's favicon service. If nothing resolves, the dial shows a letter tile. A dial's HTML is never fetched, so there are no CORS errors.
+3. **Icon downloads during a backup import.** If you choose an Infinity backup and leave the icon option ticked, the icon images whose links are written inside that file you selected are downloaded once and stored locally. Nothing is fetched in the background or on a schedule, and imported backups are never used to contact a vendor service.
+
+No analytics, no telemetry, no remote code, no CDN, no web fonts.
+
+## Install
+
+### Microsoft Edge Add-ons, Firefox Add-ons and Chrome Web Store
+
+Once published, install Free New Tab from the store page for your browser and pin it if you like. The extension takes over the new tab page itself, so no extra setting is needed.
+
+- Microsoft Edge Add-ons: open the Free New Tab listing and choose **Get**.
+- Firefox Add-ons: open the listing for Firefox and choose **Add to Firefox**.
+- Chrome Web Store: open the listing for Chrome and choose **Add to Chrome**.
+
+Edge, Chrome and other Chromium browsers can also run the unpacked build below.
+
+### Load unpacked (Chromium: Chrome, Edge, Brave, Vivaldi)
+
+```bash
+npm install
+npm run build
+```
+
+1. Open `chrome://extensions` (or `edge://extensions`).
+2. Turn on **Developer mode**.
+3. Choose **Load unpacked** and select `dist/chromium/`.
+4. Open a new tab.
+
+### Load temporarily (Firefox)
+
+1. Open `about:debugging#/runtime/this-firefox`.
+2. Choose **Load Temporary Add-on** and select `dist/firefox/manifest.json`.
+3. Open a new tab. Temporary add-ons disappear when Firefox restarts; a permanent install needs the signed store package.
+
+## Build from source
+
+```bash
+npm install
+npm run typecheck
+npm test
+npm run build
+```
+
+The build writes both unpacked extensions to `dist/chromium/` and `dist/firefox/`, plus `dist/chromium.zip` and `dist/firefox.zip`. Outputs are generated locally and are not committed.
+
+The toolchain uses `tsc` and Node's built-in test runner rather than a bundler and Vitest, because the build machine forbids the child processes those tools need. The TypeScript output is plain ES modules, which both browsers load directly.
+
+## Your data
+
+Everything lives in your browser. A single versioned JSON document (`schemaVersion: 1`) holds settings, dials, folders, to-dos, notes, weather cities, wallpaper metadata, a generated device id, a revision counter and a modification date. It is written to the extension's local storage, with larger wallpaper and icon blobs in IndexedDB. Nothing is sent anywhere. Export from Settings gives you that document as a plain or passphrase-encrypted JSON file that belongs to you; an encrypted file cannot be recovered without its passphrase, while the data already in the browser is unaffected. The document is shaped so optional sync through the browser's own `storage.sync` can be added in a later version without a migration.
+
+## Roadmap
+
+- **v1.1**: optional sync through the browser's own `storage.sync`, still with no servers of ours.
+
+## Contributing
+
+Issues and pull requests are welcome. Keep the privacy rules intact: no new network calls, no analytics, no remote code, and no new permissions without a clear user-facing reason.
+
+To publish a new version:
+
+1. Bump `version` in `package.json`. That is the only place the version is defined; the build stamps it into both manifests.
+2. Add a matching `## [x.y.z]` section to `CHANGELOG.md`.
+3. Push to `main`.
+
+The release workflow runs the full test suite, builds both packages, and creates the GitHub Release for `v<version>` with the zips attached and the changelog section as its notes. Pushes that do not bump the version do not create a release. `dist/` and the zips are local test outputs and are never committed.
+
+## Licence
+
+MIT, copyright Samer Askar. See [LICENSE](LICENSE).

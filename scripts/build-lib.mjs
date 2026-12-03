@@ -1,0 +1,136 @@
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { zipSync } from 'fflate';
+
+const ROOT = process.cwd();
+const BUILD = join(ROOT, '.build');
+const DIST = join(ROOT, 'dist');
+
+const configSource = readFileSync(join(ROOT, 'src/config.ts'), 'utf8');
+const APP_NAME = configSource.match(/APP_NAME = '([^']+)'/)?.[1] ?? 'Free New Tab';
+const SHORT_NAME = configSource.match(/APP_SHORT_NAME = '([^']+)'/)?.[1] ?? APP_NAME;
+const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+const APP_VERSION = pkg.version;
+
+function manifestFor(browser) {
+  const base = {
+    manifest_version: 3,
+    name: APP_NAME,
+    short_name: SHORT_NAME,
+    version: APP_VERSION,
+    description: 'A quiet, fully local new tab page: speed dials, folders, search and panels.',
+    offline_enabled: true,
+    chrome_url_overrides: { newtab: 'newtab.html' },
+    action: { default_title: APP_NAME },
+    icons: {
+      16: 'icons/icon-16.png',
+      32: 'icons/icon-32.png',
+      48: 'icons/icon-48.png',
+      128: 'icons/icon-128.png',
+    },
+  };
+  if (browser === 'chromium') {
+    base.permissions = ['storage', 'topSites', 'favicon'];
+    base.optional_permissions = ['bookmarks', 'history', 'management'];
+    base.background = { service_worker: 'background.js' };
+  } else {
+    base.permissions = ['storage', 'topSites'];
+    base.optional_permissions = ['bookmarks', 'history', 'management'];
+    base.background = { scripts: ['background.js'] };
+    base.browser_specific_settings = {
+      gecko: { id: 'freenewtab@example.com', strict_min_version: '115.0' },
+    };
+  }
+  return base;
+}
+
+function fixSpecifiers(file) {
+  let source = readFileSync(file, 'utf8');
+  source = source.replace(/(from\s+['"])(\.{1,2}\/[^'"]+?)(['"])/g, (m, a, p, c) =>
+    /\.[a-z]+$/.test(p) ? m : `${a}${p}.js${c}`,
+  );
+  source = source.replace(/(^|\n)(\s*)import\s+['"](\.{1,2}\/[^'"]+?)['"]/g, (m, pre, ws, p) =>
+    /\.[a-z]+$/.test(p) ? m : `${pre}${ws}import '${p}.js'`,
+  );
+  source = source.replace(/(import\(\s*['"])(\.{1,2}\/[^'"]+?)(['"]\s*\))/g, (m, a, p, c) =>
+    /\.[a-z]+$/.test(p) ? m : `${a}${p}.js${c}`,
+  );
+  writeFileSync(file, source);
+}
+
+function walk(dir, out = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) walk(full, out);
+    else out.push(full);
+  }
+  return out;
+}
+
+function copyDir(from, to) {
+  if (!existsSync(from)) return;
+  mkdirSync(to, { recursive: true });
+  cpSync(from, to, { recursive: true });
+}
+
+async function build(kind) {
+  const browsers = kind ? [kind] : ['chromium', 'firefox'];
+  rmSync(DIST, { recursive: true, force: true });
+  rmSync(BUILD, { recursive: true, force: true });
+  execFileSync('node', [join(ROOT, 'node_modules/typescript/bin/tsc'), '-p', 'tsconfig.json'], {
+    cwd: ROOT,
+    stdio: 'inherit',
+  });
+
+  for (const browser of browsers) {
+    const out = join(DIST, browser);
+    mkdirSync(out, { recursive: true });
+
+    const jsFiles = walk(BUILD).filter((f) => f.endsWith('.js'));
+    for (const file of jsFiles) {
+      fixSpecifiers(file);
+      const stamped = readFileSync(file, 'utf8').split('__APP_VERSION__').join(APP_VERSION);
+      writeFileSync(file, stamped);
+      const rel = file.slice(BUILD.length + 1);
+      mkdirSync(dirname(join(out, rel)), { recursive: true });
+      cpSync(file, join(out, rel));
+    }
+
+    cpSync(join(ROOT, 'src/styles.css'), join(out, 'styles.css'));
+    cpSync(join(ROOT, 'src/newtab.html'), join(out, 'newtab.html'));
+    copyDir(join(ROOT, 'assets/wallpapers'), join(out, 'wallpapers'));
+    copyDir(join(ROOT, 'assets/icons'), join(out, 'icons'));
+
+    writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifestFor(browser), null, 2));
+
+    // guard: no reference material, vendor hosts or backup sample may ever ship
+    const forbidden = /infinitynewtab\.com|infinityicon\.|infinitypro-img|infinity-permanent|infinity-api\.|api\.inftab\.com|homepage\.inftab|privacy\.inftab|weatheroffer/i;
+    for (const file of walk(out)) {
+      const rel = file.slice(out.length + 1);
+      if (rel.includes('infinity-extension') || rel.includes('infinityBackup')) {
+        throw new Error(`Reference material leaked into build: ${rel}`);
+      }
+      if (/\.(js|html|json|css|svg)$/.test(rel) && forbidden.test(readFileSync(file, 'utf8'))) {
+        throw new Error(`Vendor host string leaked into build: ${rel}`);
+      }
+    }
+  }
+
+  for (const browser of browsers) {
+    const out = join(DIST, browser);
+    const files = {};
+    for (const file of walk(out)) {
+      const rel = file.slice(out.length + 1).split('\\').join('/');
+      files[rel] = new Uint8Array(readFileSync(file));
+    }
+    const zipped = zipSync(files, { level: 9 });
+    writeFileSync(join(DIST, `${browser}.zip`), zipped);
+    const unpacked = walk(out).reduce((sum, f) => sum + statSync(f).size, 0);
+    console.log(
+      `${browser}: unpacked ${(unpacked / 1024).toFixed(1)} KB, zipped ${(zipped.length / 1024).toFixed(1)} KB`,
+    );
+  }
+}
+
+export { build, manifestFor };
