@@ -4,6 +4,13 @@ All notable changes to Free New Tab are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-03
+
+### Fixed
+
+- Icons that exist in storage no longer fall back to letter tiles after restarting the browser or opening a new tab.
+- The search engine dropdown list in Settings is readable again in the dark theme instead of showing near-invisible entries.
+
 ## [1.0.1] - 2026-12-03
 
 ### Changed
