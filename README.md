@@ -2,6 +2,10 @@
 
 A private, local-first new tab page. No account, no tracking, and your data never leaves your browser: speed dials, folders, notes, bookmarks and settings are stored on your own computer, and the full backup file is yours to keep.
 
+![Free New Tab on a nature photo wallpaper: a search box above a grid of speed dial icons](docs/screenshots/hero-nature.png)
+
+*Your dials, folders and search on one calm page. Everything is stored locally, in your browser.*
+
 ## What it is and why
 
 Most new tab pages want an account, a sync service or a feed. Free New Tab does one job: it gives you a calm, fast start page that works entirely offline. Everything is bundled with the extension. There is no server of ours, no analytics, no telemetry and no remote code, and the network surface is deliberately tiny (listed in full below).
@@ -13,12 +17,69 @@ If you are moving from Infinity New Tab, Settings can import a backup exported f
 - **Speed dials**: add, edit, delete and reorder by drag and drop, with live reflow while you drag (the other dials move aside as you go), or drag a dial onto a folder to file it.
 - **Folders**: tiles with a mini preview of their contents, an overlay panel, rename and delete (you choose whether the dials inside are kept or removed), and reordering inside the folder.
 - **Dial style**: icon only (default) or boxed, with a configurable hover glow, icon size, spacing and label visibility.
-- **Right rail**: bookmarks, browsing history, top sites, installed apps and extensions, to-dos with an unfinished count badge, notes, and weather.
+- **Right rail**: bookmarks, browsing history, top sites, installed apps and extensions, to-dos with an unfinished count badge, notes, and weather. See [The right rail](#the-right-rail).
 - **Auto-hide sidebar**: the rail can be always visible, auto-hide behind a right-edge hot zone, or hidden, with the settings gear always reachable.
 - **Search**: 11 bundled search engines, an engine switcher beside the box, and custom engines via an `https://…/%s` template. No suggestions, so keystrokes stay on the page.
-- **Wallpapers**: original bundled images, gradients, solid colours, local uploads, plus blur, dark mask, daily change and random options.
+- **Wallpapers**: original bundled images, gradients, solid colours, local uploads, plus blur, dark mask, daily change and random options. See [Wallpapers](#wallpapers).
 - **Backup**: export and import your own JSON backup, optionally encrypted with AES-GCM from a passphrase you choose, and import an Infinity New Tab `.infinity` backup, including its dial icons.
 - **To-dos and notes**: stored locally, surviving browser restarts.
+
+## Wallpapers
+
+The wallpaper can be a photo, a completely flat solid colour, or a gradient. Bundled original artwork ships with the extension, and you can upload your own image from Settings. Blur and a dark mask keep labels readable on top of a busy picture, and the page can change wallpaper daily or at random.
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/hero-nature.png" width="360" alt="Dial grid over a nature photo wallpaper">
+      <br><em>Photo wallpaper</em>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/hero-gradient.png" width="360" alt="Dial grid over a soft gradient wallpaper">
+      <br><em>Gradient wallpaper</em>
+    </td>
+  </tr>
+</table>
+
+## The right rail
+
+One slim tab on the right edge holds your bookmarks, history, top sites, apps and extensions, to-dos, notes and weather, one click from the dials. The rail has three visibility modes: always visible, auto-hide behind a thin hot zone at the right edge (the default), or hidden. In auto-hide it floats over the page without moving the grid, and the settings gear in the header is always reachable, so the mode can be changed back at any time.
+
+<table>
+  <tr>
+    <td width="54%" align="center" valign="top">
+      <img src="docs/screenshots/panel-bookmarks.png" width="420" alt="Bookmarks panel showing bookmark folders and sites with a filter box">
+      <br><em>Bookmarks panel</em>
+    </td>
+    <td width="46%" valign="middle">
+      <p><strong>Bookmarks</strong></p>
+      <p>Your browser bookmarks as a tree, with a filter box for long lists. Clicking a bookmark opens it in a new tab. The panel reads the bookmarks the browser already holds, so nothing is copied out of it and nothing is sent anywhere.</p>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="46%" valign="middle">
+      <p><strong>History</strong></p>
+      <p>The last 7 days of browsing, with search across the full history and a delete button on each row. Entries come from the browser's own history store and are read on this page only; nothing leaves the machine.</p>
+    </td>
+    <td width="54%" align="center" valign="top">
+      <img src="docs/screenshots/panel-history.png" width="420" alt="History panel listing recent pages with a search box and delete buttons">
+      <br><em>History panel</em>
+    </td>
+  </tr>
+</table>
+
+**Top sites.** The browser's own most visited sites, up to 30, shown as a read-only list. This page cannot edit that list, and the data never leaves the browser.
+
+**Apps and extensions.** Everything installed in the browser, with a link to each item's page and an enable or disable toggle where the browser allows one. Firefox does not let an extension change other add-ons from here, so the list and open actions remain.
+
+**To-dos.** A quick list with a checkbox, inline editing and a "Clear completed" button. The number of open items shows as a badge on the rail. To-dos are stored locally and survive browser restarts.
+
+**Notes.** Short notes with a title and body that save automatically as you type. Notes are stored locally, included in your backup export, and never synced to a service.
+
+**Weather.** Add a city and the panel shows the current conditions and forecast from Open-Meteo. There is no API key, no account and no geolocation request: you type the city yourself, and results are cached for 30 minutes.
 
 ## Network calls the extension can make
 

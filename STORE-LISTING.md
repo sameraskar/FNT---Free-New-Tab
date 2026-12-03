@@ -43,6 +43,26 @@ Productivity
 - Firefox Add-ons (addons.mozilla.org): a free AMO developer account, at least one screenshot, and listing details. First submission goes through Mozilla review; the packaged zip is the upload.
 - Chrome Web Store: developer account with a one-time registration fee, screenshots at 1280 x 800, a 1280 x 800 or 640 x 400 promotional image, a 440 x 280 small promo tile and a privacy practices form.
 
+### Source images
+
+The images in `docs/screenshots/` are the source for every store listing, and the same files are used in `README.md`. Fit each one onto the store's 1280 x 800 canvas (crop or pad, never stretch) before uploading.
+
+| File | What it shows | Listing use |
+|---|---|---|
+| `docs/screenshots/hero-nature.png` | Dial grid over a photo wallpaper | Large screenshot, first slot |
+| `docs/screenshots/hero-solid.png` | Dial grid over a flat solid colour | Large screenshot |
+| `docs/screenshots/hero-gradient.png` | Dial grid over a gradient wallpaper | Large screenshot |
+| `docs/screenshots/hero-rail.png` | Full page with the right rail pinned open | Large screenshot showing the rail |
+| `docs/screenshots/panel-bookmarks.png` | Bookmarks panel | Feature screenshot |
+| `docs/screenshots/panel-history.png` | History panel | Feature screenshot |
+| `docs/screenshots/panel-top-sites.png` | Top sites panel | Feature screenshot |
+| `docs/screenshots/panel-apps.png` | Apps and extensions panel | Feature screenshot |
+| `docs/screenshots/panel-todos.png` | To-dos panel | Feature screenshot |
+| `docs/screenshots/panel-notes.png` | Notes panel | Feature screenshot |
+| `docs/screenshots/panel-weather.png` | Weather panel | Feature screenshot |
+
+The panel shots are also suitable for the smaller feature slots in each store's form, and `hero-nature.png` is the best candidate for the 1280 x 800 or 640 x 400 promotional image if you do not want a separate design.
+
 ## Privacy policy URL
 
 The stores ask for a public URL. Use the `PRIVACY.md` file on the GitHub repository, for example:
