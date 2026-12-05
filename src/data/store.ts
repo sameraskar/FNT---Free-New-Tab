@@ -58,6 +58,23 @@ function toStorageWriteError(err: unknown): StorageWriteError {
   return new StorageWriteError(message, err);
 }
 
+/**
+ * Options for `DocStore.save()`.
+ *
+ * `acceptNoChange`: declares that this mutator doing nothing is itself a
+ * successful outcome, not a conflict -- use it only when "nothing changed" is
+ * a legitimate result for the operation (for example, a completion step that
+ * discovers there is nothing left to merge). When a save is reconciled
+ * against a newer document written by another tab and replaying the mutator
+ * produces no actual change, setting this makes the newer document adopt
+ * silently: no `SaveConflictError`, no extra write. Leave it unset for an
+ * ordinary edit, where a no-effect replay against a newer document is a
+ * genuine conflict that must still be reported to the user.
+ */
+export interface SaveOptions {
+  acceptNoChange?: boolean;
+}
+
 declare const chrome: any;
 declare const browser: any;
 
@@ -226,9 +243,9 @@ export class DocStore {
     };
   }
 
-  async save(mutator: (doc: Doc) => void): Promise<Doc> {
+  async save(mutator: (doc: Doc) => void, options?: SaveOptions): Promise<Doc> {
     const previousTail = this.saveQueue;
-    const task = previousTail.catch(() => undefined).then(() => this.performSave(mutator));
+    const task = previousTail.catch(() => undefined).then(() => this.performSave(mutator, options));
     this.saveQueue = task.then(
       () => undefined,
       () => undefined,
@@ -236,7 +253,7 @@ export class DocStore {
     return task;
   }
 
-  private async performSave(mutator: (doc: Doc) => void): Promise<Doc> {
+  private async performSave(mutator: (doc: Doc) => void, options?: SaveOptions): Promise<Doc> {
     this.saving = true;
     try {
       const baselineRevision = this.doc.revision;
@@ -259,11 +276,18 @@ export class DocStore {
         const reapplied = structuredClone(stored);
         mutator(reapplied); // a genuine validation error still throws normally
         if (normalizeForCompare(reapplied) === normalizeForCompare(freshBase)) {
+          this.doc = freshBase;
+          this.persisted();
+          if (options?.acceptNoChange) {
+            // The caller declared that nothing-to-do is a legitimate outcome
+            // here, not a conflict: adopt the newer document silently and
+            // return without writing anything further.
+            this.onExternalUpdate?.(this.doc, 'adopted');
+            return this.doc;
+          }
           // The intended change had no effect against the newer document (for
           // example, renaming or moving something another tab already removed).
           // Keep the newer state; tell the caller the edit was not applied.
-          this.doc = freshBase;
-          this.persisted();
           this.onExternalUpdate?.(this.doc, 'conflict');
           throw new SaveConflictError(
             'This page was showing an older version of your data. It has been updated, but your last change conflicted with something saved elsewhere and was not applied.',

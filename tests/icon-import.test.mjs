@@ -286,3 +286,28 @@ test('an edit made while icon downloads are in flight survives their completion 
   assert.equal(report.icons.downloaded, 44, 'icons still attached to all 44 imported dials');
   assert.ok(currentDoc.dials.filter((d) => d.iconSource === 'backup').length === 44);
 });
+
+test('when every icon download fails, the report still records accurate counts from a throwaway clone -- this is the computation settings.ts uses instead of calling mutate', async () => {
+  const parsed = parseLegacyBackup(fixture);
+  const base = createDefaultDoc();
+  const { doc: importedAtStart, report } = applyLegacyImport(parsed.data, base, 'merge');
+  const urls = pendingLegacyIconUrls(importedAtStart, parsed.data);
+  assert.equal(urls.length, 44);
+
+  const downloads = await downloadIcons(urls, {
+    fetchImpl: async () => new Response('gone', { status: 404 }),
+  });
+  assert.equal([...downloads.values()].every((d) => !d.ok), true, 'every download failed in this scenario');
+
+  // This mirrors exactly what settings.ts's runLegacyImport does in this
+  // case: it does NOT call ctx.mutate (there is nothing to merge), but it
+  // still runs applyLegacyIconsInPlace on a throwaway clone purely so the
+  // report's counts are accurate -- `before` proves that clone is never the
+  // document that would be saved.
+  const before = structuredClone(importedAtStart);
+  applyLegacyIconsInPlace(structuredClone(importedAtStart), parsed.data, downloads, report);
+
+  assert.deepEqual(report.icons, { total: 44, downloaded: 0, failed: report.icons.failed, keptExisting: [] });
+  assert.equal(report.icons.failed.length, 44, 'every dial that had a backup icon link is reported as failed');
+  assert.deepEqual(importedAtStart, before, 'the real, would-be-saved document is untouched by computing the report');
+});

@@ -4,4 +4,6 @@ dist/
 .test-build/
 *.zip
 *.log
+# Internal review/audit notes generated during development; not product docs.
+reports/
 .DS_Store

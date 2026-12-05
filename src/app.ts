@@ -1,6 +1,6 @@
 import type { Dial, Doc, Folder } from './types';
 import { APP_NAME } from './config';
-import { createStorage, DocStore, SaveConflictError, StorageWriteError } from './data/store';
+import { createStorage, DocStore, SaveConflictError, StorageWriteError, type SaveOptions } from './data/store';
 import { createDefaultDoc } from './data/defaults';
 import { addFolder, deleteFolder, moveDial } from './data/ops';
 import { runBootSequence } from './data/boot-sequence';
@@ -31,9 +31,9 @@ function applyTheme(): void {
   if (searchWrap) searchWrap.hidden = !s.showSearch;
 }
 
-function mutate(fn: (doc: Doc) => void, message?: string): Promise<void> {
+function mutate(fn: (doc: Doc) => void, message?: string, options?: SaveOptions): Promise<void> {
   return bootGate
-    .then(() => store.save(fn))
+    .then(() => store.save(fn, options))
     .then(() => {
       rerender();
       if (message) void import('./ui/dom').then(({ toast }) => toast(message));

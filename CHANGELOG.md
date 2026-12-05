@@ -4,6 +4,18 @@ All notable changes to Free New Tab are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.4] - 2026-12-05
+
+### Fixed
+
+- A legacy backup import that could not download any icons no longer tells you your edit "conflicted" when nothing actually conflicted; the import report just shows the icons failed, with no false conflict message.
+- Dial titles are no longer shown with an underline under the text.
+- Dial titles (and the header's device label) stay readable over a bright patch of a photo wallpaper.
+- The header and the side rail's icon buttons now share one shape, instead of a circle in one place and a rounded square in the other.
+- The keyboard focus ring on a round button now follows that button's own round shape, instead of a slightly squared-off outline.
+- Settings now notes that the Icon size slider works the same way for both dial styles.
+- A large icon size chosen on a bigger screen no longer crowds the grid on a narrow phone screen.
+
 ## [1.0.3] - 2026-12-05
 
 ### Fixed

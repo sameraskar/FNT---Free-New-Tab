@@ -2,6 +2,7 @@ import type { Doc, ImportReport, Settings } from '../types';
 import { APP_NAME, APP_VERSION } from '../config';
 import { BUILTIN_ENGINES, validateTemplate } from '../data/engines';
 import { exportDoc, importDoc } from '../data/backup';
+import type { SaveOptions } from '../data/store';
 import { applyLegacyImport, parseLegacyBackup } from '../data/legacy';
 import { applyLegacyIconsInPlace, downloadIcons, pendingLegacyIconUrls, type IconDownload } from '../data/icon-import';
 import { deleteDial } from '../data/ops';
@@ -19,7 +20,7 @@ import { clearIconCache, resolveDialIcon } from './icons';
 
 interface SettingsCtx {
   getDoc: () => Doc;
-  mutate: (fn: (doc: Doc) => void, msg?: string) => Promise<void>;
+  mutate: (fn: (doc: Doc) => void, msg?: string, options?: SaveOptions) => Promise<void>;
   /** Returns false (and has already shown an error) if the write failed. */
   replaceDoc: (doc: Doc) => Promise<boolean>;
   /** Returns false (and has already shown an error) if the write failed. */
@@ -66,7 +67,7 @@ export function openSettings(ctx: SettingsCtx): void {
         rangeRow('Icon size', s.iconSize, 40, 96, 2, (v) => `${v}px`, async (v) => {
           await ctx.mutate((d) => { d.settings.iconSize = v; });
           ctx.rerenderAll();
-        }),
+        }, 'Applies the same way whether dials are set to icon only or boxed.'),
         el('div', { class: 'setting-row' },
           el('div', {}, el('div', { text: 'Icons' }), el('div', { class: 'hint', text: 'Re-check favicon.ico, the apple-touch-icon paths and the browser favicon cache for every dial still showing a letter tile.' })),
           el('button', {
@@ -227,12 +228,14 @@ function toggleRow(label: string, checked: boolean, onChange: (v: boolean) => Pr
     btn);
 }
 
-function rangeRow(label: string, value: number, min: number, max: number, step: number, fmt: (n: number) => string, onChange: (v: number) => Promise<void> | void): HTMLElement {
+function rangeRow(label: string, value: number, min: number, max: number, step: number, fmt: (n: number) => string, onChange: (v: number) => Promise<void> | void, hint?: string): HTMLElement {
   const input = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(value), 'aria-label': label });
   const valueEl = el('span', { class: 'row-sub', style: 'min-width:44px;text-align:right', text: fmt(value) });
   input.addEventListener('input', () => { valueEl.textContent = fmt(Number(input.value)); });
   input.addEventListener('change', () => void onChange(Number(input.value)));
-  return el('div', { class: 'setting-row' }, el('div', { text: label }), el('div', { class: 'control' }, input, valueEl));
+  return el('div', { class: 'setting-row' },
+    el('div', {}, el('div', { text: label }), hint ? el('div', { class: 'hint', text: hint }) : null),
+    el('div', { class: 'control' }, input, valueEl));
 }
 
 function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
@@ -642,13 +645,27 @@ async function runLegacyImport(ctx: SettingsCtx, text: string, redraw: () => voi
       const downloads = urls.length > 0
         ? await downloadIcons(urls, { resize: resizeIconDataUrl })
         : new Map<string, IconDownload>();
-      try {
-        await ctx.mutate((d) => { applyLegacyIconsInPlace(d, data, downloads, report); });
-        ctx.rerenderAll();
-        redraw();
-      } catch {
-        // mutate() has already shown a storage-error or conflict dialog; still
-        // show the import report below for what did succeed.
+      const anyDownloaded = [...downloads.values()].some((d) => d.ok);
+      if (anyDownloaded) {
+        try {
+          // acceptNoChange: even though at least one icon downloaded here, the
+          // dials it would attach to may have been removed by the time this
+          // save reconciles against a newer document; that is not a conflict
+          // for this operation, only a reason to attach nothing. Backstop for
+          // the all-failed case below, in case this branch is ever reached
+          // with an empty result set by a future change.
+          await ctx.mutate((d) => { applyLegacyIconsInPlace(d, data, downloads, report); }, undefined, { acceptNoChange: true });
+          ctx.rerenderAll();
+          redraw();
+        } catch {
+          // mutate() has already shown a storage-error dialog; still show the
+          // import report below for what did succeed.
+        }
+      } else {
+        // Every download failed: there is nothing to merge, so no save is
+        // attempted at all. Still compute the report's icon counts (on a
+        // throwaway clone, never saved) so the report stays accurate.
+        applyLegacyIconsInPlace(structuredClone(next), data, downloads, report);
       }
     }
   }

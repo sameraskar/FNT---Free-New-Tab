@@ -136,3 +136,56 @@ test('a failed write during reconciliation does not adopt the unsaved change, an
   );
   assert.deepEqual(storeC.get(), before, 'the in-memory document is unchanged after the failed reconciled write');
 });
+
+test('a declared no-op mutator (acceptNoChange) replayed over a newer document resolves silently: no SaveConflictError, newer document adopted, no extra write', async () => {
+  const backing = sharedBackingStore();
+  const storeA = new DocStore(backing.adapter(), createDefaultDoc());
+  await storeA.save(() => {});
+  let folder;
+  await storeA.save((d) => {
+    folder = addFolder(d, 'Work');
+  });
+
+  const events = [];
+  const storeB = new DocStore(backing.adapter(), structuredClone(storeA.get()), undefined, (doc, reason) => {
+    events.push(reason);
+  });
+
+  // Tab A deletes the folder, becoming the newer document in storage.
+  await storeA.save((d) => {
+    d.folders = d.folders.filter((f) => f.id !== folder.id);
+  });
+  const revisionBeforeB = backing.current().revision;
+
+  // Tab B's mutator would have no effect against the newer document (the
+  // folder it would touch is already gone) -- but it declares that outcome
+  // as acceptable, so this must NOT raise SaveConflictError.
+  const result = await storeB.save((d) => {
+    const f = d.folders.find((x) => x.id === folder.id);
+    if (f) f.title = 'Renamed';
+  }, { acceptNoChange: true });
+
+  assert.equal(result.folders.length, 0, 'the newer document (folder already deleted) was adopted');
+  assert.deepEqual(events, ['adopted'], 'reported as an adoption, never a conflict');
+  assert.equal(backing.current().revision, revisionBeforeB, 'no extra write was made for the no-op save');
+  assert.equal(storeB.get().revision, revisionBeforeB, "tab B's in-memory revision now matches storage");
+});
+
+test('acceptNoChange does not change behaviour on the normal path (no newer document in storage)', async () => {
+  const backing = sharedBackingStore();
+  const store = new DocStore(backing.adapter(), createDefaultDoc());
+  await store.save(() => {}, { acceptNoChange: true });
+  const before = store.get().revision;
+  // An ordinary, effective edit still writes and bumps the revision normally,
+  // whether or not acceptNoChange is set -- it only changes what happens when
+  // a replay against a NEWER document turns out to have no effect.
+  await store.save((d) => addDial(d, 'https://a.example/', 'A'), { acceptNoChange: true });
+  assert.equal(store.get().revision, before + 1);
+  assert.ok(store.get().dials.some((d) => d.url === 'https://a.example/'));
+});
+
+// Contrast case for the test above: a mutator that does NOT declare
+// acceptNoChange keeps the exact existing behaviour -- a no-effect replay
+// against a newer document is still a genuine, reported conflict. See
+// 'a save that cannot be reapplied cleanly against a newer document is
+// reported as a conflict, not silently dropped' earlier in this file.

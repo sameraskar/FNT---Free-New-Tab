@@ -48,6 +48,18 @@ button {
   outline-offset: 2px;
   border-radius: 6px;
 }
+/*
+ * Shape-matched focus rings (D4): a circular or otherwise non-rectangular
+ * control should keep its own shape when focused, not the flat 6px radius
+ * above. Add a selector here for any future round/pill control; width,
+ * colour and offset are untouched, only the ring's own corner radius.
+ */
+.icon-btn:focus-visible,
+.rail-item:focus-visible,
+.rail-summon:focus-visible,
+.page-dot:focus-visible {
+  border-radius: 50%;
+}
 
 .sr-only {
   position: absolute;
@@ -141,6 +153,7 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   letter-spacing: 0.02em;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
   text-transform: none;
   color: var(--muted);
 }
@@ -297,6 +310,9 @@ main { flex: 1; }
   border-radius: var(--radius-sm);
   color: var(--fg);
   text-align: center;
+  /* .dial is an <a> for a real dial, and a <button> for a folder/add tile; the
+     anchor's default underline would otherwise show on its label text. */
+  text-decoration: none;
   touch-action: none;
   user-select: none;
   -webkit-user-drag: none;
@@ -375,6 +391,7 @@ main { flex: 1; }
   font-size: 12px;
   line-height: 1.3;
   color: rgba(242, 244, 246, 0.82);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -506,7 +523,9 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
   position: relative;
   width: 36px;
   height: 36px;
-  border-radius: 10px;
+  /* Circular, matching .icon-btn and .rail-summon: one icon-button shape
+     language across the header and the rail rather than two (D3). */
+  border-radius: 50%;
   display: grid;
   place-items: center;
   color: var(--muted);
@@ -803,6 +822,13 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
   .search { margin-top: 0; }
   .grid-wrap { margin-top: 20px; }
   .grid { --cols: 4 !important; gap: 18px 12px; }
+  /* D6: --icon-size (up to 96px on desktop) is set inline on <html>, so a
+     plain reference to var(--icon-size) here would self-reference this same
+     declaration and be treated as invalid at computed-value time -- falling
+     back to plain inheritance and silently NOT capping anything. A fixed cap
+     avoids that trap: no icon on a phone-width grid can exceed 56px, well
+     under the 84px dial width, regardless of what was chosen on desktop. */
+  .grid { --icon-size: 56px !important; }
   .dial { max-width: 84px; }
   .dial-label { font-size: 11px; }
   .page-dots { right: 0; bottom: 66px; }

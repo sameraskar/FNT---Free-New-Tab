@@ -541,6 +541,40 @@ test('ticked icon option downloads through the dialog and the grid renders the s
   }
 });
 
+test('when every icon download fails, the import report shows zero downloaded and no conflict dialog ever appears (the false-conflict fix)', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  const fixture = readFileSync(new URL('./fixtures/legacy-backup-anonymised.json', import.meta.url), 'utf8');
+  const revisionBefore = store['doc.v1']?.revision;
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: false,
+    status: 500,
+    headers: { get: () => null },
+    arrayBuffer: async () => new ArrayBuffer(0),
+  });
+  try {
+    const settings = await openSettingsDialog();
+    const choice = await pickLegacyFile(settings, fixture);
+    assert.ok(choice.querySelector('input[type="checkbox"]').checked, 'the download option is ticked by default');
+    [...choice.querySelectorAll('button')].find((b) => b.textContent === 'Merge').click();
+
+    const report = await waitFor(() => { const top = lastDialog(); return top && top.getAttribute('aria-label') === 'Legacy import report' ? top : null; }, 8000, 'import report');
+    assert.ok(/Icons downloaded 0 of 44\./.test(report.textContent), report.textContent.slice(0, 400));
+    assert.equal(/conflict/i.test(report.textContent), false, 'the report never mentions a conflict');
+    // The completion step must not have called mutate at all for this case:
+    // only the initial replaceDoc from the import itself should have bumped
+    // the stored revision, never a second save for the (empty) icon attach.
+    assert.equal(store['doc.v1'].revision, revisionBefore + 1, 'exactly one write happened: the import itself, no second save');
+    [...report.querySelectorAll('button')].find((b) => b.textContent === 'Done').click();
+    await waitFor(() => (lastDialog()?.getAttribute('aria-label') ?? '') !== 'Legacy import report', 3000, 'report closed');
+    assert.equal(doc.querySelector('.dialog[aria-label="Your edit was not applied"]'), null, 'no conflict dialog ever opened');
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 const setSidebarMode = async (label) => {
   const doc = dom.window.document;
   const expected = { 'Always visible': 'always', 'Auto-hide': 'auto', Hidden: 'hidden' }[label];
@@ -742,4 +776,32 @@ test('the dark theme styles native form chrome: color-scheme plus readable selec
       assert.match(call[0], /class: 'select'/, `a native select is unthemed in ${file}: ${call[0]}`);
     }
   }
+});
+
+test('dial labels carry no underline, get a readable text-shadow, and the rail/header icon buttons share one shape with matching focus rings', () => {
+  const dialBlock = css.match(/^\.dial\s*\{([^}]*)\}/m)?.[1] ?? '';
+  assert.match(dialBlock, /text-decoration:\s*none/, '.dial resets the anchor default underline at its own level (D1)');
+
+  const dialLabelBlock = css.match(/^\.dial-label\s*\{([^}]*)\}/m)?.[1] ?? '';
+  assert.match(dialLabelBlock, /text-shadow:\s*0\s+1px\s+3px\s+rgba\(0,\s*0,\s*0,\s*0\.5\)/, 'dial labels get a readable text-shadow over a bright wallpaper (D2)');
+  assert.match(dialLabelBlock, /color:\s*rgba\(242, 244, 246, 0\.82\)/, 'D2 must not change the existing label colour');
+
+  const brandNameBlock = css.match(/^\.brand-name\s*\{([^}]*)\}/m)?.[1] ?? '';
+  assert.match(brandNameBlock, /text-shadow:\s*0\s+1px\s+3px\s+rgba\(0,\s*0,\s*0,\s*0\.5\)/, 'the brand name shares the same wallpaper exposure and gets the same shadow (D2)');
+
+  const railItemBlock = css.match(/^\.rail-item\s*\{([^}]*)\}/m)?.[1] ?? '';
+  assert.match(railItemBlock, /border-radius:\s*50%/, '.rail-item is now circular, matching .icon-btn (D3)');
+  assert.doesNotMatch(railItemBlock, /border-radius:\s*10px/, 'the old rounded-square radius is gone');
+
+  // D4: the shape-matched focus-ring rule groups these selectors together.
+  const focusRingMatch = css.match(/\.icon-btn:focus-visible[^{]*\{([^}]*)\}/);
+  assert.ok(focusRingMatch, 'a focus-visible rule exists for .icon-btn');
+  for (const selector of ['.icon-btn:focus-visible', '.rail-item:focus-visible', '.rail-summon:focus-visible', '.page-dot:focus-visible']) {
+    assert.ok(focusRingMatch[0].includes(selector), `${selector} is part of the shape-matched focus-ring rule`);
+  }
+  assert.match(focusRingMatch[1], /border-radius:\s*50%/, 'the shape-matched ring uses a circular radius, not the flat 6px default');
+
+  // D6: a large desktop icon size is capped on narrow screens.
+  const mobileBlock = css.match(/@media \(max-width: 720px\) \{([\s\S]*?)\n\}/)?.[1] ?? '';
+  assert.match(mobileBlock, /--icon-size:\s*56px\s*!important/, 'a large desktop --icon-size is capped inside the mobile media query (D6)');
 });
