@@ -3,7 +3,7 @@ import { APP_NAME, APP_VERSION } from '../config';
 import { BUILTIN_ENGINES, validateTemplate } from '../data/engines';
 import { exportDoc, importDoc } from '../data/backup';
 import { applyLegacyImport, parseLegacyBackup } from '../data/legacy';
-import { attachLegacyIcons, downloadIcons } from '../data/icon-import';
+import { applyLegacyIconsInPlace, downloadIcons, pendingLegacyIconUrls, type IconDownload } from '../data/icon-import';
 import { deleteDial } from '../data/ops';
 import { downloadText } from '../platform/index';
 import { el, icon, openDialog, toast } from './dom';
@@ -11,6 +11,7 @@ import {
   GRADIENTS,
   PRESETS,
   compressImage,
+  resizeIconDataUrl,
 } from './wallpaper';
 import { clearWeatherCache } from './weather';
 import { clearFaviconCache } from './grid';
@@ -19,8 +20,10 @@ import { clearIconCache, resolveDialIcon } from './icons';
 interface SettingsCtx {
   getDoc: () => Doc;
   mutate: (fn: (doc: Doc) => void, msg?: string) => Promise<void>;
-  replaceDoc: (doc: Doc) => Promise<void>;
-  reset: () => Promise<void>;
+  /** Returns false (and has already shown an error) if the write failed. */
+  replaceDoc: (doc: Doc) => Promise<boolean>;
+  /** Returns false (and has already shown an error) if the write failed. */
+  reset: () => Promise<boolean>;
   pickWallpaper: (file: File) => Promise<string>;
   rerenderAll: () => void;
   addDial: () => void;
@@ -78,7 +81,7 @@ export function openSettings(ctx: SettingsCtx): void {
                 clearFaviconCache();
                 clearIconCache();
                 const remote = ctx.getDoc().dials.filter((d) => d.sourceIconUrl && d.iconSource !== 'user');
-                const downloads = await downloadIcons(remote.map((d) => d.sourceIconUrl as string));
+                const downloads = await downloadIcons(remote.map((d) => d.sourceIconUrl as string), { resize: resizeIconDataUrl });
                 const restored = new Map<string, string>();
                 for (const dial of remote) {
                   const result = downloads.get(dial.sourceIconUrl as string);
@@ -441,7 +444,8 @@ function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
                 label: 'Reset',
                 kind: 'danger',
                 onClick: async () => {
-                  await ctx.reset();
+                  const ok = await ctx.reset();
+                  if (!ok) return;
                   ctx.rerenderAll();
                   redraw();
                   toast('Reset to defaults');
@@ -537,7 +541,8 @@ async function runOwnImport(ctx: SettingsCtx, text: string, redraw: () => void):
   const hasData = ctx.getDoc().dials.length > 0 || ctx.getDoc().folders.length > 0 || ctx.getDoc().todos.length > 0 || ctx.getDoc().notes.length > 0;
   const proceed = hasData ? await confirmReplace('Restore this backup?', 'This replaces every dial, folder, to-do, note and setting on this device with the contents of the file.') : true;
   if (!proceed) return;
-  await ctx.replaceDoc(result.doc);
+  const ok = await ctx.replaceDoc(result.doc);
+  if (!ok) return; // the failure has already been shown
   ctx.rerenderAll();
   redraw();
   toast('Backup restored');
@@ -569,13 +574,16 @@ async function runLegacyImport(ctx: SettingsCtx, text: string, redraw: () => voi
     });
     return;
   }
+  // Narrow once, into a const: TypeScript cannot carry the `parsed.data` check
+  // above into the `ctx.mutate` callback below, but a const keeps its type there.
+  const data = parsed.data;
   const doc = ctx.getDoc();
   const hasData = doc.dials.length > 0 || doc.folders.length > 0 || doc.todos.length > 0 || doc.notes.length > 0;
   const iconChoice = el('input', { type: 'checkbox' }) as HTMLInputElement;
   iconChoice.checked = true;
   const iconToggle = el('label', { style: 'display:flex;gap:8px;align-items:flex-start;font-size:12px;line-height:1.55;margin-top:14px;cursor:pointer' },
     iconChoice,
-    el('span', { text: 'Download the icons linked in this backup and store them locally (one-time download, about 1.5 MB for a typical backup)' }));
+    el('span', { text: 'Download the icons linked in this backup, shrink them to small thumbnails, and store them locally (one-time download, about 250 KB for a typical backup)' }));
 
   const choice = await new Promise<{ mode: 'replace' | 'merge'; downloadIcons: boolean } | null>((resolve) => {
     let done = false;
@@ -587,7 +595,7 @@ async function runLegacyImport(ctx: SettingsCtx, text: string, redraw: () => voi
     };
     const pick = (mode: 'replace' | 'merge') => finish({ mode, downloadIcons: iconChoice.checked });
     const body = el('div', {},
-      el('p', { class: 'hint', text: `The backup contains ${parsed.data!.dials.length} dials, ${parsed.data!.todos.length} to-dos and ${parsed.data!.notes.length} notes.` }),
+      el('p', { class: 'hint', text: `The backup contains ${data.dials.length} dials, ${data.todos.length} to-dos and ${data.notes.length} notes.` }),
       iconToggle,
       el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:8px 0 0', text: 'The images are requested once, now, from the lh3.googleusercontent.com links in this file, and stored in this browser. Unticked, nothing is downloaded. Wallpaper links are never fetched.' }),
       hasData
@@ -614,19 +622,34 @@ async function runLegacyImport(ctx: SettingsCtx, text: string, redraw: () => voi
   });
   if (!choice) return;
 
-  const { doc: next, report } = applyLegacyImport(parsed.data, doc, choice.mode);
-  await ctx.replaceDoc(next);
+  const { doc: next, report } = applyLegacyImport(data, doc, choice.mode);
+  const replaced = await ctx.replaceDoc(next);
+  if (!replaced) return; // the failure has already been shown
   ctx.rerenderAll();
   redraw();
 
   if (choice.downloadIcons) {
-    const total = parsed.data.dials.filter((d) => d.sourceIconUrl).length;
+    const total = data.dials.filter((d) => d.sourceIconUrl).length;
     if (total > 0) {
       toast(`Downloading ${total} icon${total === 1 ? '' : 's'}…`);
-      const withIcons = await attachLegacyIcons(next, parsed.data, report);
-      await ctx.replaceDoc(withIcons);
-      ctx.rerenderAll();
-      redraw();
+      // Decide which URLs are worth fetching from the document right after the
+      // import (an unrelated edit elsewhere doesn't change what this backup needs
+      // downloaded), but attach the results to whatever the CURRENT document is
+      // when the downloads finish, matched by dial URL -- never the document as
+      // it stood when the download started. That way an edit made in this tab,
+      // or saved from another tab, while the download was in flight survives.
+      const urls = pendingLegacyIconUrls(next, data);
+      const downloads = urls.length > 0
+        ? await downloadIcons(urls, { resize: resizeIconDataUrl })
+        : new Map<string, IconDownload>();
+      try {
+        await ctx.mutate((d) => { applyLegacyIconsInPlace(d, data, downloads, report); });
+        ctx.rerenderAll();
+        redraw();
+      } catch {
+        // mutate() has already shown a storage-error or conflict dialog; still
+        // show the import report below for what did succeed.
+      }
     }
   }
   showImportReport(report);

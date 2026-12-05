@@ -1,20 +1,9 @@
 import type { Doc } from '../types';
 import { APP_NAME, SCHEMA_VERSION } from '../config';
 import { validateDoc } from './doc';
+import { encodeBase64 as toB64, decodeBase64 as fromB64 } from './base64';
 
 const ITERATIONS = 250_000;
-
-function toB64(bytes: Uint8Array): string {
-  let s = '';
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s);
-}
-function fromB64(b64: string): Uint8Array {
-  const s = atob(b64);
-  const out = new Uint8Array(s.length);
-  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
-  return out;
-}
 
 async function deriveKey(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
   const material = await crypto.subtle.importKey(

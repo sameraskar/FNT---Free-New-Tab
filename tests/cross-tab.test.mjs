@@ -1,0 +1,138 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createDefaultDoc } from '../.test-build/data/defaults.js';
+import { DocStore, StorageWriteError, SaveConflictError } from '../.test-build/data/store.js';
+import { addDial, addFolder } from '../.test-build/data/ops.js';
+
+/**
+ * A fake storage shared by several `StorageAdapter` instances, modelling several
+ * open tabs writing to one `chrome.storage.local`. Each call to `.adapter()`
+ * returns an independent adapter (its own `onExternalChange` subscription) that
+ * reads and writes the same backing document.
+ */
+function sharedBackingStore() {
+  let doc = null;
+  const listeners = new Set();
+  return {
+    adapter() {
+      return {
+        async get() {
+          return doc;
+        },
+        async set(next) {
+          doc = structuredClone(next);
+          for (const fn of [...listeners]) fn(structuredClone(doc));
+        },
+        async clear() {
+          doc = null;
+        },
+        async getBlob() {
+          return null;
+        },
+        async putBlob() {},
+        async deleteBlob() {},
+        onExternalChange(fn) {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+      };
+    },
+    current() {
+      return doc;
+    },
+  };
+}
+
+test('an edit in tab A survives a later save from tab B', async () => {
+  const backing = sharedBackingStore();
+  const storeA = new DocStore(backing.adapter(), createDefaultDoc());
+  // Establish a shared baseline in storage.
+  await storeA.save(() => {});
+
+  const storeB = new DocStore(backing.adapter(), structuredClone(storeA.get()));
+
+  // Tab A adds a dial and saves.
+  await storeA.save((d) => addDial(d, 'https://a.example/', 'A'));
+
+  // Tab B, still holding its older in-memory copy, makes an unrelated edit.
+  await storeB.save((d) => {
+    d.settings.showLabels = false;
+  });
+
+  const finalDoc = backing.current();
+  assert.ok(finalDoc.dials.some((d) => d.url === 'https://a.example/'), "A's dial survives B's later save");
+  assert.equal(finalDoc.settings.showLabels, false, "B's edit was still applied");
+  // Both stores converge on the same final document.
+  assert.deepEqual(storeB.get().dials.map((d) => d.url).sort(), finalDoc.dials.map((d) => d.url).sort());
+});
+
+test('an idle tab adopts another tab\u2019s write and repaints', async () => {
+  const backing = sharedBackingStore();
+  const storeA = new DocStore(backing.adapter(), createDefaultDoc());
+  const events = [];
+  const storeB = new DocStore(backing.adapter(), structuredClone(storeA.get()), undefined, (doc, reason) => {
+    events.push(reason);
+  });
+  storeB.listenForExternalChanges();
+
+  await storeA.save((d) => addDial(d, 'https://a.example/', 'A'));
+
+  assert.deepEqual(events, ['adopted'], 'the idle tab was notified to adopt and repaint');
+  assert.ok(storeB.get().dials.some((d) => d.url === 'https://a.example/'), 'the idle tab adopted the new dial');
+  assert.equal(storeB.get().revision, storeA.get().revision, 'both tabs now report the same revision');
+});
+
+test('a save that cannot be reapplied cleanly against a newer document is reported as a conflict, not silently dropped', async () => {
+  const backing = sharedBackingStore();
+  const storeA = new DocStore(backing.adapter(), createDefaultDoc());
+  await storeA.save(() => {});
+  let folder;
+  await storeA.save((d) => {
+    folder = addFolder(d, 'Work');
+  });
+
+  const storeB = new DocStore(backing.adapter(), structuredClone(storeA.get()));
+
+  // Tab A deletes the folder.
+  await storeA.save((d) => {
+    d.folders = d.folders.filter((f) => f.id !== folder.id);
+  });
+
+  // Tab B, unaware, tries to rename the folder A just deleted -- this mutator
+  // has no effect once reapplied against the fresher document.
+  await assert.rejects(
+    () => storeB.save((d) => {
+      const f = d.folders.find((x) => x.id === folder.id);
+      if (f) f.title = 'Renamed';
+    }),
+    (err) => err instanceof SaveConflictError,
+  );
+  assert.equal(storeB.get().folders.length, 0, 'tab B adopted the newer document (folder stays deleted)');
+  assert.equal(backing.current().folders.length, 0, 'nothing further was written for the conflicting edit');
+});
+
+test('a failed write during reconciliation does not adopt the unsaved change, and surfaces as a storage error', async () => {
+  const backing = sharedBackingStore();
+  const storeA = new DocStore(backing.adapter(), createDefaultDoc());
+  await storeA.save(() => {});
+  const storeB = new DocStore(backing.adapter(), structuredClone(storeA.get()));
+
+  // Tab A writes something newer first, so tab B's save below must reconcile.
+  await storeA.save((d) => addDial(d, 'https://a.example/', 'A'));
+
+  // Tab B's own write then fails (e.g. quota exceeded), after reconciling
+  // cleanly against A's newer document.
+  const flakyAdapter = backing.adapter();
+  flakyAdapter.set = async () => {
+    throw new Error('disk full');
+  };
+  const storeC = new DocStore(flakyAdapter, structuredClone(storeB.get()));
+  const before = structuredClone(storeC.get());
+  await assert.rejects(
+    () => storeC.save((d) => {
+      d.settings.showLabels = false;
+    }),
+    (err) => err instanceof StorageWriteError,
+  );
+  assert.deepEqual(storeC.get(), before, 'the in-memory document is unchanged after the failed reconciled write');
+});

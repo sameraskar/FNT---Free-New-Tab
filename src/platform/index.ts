@@ -45,6 +45,9 @@ export async function requestPermission(name: PermName): Promise<boolean> {
 }
 
 export function faviconUrl(url: string, size = 64): string | null {
+  // Firefox has no `favicon` permission or `_favicon` endpoint: a candidate built
+  // from it would never resolve there, so never offer it on that browser.
+  if (isFirefox()) return null;
   if (!api?.runtime?.getURL || !api.runtime.id) return null;
   try {
     return api.runtime.getURL(`/_favicon/?pageUrl=${encodeURIComponent(url)}&size=${size}`);

@@ -142,3 +142,83 @@ export async function compressIcon(file: File): Promise<string> {
   );
   return canvas.toDataURL('image/png');
 }
+
+const ICON_RESIZE_TARGET = 128;
+/** Safety ceiling only -- in a real browser, decoding a small inline data URL is
+ * fast; this exists so a stuck decode can never hang an import. */
+const ICON_RESIZE_TIMEOUT_MS = 2000;
+
+/** Same jsdom-detection convention as `ui/icons.ts`'s `probesIconsHere`: jsdom's
+ * `getContext('2d')` doesn't throw, it logs an unimplemented-feature warning and
+ * returns null, so this must be ruled out before ever calling it, not caught after. */
+function canvasResizeAvailable(): boolean {
+  if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent ?? '')) return false;
+  try {
+    return Boolean(document.createElement('canvas').getContext('2d'));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Decodes and re-encodes a downloaded icon (a data: URL) to the same capped
+ * thumbnail size and approach as `compressIcon`, for icons that arrive as raw
+ * downloaded bytes rather than a `File`. Injected into `data/icon-import.ts` as
+ * its `resize` option, so that module can stay free of DOM/canvas code.
+ *
+ * Falls back to the original data URL -- never throws and never hangs -- when
+ * this environment cannot draw to a canvas (for example, a test runner's DOM
+ * with no canvas backend), when decoding fails, or if nothing happens within
+ * the safety timeout.
+ */
+export function resizeIconDataUrl(dataUrl: string, size = ICON_RESIZE_TARGET): Promise<string> {
+  if (!canvasResizeAvailable()) return Promise.resolve(dataUrl);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: string) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(dataUrl), ICON_RESIZE_TIMEOUT_MS);
+    try {
+      const img = new Image();
+      img.onload = () => {
+        clearTimeout(timer);
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const context = canvas.getContext('2d');
+          if (!context || !img.naturalWidth || !img.naturalHeight) {
+            finish(dataUrl);
+            return;
+          }
+          const side = Math.min(img.naturalWidth, img.naturalHeight);
+          context.drawImage(
+            img,
+            (img.naturalWidth - side) / 2,
+            (img.naturalHeight - side) / 2,
+            side,
+            side,
+            0,
+            0,
+            size,
+            size,
+          );
+          finish(canvas.toDataURL('image/png'));
+        } catch {
+          finish(dataUrl);
+        }
+      };
+      img.onerror = () => {
+        clearTimeout(timer);
+        finish(dataUrl);
+      };
+      img.src = dataUrl;
+    } catch {
+      clearTimeout(timer);
+      finish(dataUrl);
+    }
+  });
+}

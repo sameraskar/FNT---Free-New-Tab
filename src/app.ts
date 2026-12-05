@@ -1,6 +1,6 @@
 import type { Dial, Doc, Folder } from './types';
 import { APP_NAME } from './config';
-import { createStorage, DocStore } from './data/store';
+import { createStorage, DocStore, SaveConflictError, StorageWriteError } from './data/store';
 import { createDefaultDoc } from './data/defaults';
 import { addFolder, deleteFolder, moveDial } from './data/ops';
 import { runBootSequence } from './data/boot-sequence';
@@ -37,6 +37,15 @@ function mutate(fn: (doc: Doc) => void, message?: string): Promise<void> {
     .then(() => {
       rerender();
       if (message) void import('./ui/dom').then(({ toast }) => toast(message));
+    })
+    .catch((err) => {
+      rerender();
+      if (err instanceof StorageWriteError) {
+        void import('./ui/dom').then(({ showStorageError }) => showStorageError(err));
+      } else if (err instanceof SaveConflictError) {
+        void import('./ui/dom').then(({ showConflictError }) => showConflictError());
+      }
+      throw err;
     });
 }
 
@@ -219,19 +228,45 @@ function openSettingsPanel(): void {
   openSettings({
     getDoc: () => store.get(),
     mutate,
-    replaceDoc: async (doc) => { await store.replace(doc); rerender(); },
-    reset: async () => { await store.reset(); rerender(); },
+    replaceDoc: async (doc) => {
+      try {
+        await store.replace(doc);
+      } catch (err) {
+        if (err instanceof StorageWriteError) void import('./ui/dom').then(({ showStorageError }) => showStorageError(err));
+        rerender();
+        return false;
+      }
+      rerender();
+      return true;
+    },
+    reset: async () => {
+      try {
+        await store.reset();
+      } catch (err) {
+        if (err instanceof StorageWriteError) void import('./ui/dom').then(({ showStorageError }) => showStorageError(err));
+        rerender();
+        return false;
+      }
+      rerender();
+      return true;
+    },
     pickWallpaper: async (file) => {
       const blob = await compressImage(file);
       const key = `wallpaper-${Date.now()}`;
       const previous = store.get().settings.wallpaper.imageKey;
       await adapter.putBlob(key, blob);
-      await store.save((d) => {
-        d.settings.wallpaper.mode = 'image';
-        d.settings.wallpaper.imageKey = key;
+      try {
+        await store.save((d) => {
+          d.settings.wallpaper.mode = 'image';
+          d.settings.wallpaper.imageKey = key;
 
-        d.wallpaperMeta = { updatedAt: new Date().toISOString() };
-      });
+          d.wallpaperMeta = { updatedAt: new Date().toISOString() };
+        });
+      } catch (err) {
+        if (err instanceof StorageWriteError) void import('./ui/dom').then(({ showStorageError }) => showStorageError(err));
+        rerender();
+        throw err;
+      }
       if (previous && previous !== key) await adapter.deleteBlob(previous);
       rerender();
       return key;
@@ -258,10 +293,20 @@ async function boot(): Promise<void> {
   store = new DocStore(adapter, snapshot?.doc ?? createDefaultDoc(), (doc) => {
     // Derived cache, refreshed on every save, import (replace) and reset.
     writeBootSnapshot(doc, faviconHints());
+  }, (doc, reason) => {
+    // A write from another open tab: idle, this tab adopts it and repaints so
+    // every open tab converges on the same state, including the to-do badge.
+    // A conflict: the newer document has already been adopted; tell the user.
+    rerender();
+    if (reason === 'conflict') {
+      void import('./ui/dom').then(({ showConflictError }) => showConflictError());
+    }
   });
   if (snapshot) primeFaviconHints(snapshot.iconHints);
   bootGate = new Promise<void>((resolve) => { releaseBoot = resolve; });
   store.subscribe(() => void notifyBackground('todos:changed'));
+  // Listen for a write made by another open tab for as long as this page lives.
+  store.listenForExternalChanges();
 
   let searchWired = false;
   const ensureSearch = () => {

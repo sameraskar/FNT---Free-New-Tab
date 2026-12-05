@@ -2,7 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseLegacyBackup, applyLegacyImport } from '../.test-build/data/legacy.js';
-import { attachLegacyIcons, downloadIcon, downloadIcons, ICON_CONCURRENCY, ICON_MAX_BYTES, ICON_TIMEOUT_MS } from '../.test-build/data/icon-import.js';
+import {
+  attachLegacyIcons,
+  applyLegacyIconsInPlace,
+  pendingLegacyIconUrls,
+  downloadIcon,
+  downloadIcons,
+  ICON_CONCURRENCY,
+  ICON_MAX_BYTES,
+  ICON_TIMEOUT_MS,
+} from '../.test-build/data/icon-import.js';
 import { createDefaultDoc } from '../.test-build/data/defaults.js';
 import { exportDoc, importDoc } from '../.test-build/data/backup.js';
 
@@ -208,4 +217,72 @@ test('a Free New Tab export carries the stored icons and source links', async ()
   assert.equal(imported.length, 44);
   assert.match(imported[0].iconData, /^data:image\/png;base64,/);
   assert.match(imported[0].sourceIconUrl, /^https:\/\/cdn\.example\.com\//);
+});
+
+test('a successful download is resized through the injected resize option, same way fetchImpl is injected', async () => {
+  const { parsed, doc } = docFor([{ type: 'web', name: 'One', target: 'https://example.org/a', bgImage: 'https://lh3.googleusercontent.com/d/abc' }]);
+  const resizeCalls = [];
+  const resize = async (dataUrl) => {
+    resizeCalls.push({ dataUrl });
+    return 'data:image/png;base64,RESIZED';
+  };
+  const report = {};
+  const next = await attachLegacyIcons(doc, parsed.data, report, { fetchImpl: async () => okResponse(), resize });
+  assert.equal(resizeCalls.length, 1, 'the resize step ran once for the one downloaded icon');
+  assert.match(resizeCalls[0].dataUrl, /^data:image\/png;base64,/);
+  assert.equal(next.dials[0].iconData, 'data:image/png;base64,RESIZED', 'the resized bytes are what gets stored');
+});
+
+test('a resize failure keeps the original downloaded bytes rather than failing the import', async () => {
+  const { parsed, doc } = docFor([{ type: 'web', name: 'One', target: 'https://example.org/a', bgImage: 'https://lh3.googleusercontent.com/d/abc' }]);
+  const resize = async () => {
+    throw new Error('could not decode');
+  };
+  const report = {};
+  const next = await attachLegacyIcons(doc, parsed.data, report, { fetchImpl: async () => okResponse(), resize });
+  assert.equal(report.icons.downloaded, 1, 'the import still counts as a success');
+  assert.match(next.dials[0].iconData, /^data:image\/png;base64,/, 'original bytes kept, not discarded');
+});
+
+test('no resize option: behaviour is unchanged (original bytes stored, as before this fix)', async () => {
+  const { parsed, doc } = docFor([{ type: 'web', name: 'One', target: 'https://example.org/a', bgImage: 'https://lh3.googleusercontent.com/d/abc' }]);
+  const report = {};
+  const next = await attachLegacyIcons(doc, parsed.data, report, { fetchImpl: async () => okResponse() });
+  assert.match(next.dials[0].iconData, /^data:image\/png;base64,/);
+});
+
+test('pendingLegacyIconUrls and applyLegacyIconsInPlace split the work the same way attachLegacyIcons does', async () => {
+  const parsed = parseLegacyBackup(fixture);
+  const base = createDefaultDoc();
+  const { doc: imported, report } = applyLegacyImport(parsed.data, base, 'merge');
+  const urls = pendingLegacyIconUrls(imported, parsed.data);
+  assert.equal(urls.length, 44);
+  const downloads = await downloadIcons(urls, { fetchImpl: async () => okResponse() });
+  applyLegacyIconsInPlace(imported, parsed.data, downloads, report);
+  assert.equal(report.icons.downloaded, 44);
+  assert.ok(imported.dials.some((d) => d.iconSource === 'backup'));
+});
+
+test('an edit made while icon downloads are in flight survives their completion (the two-phase import race)', async () => {
+  const parsed = parseLegacyBackup(fixture);
+  const base = createDefaultDoc();
+  const { doc: importedAtStart, report } = applyLegacyImport(parsed.data, base, 'merge');
+  // Decide which URLs are worth fetching from the document as it stood right
+  // after the import -- this is unaffected by an unrelated edit made later.
+  const urls = pendingLegacyIconUrls(importedAtStart, parsed.data);
+
+  // Before the (slow) downloads resolve, the CURRENT document changes: the user
+  // (or another tab) adds a dial that did not exist when the import started.
+  const currentDoc = structuredClone(importedAtStart);
+  const { addDial } = await import('../.test-build/data/ops.js');
+  addDial(currentDoc, 'https://during-download.example/', 'During');
+
+  const downloads = await downloadIcons(urls, { fetchImpl: async () => okResponse() });
+  // Completion applies against the CURRENT document, never the one captured
+  // when the download started.
+  applyLegacyIconsInPlace(currentDoc, parsed.data, downloads, report);
+
+  assert.ok(currentDoc.dials.some((d) => d.url === 'https://during-download.example/'), 'the edit made during the download survives');
+  assert.equal(report.icons.downloaded, 44, 'icons still attached to all 44 imported dials');
+  assert.ok(currentDoc.dials.filter((d) => d.iconSource === 'backup').length === 44);
 });

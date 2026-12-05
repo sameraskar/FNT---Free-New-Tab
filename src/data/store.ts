@@ -1,7 +1,7 @@
 import type { Doc } from '../types';
 import { DB_NAME, DOC_STORE, SCHEMA_VERSION } from '../config';
 import { createDefaultDoc } from './defaults';
-import { validateDoc } from './doc';
+import { validateDoc, normalizeForCompare } from './doc';
 
 const STORAGE_KEY = 'doc.v1';
 
@@ -12,6 +12,50 @@ export interface StorageAdapter {
   getBlob(key: string): Promise<Blob | null>;
   putBlob(key: string, blob: Blob): Promise<void>;
   deleteBlob(key: string): Promise<void>;
+  /**
+   * Subscribe to a document write made by another context (another open tab, in
+   * practice). Returns an unsubscribe function. An adapter that cannot observe
+   * other writers (e.g. the in-memory fallback used outside an extension) may
+   * omit this or return a no-op unsubscribe.
+   */
+  onExternalChange?(fn: (doc: Doc) => void): () => void;
+}
+
+/** Thrown when a write to storage fails (quota exceeded, disk error, etc). */
+export class StorageWriteError extends Error {
+  readonly cause?: unknown;
+  constructor(message: string, cause?: unknown) {
+    super(message);
+    this.name = 'StorageWriteError';
+    this.cause = cause;
+  }
+}
+
+/**
+ * Thrown when a save could not be reapplied cleanly on top of a newer document
+ * written by another tab. The store has already adopted the newer document (see
+ * `resolvedDoc`); the caller's intended change was not applied.
+ */
+export class SaveConflictError extends Error {
+  readonly resolvedDoc: Doc;
+  constructor(message: string, resolvedDoc: Doc) {
+    super(message);
+    this.name = 'SaveConflictError';
+    this.resolvedDoc = resolvedDoc;
+  }
+}
+
+function toStorageWriteError(err: unknown): StorageWriteError {
+  if (err instanceof StorageWriteError) return err;
+  const name = (err as { name?: string } | null | undefined)?.name;
+  if (name === 'QuotaExceededError') {
+    return new StorageWriteError(
+      'Storage is full. Free up space (for example, remove a wallpaper or large icons) and try again.',
+      err,
+    );
+  }
+  const message = err instanceof Error ? err.message : 'Could not save your change.';
+  return new StorageWriteError(message, err);
 }
 
 declare const chrome: any;
@@ -61,6 +105,8 @@ export function createStorage(): StorageAdapter {
     },
     async set(doc) {
       if (api) {
+        // Let a rejection (quota exceeded, disk error, ...) propagate as-is;
+        // DocStore normalises it into a StorageWriteError for callers.
         await api.storage.local.set({ [STORAGE_KEY]: doc });
         return;
       }
@@ -97,6 +143,24 @@ export function createStorage(): StorageAdapter {
       }
       mem.blobs.delete(key);
     },
+    onExternalChange(fn) {
+      if (!api?.storage?.onChanged?.addListener) return () => undefined;
+      const listener = (changes: Record<string, { newValue?: unknown }>, areaName: string) => {
+        if (areaName !== 'local') return;
+        const change = changes[STORAGE_KEY];
+        if (!change) return;
+        const checked = validateDoc(change.newValue);
+        if (checked.ok && checked.doc) fn(checked.doc);
+      };
+      api.storage.onChanged.addListener(listener);
+      return () => {
+        try {
+          api.storage.onChanged.removeListener(listener);
+        } catch {
+          /* already detached */
+        }
+      };
+    },
   };
 }
 
@@ -104,12 +168,21 @@ export class DocStore {
   private doc: Doc;
   private listeners = new Set<(doc: Doc) => void>();
   private saveQueue: Promise<void> = Promise.resolve();
+  /** True while a save/replace of this tab's own is being written. */
+  private saving = false;
+  private externalUnsubscribe: (() => void) | null = null;
 
   constructor(
     private adapter: StorageAdapter,
     initial?: Doc,
     /** Called after every successful write, including imports and factory resets. */
     private onPersist?: (doc: Doc) => void,
+    /**
+     * Called whenever the in-memory document changes for a reason other than this
+     * tab's own completed save: adopting a newer document written by another tab
+     * while idle, or after a save conflicted and the newer document was adopted.
+     */
+    private onExternalUpdate?: (doc: Doc, reason: 'adopted' | 'conflict') => void,
   ) {
     this.doc = initial ?? createDefaultDoc();
   }
@@ -131,27 +204,131 @@ export class DocStore {
     this.doc = structuredClone(doc);
   }
 
+  /**
+   * Starts listening for a document write made by another tab. Safe to call once
+   * after construction; a no-op if the adapter cannot observe other writers.
+   * Returns an unsubscribe function.
+   */
+  listenForExternalChanges(): () => void {
+    if (typeof this.adapter.onExternalChange !== 'function') return () => undefined;
+    this.externalUnsubscribe = this.adapter.onExternalChange((incoming) => {
+      // A save already in flight will see this write itself when it re-reads
+      // storage before committing (see performSave) -- do not race it here.
+      if (this.saving) return;
+      // Ignore a stale event and this tab's own write echoed back to it.
+      if (incoming.revision <= this.doc.revision) return;
+      this.doc = structuredClone(incoming);
+      this.onExternalUpdate?.(this.doc, 'adopted');
+    });
+    return () => {
+      this.externalUnsubscribe?.();
+      this.externalUnsubscribe = null;
+    };
+  }
+
   async save(mutator: (doc: Doc) => void): Promise<Doc> {
-    mutator(this.doc);
-    this.doc.schemaVersion = SCHEMA_VERSION;
-    this.doc.revision += 1;
-    this.doc.updatedAt = new Date().toISOString();
-    const snapshot = structuredClone(this.doc);
-    this.saveQueue = this.saveQueue.then(() => this.adapter.set(snapshot));
-    await this.saveQueue;
-    this.persisted();
-    this.listeners.forEach((l) => l(this.doc));
-    return this.doc;
+    const previousTail = this.saveQueue;
+    const task = previousTail.catch(() => undefined).then(() => this.performSave(mutator));
+    this.saveQueue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  }
+
+  private async performSave(mutator: (doc: Doc) => void): Promise<Doc> {
+    this.saving = true;
+    try {
+      const baselineRevision = this.doc.revision;
+
+      let stored: Doc | null = null;
+      try {
+        stored = await this.adapter.get();
+      } catch {
+        // A failed read should not block an otherwise-good save; fall back to
+        // writing optimistically from what this tab already has in memory.
+        stored = null;
+      }
+
+      let working: Doc;
+      if (stored && stored.revision > baselineRevision) {
+        // Another tab wrote since this tab last synced. Reconcile instead of
+        // blindly overwriting: reapply the SAME intended change on top of the
+        // newer document rather than on this tab's now-stale copy.
+        const freshBase = structuredClone(stored);
+        const reapplied = structuredClone(stored);
+        mutator(reapplied); // a genuine validation error still throws normally
+        if (normalizeForCompare(reapplied) === normalizeForCompare(freshBase)) {
+          // The intended change had no effect against the newer document (for
+          // example, renaming or moving something another tab already removed).
+          // Keep the newer state; tell the caller the edit was not applied.
+          this.doc = freshBase;
+          this.persisted();
+          this.onExternalUpdate?.(this.doc, 'conflict');
+          throw new SaveConflictError(
+            'This page was showing an older version of your data. It has been updated, but your last change conflicted with something saved elsewhere and was not applied.',
+            this.doc,
+          );
+        }
+        working = reapplied;
+        working.schemaVersion = SCHEMA_VERSION;
+        working.revision = freshBase.revision + 1;
+        working.updatedAt = new Date().toISOString();
+      } else {
+        working = structuredClone(this.doc);
+        mutator(working);
+        working.schemaVersion = SCHEMA_VERSION;
+        working.revision = baselineRevision + 1;
+        working.updatedAt = new Date().toISOString();
+      }
+
+      const snapshotForWrite = structuredClone(working);
+      try {
+        await this.adapter.set(snapshotForWrite);
+      } catch (err) {
+        // The write failed: the in-memory document is left exactly as it was
+        // before this call, so the page keeps working from its last-known-good
+        // state and nothing is corrupted.
+        throw toStorageWriteError(err);
+      }
+
+      this.doc = working;
+      this.persisted();
+      this.listeners.forEach((l) => l(this.doc));
+      return this.doc;
+    } finally {
+      this.saving = false;
+    }
   }
 
   async replace(doc: Doc): Promise<Doc> {
-    this.doc = structuredClone(doc);
-    this.doc.revision += 1;
-    this.doc.updatedAt = new Date().toISOString();
-    await this.adapter.set(this.doc);
-    this.persisted();
-    this.listeners.forEach((l) => l(this.doc));
-    return this.doc;
+    const previousTail = this.saveQueue;
+    const task = previousTail.catch(() => undefined).then(() => this.performReplace(doc));
+    this.saveQueue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  }
+
+  private async performReplace(doc: Doc): Promise<Doc> {
+    this.saving = true;
+    try {
+      const next = structuredClone(doc);
+      next.revision += 1;
+      next.updatedAt = new Date().toISOString();
+      try {
+        await this.adapter.set(next);
+      } catch (err) {
+        throw toStorageWriteError(err);
+      }
+      this.doc = next;
+      this.persisted();
+      this.listeners.forEach((l) => l(this.doc));
+      return this.doc;
+    } finally {
+      this.saving = false;
+    }
   }
 
   /** Refreshes the derived first-paint cache; never allowed to break a save. */

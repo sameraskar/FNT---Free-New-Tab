@@ -4,6 +4,15 @@ All notable changes to Free New Tab are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.3] - 2026-12-05
+
+### Fixed
+
+- Data safety: changes made in another open tab are no longer overwritten. Each tab now checks for a newer saved version before writing, reconciles its own change on top of it, and tells you if an edit genuinely conflicted and could not be applied.
+- Imported icons are now stored as small thumbnails instead of at full downloaded size, so importing a legacy backup can no longer bloat storage close to its limit. A typical 44-icon import now stores roughly 85% less data.
+- Storage errors (for example, storage running full) are now shown as a message you can read and dismiss, instead of failing silently and losing your change. The page keeps working from its last saved state.
+- A legacy import's icon download no longer discards an edit made while it was still in progress.
+
 ## [1.0.2] - 2026-12-03
 
 ### Fixed

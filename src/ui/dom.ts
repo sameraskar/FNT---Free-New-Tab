@@ -75,6 +75,25 @@ export function toast(message: string): void {
   toastTimer = setTimeout(() => node?.classList.remove('show'), 2600);
 }
 
+/** A persistent, dismiss-yourself dialog for a failed storage write (item 1). */
+export function showStorageError(err: unknown): void {
+  const message = err instanceof Error ? err.message : 'An unknown storage error occurred.';
+  openDialog({
+    title: 'Could not save',
+    lede: `Your last change could not be stored: ${message} The page kept its previous state, so nothing was lost, but that change was not saved. Try again, or free up some storage.`,
+    actions: [{ label: 'Dismiss', kind: 'ghost', onClick: () => undefined }],
+  });
+}
+
+/** A persistent, dismiss-yourself dialog for a save that conflicted with another tab (item 3). */
+export function showConflictError(): void {
+  openDialog({
+    title: 'Your edit was not applied',
+    lede: 'This page was showing an older version of your data. It has been updated to match what is saved elsewhere, but your last change conflicted with it and was not applied. Please try it again.',
+    actions: [{ label: 'Dismiss', kind: 'ghost', onClick: () => undefined }],
+  });
+}
+
 export function trapFocus(container: HTMLElement): () => void {
   const selector =
     'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';

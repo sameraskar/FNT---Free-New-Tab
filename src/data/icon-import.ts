@@ -1,5 +1,6 @@
-import type { Dial, Doc, ImportReport } from '../types';
+import type { Doc, ImportReport } from '../types';
 import type { ParsedLegacy } from './legacy';
+import { encodeBase64 } from './base64';
 
 export const ICON_MAX_BYTES = 512 * 1024;
 export const ICON_TIMEOUT_MS = 10_000;
@@ -22,29 +23,28 @@ export interface IconDownloadFail {
 
 export type IconDownload = IconDownloadOk | IconDownloadFail;
 
+/**
+ * Decodes and re-encodes a downloaded icon to a small capped thumbnail (the same
+ * target size and approach as the UI's own `compressIcon`). Lives on the UI side
+ * (canvas/DOM) and is injected here exactly like `fetchImpl`, so this module stays
+ * free of DOM/canvas code and testable with a plain injected function. If resizing
+ * fails for any reason, the caller keeps the original bytes.
+ */
+export type IconResize = (dataUrl: string) => Promise<string>;
+
 export interface DownloadIconOptions {
   fetchImpl?: IconFetch;
   timeoutMs?: number;
   maxBytes?: number;
+  resize?: IconResize;
 }
 
 export interface DownloadManyOptions extends DownloadIconOptions {
   concurrency?: number;
 }
 
-function base64(bytes: Uint8Array): string {
-  const buf = (globalThis as { Buffer?: { from(b: Uint8Array): { toString(encoding: string): string } } }).Buffer;
-  if (buf) return buf.from(bytes).toString('base64');
-  let binary = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
-
 function toDataUrl(bytes: Uint8Array, mime: string): string {
-  return `data:${mime};base64,${base64(bytes)}`;
+  return `data:${mime};base64,${encodeBase64(bytes)}`;
 }
 
 function isHttpUrl(raw: string): boolean {
@@ -99,7 +99,19 @@ export async function downloadIcon(url: string, options: DownloadIconOptions = {
     if (bytes.byteLength === 0) return { ok: false, reason: 'empty' };
     if (bytes.byteLength > maxBytes) return { ok: false, reason: 'too-large' };
 
-    return { ok: true, dataUrl: toDataUrl(bytes, contentType), bytes: bytes.byteLength };
+    const dataUrl = toDataUrl(bytes, contentType);
+    let finalDataUrl = dataUrl;
+    if (options.resize) {
+      try {
+        finalDataUrl = await options.resize(dataUrl);
+      } catch {
+        // Could not decode/resize this one icon: keep the original bytes rather
+        // than failing the import for it.
+        finalDataUrl = dataUrl;
+      }
+    }
+
+    return { ok: true, dataUrl: finalDataUrl, bytes: bytes.byteLength };
   } catch {
     return { ok: false, reason: timedOut ? 'timeout' : 'network' };
   } finally {
@@ -130,34 +142,56 @@ export async function downloadIcons(
 
 const urlKey = (url: string): string => (url.endsWith('/') ? url.slice(0, -1) : url).toLowerCase();
 
-export interface AttachIconsOptions extends DownloadManyOptions {}
-
-/**
- * Downloads the icons referenced by a legacy backup and attaches them to the
- * matching dials in `doc`. Matching uses the importer's own URL normalisation, so
- * in merge mode an icon lands on the dial that already existed instead of a copy.
- * A user-supplied upload icon is never overwritten.
- */
-export async function attachLegacyIcons(
-  doc: Doc,
-  parsed: ParsedLegacy,
-  report: ImportReport,
-  options: AttachIconsOptions = {},
-): Promise<Doc> {
+function remoteUrlsByDialUrl(parsed: ParsedLegacy): Map<string, string> {
   const remoteByUrl = new Map<string, string>();
   for (const dial of parsed.dials) {
     if (typeof dial.sourceIconUrl === 'string' && dial.sourceIconUrl.length > 0) {
       if (!remoteByUrl.has(urlKey(dial.url))) remoteByUrl.set(urlKey(dial.url), dial.sourceIconUrl);
     }
   }
+  return remoteByUrl;
+}
 
-  const next: Doc = structuredClone(doc);
+/**
+ * The remote icon URLs that still need downloading for `doc` as it stands right
+ * now: matched to `doc`'s dials by URL, skipping any dial that already carries a
+ * user-uploaded icon (which a backup icon must never overwrite). Independent of
+ * how long the resulting download takes, so it can be computed once up front and
+ * the result applied later against whatever the current document has become
+ * (see `applyLegacyIconsInPlace`), instead of forcing the whole import onto the
+ * document as it existed when the download started.
+ */
+export function pendingLegacyIconUrls(doc: Doc, parsed: ParsedLegacy): string[] {
+  const remoteByUrl = remoteUrlsByDialUrl(parsed);
+  const pending = new Set<string>();
+  for (const dial of doc.dials) {
+    const sourceIconUrl = remoteByUrl.get(urlKey(dial.url));
+    if (!sourceIconUrl) continue;
+    if (dial.iconSource === 'user' && dial.iconData) continue;
+    pending.add(sourceIconUrl);
+  }
+  return [...pending];
+}
+
+/**
+ * Attaches already-downloaded icons to `doc`'s dials in place, matched by dial
+ * URL against the backup's remote icon links, same matching rule as
+ * `pendingLegacyIconUrls`. Mutates `doc` directly, so it can be used as a
+ * `DocStore` mutator and applied against whichever document is current at
+ * completion time -- never a document snapshot captured when the download
+ * started.
+ */
+export function applyLegacyIconsInPlace(
+  doc: Doc,
+  parsed: ParsedLegacy,
+  downloads: Map<string, IconDownload>,
+  report: ImportReport,
+): void {
+  const remoteByUrl = remoteUrlsByDialUrl(parsed);
   const reportIcons = { total: 0, downloaded: 0, failed: [] as string[], keptExisting: [] as string[] };
   report.icons = reportIcons;
 
-  const targets: Array<{ dial: Dial; url: string }> = [];
-  const pendingUrls = new Set<string>();
-  for (const dial of next.dials) {
+  for (const dial of doc.dials) {
     const sourceIconUrl = remoteByUrl.get(urlKey(dial.url));
     if (!sourceIconUrl) continue;
     reportIcons.total += 1;
@@ -165,27 +199,49 @@ export async function attachLegacyIcons(
       reportIcons.keptExisting.push(dial.title);
       continue;
     }
-    targets.push({ dial, url: sourceIconUrl });
-    pendingUrls.add(sourceIconUrl);
-  }
-  if (targets.length === 0) return next;
-
-  const downloads = await downloadIcons([...pendingUrls], options);
-
-  for (const { dial, url } of targets) {
-    const result = downloads.get(url);
+    const result = downloads.get(sourceIconUrl);
     if (result?.ok) {
       dial.iconType = 'upload';
       dial.iconData = result.dataUrl;
       dial.iconSource = 'backup';
-      dial.sourceIconUrl = url;
+      dial.sourceIconUrl = sourceIconUrl;
       reportIcons.downloaded += 1;
     } else {
       reportIcons.failed.push(dial.title);
     }
   }
+}
 
+/** Same as `applyLegacyIconsInPlace`, but returns a new document rather than mutating. */
+export function applyLegacyIcons(
+  doc: Doc,
+  parsed: ParsedLegacy,
+  downloads: Map<string, IconDownload>,
+  report: ImportReport,
+): Doc {
+  const next: Doc = structuredClone(doc);
+  applyLegacyIconsInPlace(next, parsed, downloads, report);
   return next;
+}
+
+export interface AttachIconsOptions extends DownloadManyOptions {}
+
+/**
+ * Downloads the icons referenced by a legacy backup for `doc` as it stands right
+ * now, and attaches them to the matching dials, returning a new document. A
+ * convenience wrapper over `pendingLegacyIconUrls` + `downloadIcons` +
+ * `applyLegacyIcons` for callers that don't need to defer the attach step to a
+ * later, fresher document (see `applyLegacyIconsInPlace` for that case).
+ */
+export async function attachLegacyIcons(
+  doc: Doc,
+  parsed: ParsedLegacy,
+  report: ImportReport,
+  options: AttachIconsOptions = {},
+): Promise<Doc> {
+  const urls = pendingLegacyIconUrls(doc, parsed);
+  const downloads = urls.length > 0 ? await downloadIcons(urls, options) : new Map<string, IconDownload>();
+  return applyLegacyIcons(doc, parsed, downloads, report);
 }
 
 export function describeIconFailure(reason: IconFailureReason): string {
