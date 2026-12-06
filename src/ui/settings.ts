@@ -12,6 +12,7 @@ import {
   GRADIENTS,
   PRESETS,
   compressImage,
+  iconThumbFrom,
   resizeIconDataUrl,
 } from './wallpaper';
 import { clearWeatherCache } from './weather';
@@ -88,6 +89,11 @@ export function openSettings(ctx: SettingsCtx): void {
                   const result = downloads.get(dial.sourceIconUrl as string);
                   if (result?.ok) restored.set(dial.id, result.dataUrl);
                 }
+                const thumbs = new Map<string, string>();
+                for (const [id, data] of restored) {
+                  const thumb = await iconThumbFrom(data);
+                  if (thumb) thumbs.set(id, thumb);
+                }
                 if (restored.size > 0) {
                   await ctx.mutate((d) => {
                     for (const dial of d.dials) {
@@ -95,6 +101,7 @@ export function openSettings(ctx: SettingsCtx): void {
                       if (!data) continue;
                       dial.iconType = 'upload';
                       dial.iconData = data;
+                      dial.iconThumb = thumbs.get(dial.id);
                       dial.iconSource = 'backup';
                     }
                   });

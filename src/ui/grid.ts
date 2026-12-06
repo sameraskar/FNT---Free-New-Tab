@@ -3,7 +3,7 @@ import { addDial as addDialOp, deleteDial, deleteFolder, moveDial, normalizeUrl,
 import { attachGridDrag } from './drag';
 import { faviconUrl, openUrl } from '../platform/index';
 import { el, hostnameOf, icon, openDialog, toast } from './dom';
-import { compressIcon } from './wallpaper';
+import { compressIcon, iconThumbFrom } from './wallpaper';
 import { initialIconSrc, resolveDialIcon } from './icons';
 
 export interface GridContext {
@@ -70,9 +70,27 @@ export function primeFaviconHints(hints: Record<string, string | null> | undefin
 }
 
 /**
+ * Swaps a snapshot thumbnail for the full icon on the same element, so tile
+ * size, layout and scroll position cannot change. If the full icon fails to
+ * decode, the smaller copy stays painted instead of leaving a blank tile.
+ */
+function upgradeThumbTile(img: HTMLImageElement, fullSrc: string): void {
+  const thumbSrc = img.getAttribute('src');
+  img.src = fullSrc;
+  delete img.dataset.iconThumb;
+  if (!thumbSrc) return;
+  img.addEventListener('error', () => {
+    if (img.getAttribute('src') !== fullSrc) return;
+    img.src = thumbSrc;
+    img.dataset.iconThumb = '1';
+  }, { once: true });
+}
+
+/**
  * Fills in tiles whose icon the snapshot trimmed but the authoritative document
  * has: boot adopts the loaded document without a repaint when revisions match,
  * so each affected tile is replaced in place, keeping its position and size.
+ * Tiles painted from a thumbnail are upgraded on the same img element.
  */
 export function refreshDialTiles(container: HTMLElement, doc: Doc): number {
   const style: DialStyle = doc.settings.dialStyle ?? 'icon';
@@ -83,8 +101,14 @@ export function refreshDialTiles(container: HTMLElement, doc: Doc): number {
     const tile = node.querySelector<HTMLElement>('.dial-tile');
     if (!dial || !tile) continue;
     const wantsIcon = dial.iconType === 'upload' && typeof dial.iconData === 'string' && dial.iconData.length > 0;
-    const hasIcon = tile.querySelector('img') !== null;
-    if (!wantsIcon || hasIcon) continue;
+    const img = tile.querySelector<HTMLImageElement>('img');
+    const showingThumb = img?.dataset.iconThumb === '1';
+    if (!wantsIcon || (img && !showingThumb)) continue;
+    if (img) {
+      upgradeThumbTile(img, dial.iconData!);
+      filled += 1;
+      continue;
+    }
     node.replaceChildren(dialTile(dial, style), ...(node.querySelector('.dial-label') ? [node.querySelector('.dial-label')!] : []));
     filled += 1;
   }
@@ -131,9 +155,13 @@ function paintFavicon(tile: HTMLElement, dial: Dial, mode: DialStyle): void {
 }
 
 export function dialTile(dial: Dial, mode: DialStyle = 'icon'): HTMLElement {
-  if (dial.iconType === 'upload' && dial.iconData) {
+  if (dial.iconType === 'upload' && (dial.iconData || dial.iconThumb)) {
     const tile = el('div', { class: 'dial-tile', 'aria-hidden': 'true' });
-    tile.append(el('img', { src: dial.iconData, alt: '', draggable: 'false', decoding: 'async' }));
+    const img = el('img', { src: dial.iconData ?? dial.iconThumb ?? '', alt: '', draggable: 'false', decoding: 'async' });
+    // The snapshot drops the largest full icons but keeps their thumbnails, so a
+    // tile can paint the small copy until the authoritative icon arrives.
+    if (!dial.iconData) img.dataset.iconThumb = '1';
+    tile.append(img);
     return tile;
   }
   if (dial.iconType === 'favicon') {
@@ -179,6 +207,7 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
   const error = el('div', { class: 'error', role: 'alert' });
   const iconRow = el('div', { class: 'setting-row' });
   let iconData = dial?.iconData;
+  let iconThumb = dial?.iconThumb;
   let iconType = dial?.iconType ?? 'favicon';
   const iconPreview = el('div', { class: 'dial-tile', style: 'width:44px;height:44px;border-radius:12px' });
   if (dial) iconPreview.append(dialTile({ ...dial, iconType }, doc.settings.dialStyle ?? 'icon'));
@@ -189,6 +218,7 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
     if (!file) return;
     try {
       iconData = await compressIcon(file);
+      iconThumb = (await iconThumbFrom(iconData)) ?? undefined;
       iconType = 'upload';
       iconPreview.replaceChildren(el('img', { src: iconData, alt: '', style: 'width:70%;height:70%' }));
     } catch {
@@ -241,6 +271,9 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
             return false;
           }
           try {
+            // Thumbnails are derived at save time, never on the boot path. A
+            // failure only means this dial paints from its full icon as before.
+            const thumb = iconData ? (iconThumb ?? (await iconThumbFrom(iconData)) ?? undefined) : undefined;
             await ctx.mutate((d) => {
               const clean = normalizeUrl(url);
               if (!clean) throw new Error('Enter a valid http(s) address.');
@@ -248,6 +281,7 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
                 const created = addDialOp(d, clean, title);
                 created.iconType = iconType;
                 created.iconData = iconData;
+                created.iconThumb = thumb;
                 created.iconSource = iconData ? 'user' : undefined;
                 created.sourceIconUrl = undefined;
                 created.folderId = folderSelect.value || folderId;
@@ -262,6 +296,7 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
                 target.title = title || target.title;
                 target.iconType = iconType;
                 target.iconData = iconData;
+                target.iconThumb = thumb;
                 target.iconSource = iconData ? 'user' : undefined;
                 target.sourceIconUrl = undefined;
                 const nextFolder = folderSelect.value || null;

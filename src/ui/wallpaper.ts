@@ -1,5 +1,6 @@
 import type { Settings } from '../types';
 import type { StorageAdapter } from '../data/store';
+import { ICON_THUMB_SIZE } from '../data/icon-thumb';
 
 export interface Preset {
   id: string;
@@ -221,4 +222,18 @@ export function resizeIconDataUrl(dataUrl: string, size = ICON_RESIZE_TARGET): P
       finish(dataUrl);
     }
   });
+}
+
+/**
+ * Builds the snapshot-only thumbnail for a stored icon. Returns null when the
+ * environment has no canvas, when decoding fails, or when no smaller copy
+ * could be produced, so callers keep the existing behaviour for that dial.
+ */
+export async function iconThumbFrom(iconData: string): Promise<string | null> {
+  try {
+    const thumb = await resizeIconDataUrl(iconData, ICON_THUMB_SIZE);
+    return thumb && thumb !== iconData ? thumb : null;
+  } catch {
+    return null;
+  }
 }

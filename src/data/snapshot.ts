@@ -45,6 +45,8 @@ export function fitToBudget(doc: Doc, maxChars = SNAPSHOT_MAX_CHARS): { doc: Doc
   let trimmed = 0;
   for (const dial of withIcons) {
     if (size <= maxChars) break;
+    // Only the full icon is trimmed. `iconThumb` is a few KB and is kept for
+    // every dial, so the instant paint never falls back to a letter tile.
     const before = dial.iconData?.length ?? 0;
     delete dial.iconData;
     size -= before;

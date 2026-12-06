@@ -4,6 +4,12 @@ All notable changes to Free New Tab are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.5] - 2026-12-06
+
+### Fixed
+
+- Cold start: all dial icons now appear immediately, including the largest ones. The startup snapshot keeps a small thumbnail of every dial icon, so dials whose full icon does not fit in the snapshot no longer show a letter tile for a few seconds while storage loads. Existing profiles get their thumbnails once, automatically, on the first load after updating.
+
 ## [1.0.4] - 2026-12-05
 
 ### Fixed

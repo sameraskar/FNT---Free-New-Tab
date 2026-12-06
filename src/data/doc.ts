@@ -93,6 +93,7 @@ export function validateDoc(raw: unknown): ValidationResult {
         ? (d.iconType as Dial['iconType'])
         : 'letter',
       iconData: typeof d.iconData === 'string' ? d.iconData : undefined,
+      iconThumb: typeof d.iconThumb === 'string' ? d.iconThumb : undefined,
       iconSource: d.iconSource === 'user' || d.iconSource === 'backup' ? (d.iconSource as Dial['iconSource']) : undefined,
       sourceIconUrl: typeof d.sourceIconUrl === 'string' && /^https?:\/\//i.test(d.sourceIconUrl)
         ? d.sourceIconUrl

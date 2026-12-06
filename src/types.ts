@@ -8,6 +8,11 @@ export interface Dial {
   position: number;
   iconType: IconType;
   iconData?: string;
+  /**
+   * Downscaled copy of `iconData` (at most 64x64) used only for the boot
+   * snapshot's first paint. Never used in place of `iconData` once loaded.
+   */
+  iconThumb?: string;
   /** Where iconData came from: a user upload, or a downloaded backup icon. */
   iconSource?: 'user' | 'backup';
   /** Remote URL an imported icon was downloaded from; locally stored, used by Refresh icons. */

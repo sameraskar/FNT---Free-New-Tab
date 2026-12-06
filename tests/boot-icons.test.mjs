@@ -65,6 +65,118 @@ test('a dial trimmed out of the snapshot gets its real icon back when boot adopt
   assert.deepEqual(ids, ['d0', 'd1', 'd2'], 'fill-in did not move or reorder tiles');
 });
 
+function docWithThumbs() {
+  const doc = docWithBigIcons();
+  doc.dials.forEach((d, i) => { d.iconThumb = `data:image/png;base64,thumb${i}`; });
+  return doc;
+}
+
+const { missingThumbs, applyThumbs } = await import('../.test-build/data/icon-thumb.js');
+
+test('a dial whose full icon is trimmed still paints its thumbnail on the snapshot paint', () => {
+  useThisDom();
+  const doc = docWithThumbs();
+  const { doc: snap, trimmed } = fitToBudget(doc);
+  assert.ok(trimmed >= 1, 'the scenario requires the snapshot to trim full icons');
+  const grid = document.getElementById('grid');
+  renderGrid(grid, ctx({ doc: snap }));
+  let paintedThumbs = 0;
+  for (const dial of doc.dials) {
+    const tile = grid.querySelector(`.dial[data-dial-id="${dial.id}"] .dial-tile`);
+    assert.ok(tile, `tile for ${dial.title} exists`);
+    const img = tile.querySelector('img');
+    assert.ok(img, `${dial.title} paints an image, not a letter tile`);
+    const keptFullIcon = snap.dials.find((d) => d.id === dial.id).iconData;
+    if (keptFullIcon) {
+      assert.equal(img.getAttribute('src'), keptFullIcon, `${dial.title} paints the full icon the snapshot kept`);
+      assert.equal(img.dataset.iconThumb, undefined, `${dial.title} is not marked as a thumbnail`);
+    } else {
+      assert.equal(img.getAttribute('src'), dial.iconThumb, `${dial.title} paints its thumbnail`);
+      assert.equal(img.dataset.iconThumb, '1', `${dial.title} is marked as a thumbnail`);
+      paintedThumbs += 1;
+    }
+  }
+  assert.equal(paintedThumbs, trimmed, 'every trimmed icon is covered by a thumbnail paint');
+});
+
+test('adopt upgrades a thumbnail tile to the full icon in place', () => {
+  useThisDom();
+  const doc = docWithThumbs();
+  const { doc: snap } = fitToBudget(doc);
+  assert.equal(snap.dials[0].iconData, undefined, 'the first icon is trimmed, so its tile starts as a thumbnail');
+  const grid = document.getElementById('grid');
+  renderGrid(grid, ctx({ doc: snap }));
+  const tile = grid.querySelector('.dial[data-dial-id="d0"] .dial-tile');
+  const img = tile.querySelector('img');
+  assert.equal(img.dataset.iconThumb, '1', 'starts as a thumbnail');
+
+  refreshDialTiles(grid, doc);
+  const after = grid.querySelector('.dial[data-dial-id="d0"] .dial-tile img');
+  assert.equal(after, img, 'the same img element is upgraded, so nothing moves');
+  assert.equal(after.getAttribute('src'), doc.dials[0].iconData, 'the full icon is painted');
+  assert.equal(after.dataset.iconThumb, undefined, 'the thumbnail marker is cleared');
+  assert.equal(grid.querySelector('.dial[data-dial-id="d0"] .dial-tile'), tile, 'the tile element is unchanged');
+  const ids = [...grid.querySelectorAll('.dial[data-dial-id]')].map((n) => n.dataset.dialId);
+  assert.deepEqual(ids, ['d0', 'd1', 'd2'], 'order is unchanged');
+});
+
+test('a dial with no icon at all still paints a letter tile', () => {
+  useThisDom();
+  const doc = createDefaultDoc();
+  doc.dials = ['Plain'].map((t, i) => ({
+    id: `p${i}`, title: t, url: 'https://plain.example/', folderId: null, position: i,
+    iconType: 'upload', color: '#4F8DF7', createdAt: 1,
+  }));
+  const grid = document.getElementById('grid');
+  renderGrid(grid, ctx({ doc }));
+  const tile = grid.querySelector('.dial[data-dial-id="p0"] .dial-tile');
+  assert.ok(tile, 'the tile exists');
+  assert.equal(tile.querySelector('img'), null, 'no image is painted');
+  assert.ok(tile.textContent.trim().length > 0, 'the letter tile is painted');
+});
+
+test('stored icons without a thumbnail get one generated and saved exactly once', async () => {
+  const doc = docWithBigIcons();
+  let stored = structuredClone(doc);
+  let writes = 0;
+  const save = async (fn) => {
+    const next = structuredClone(stored);
+    fn(next);
+    stored = next;
+    writes += 1;
+  };
+  const generate = async (iconData) => `data:image/png;base64,thumb-${iconData.length}`;
+
+  const first = await missingThumbs(stored.dials, generate);
+  assert.equal(first.size, 3, 'every icon without a thumbnail is queued');
+  await save((d) => { applyThumbs(d, first); });
+  assert.equal(writes, 1, 'one migration write');
+  for (const dial of stored.dials) {
+    assert.equal(dial.iconThumb, `data:image/png;base64,thumb-${dial.iconData.length}`, 'thumbnail persisted');
+    assert.equal(dial.iconData.length, doc.dials[0].iconData.length, 'the full icon is untouched');
+  }
+
+  const second = await missingThumbs(stored.dials, generate);
+  assert.equal(second.size, 0, 'a second load has nothing to migrate');
+  assert.equal(writes, 1, 'and performs no further write');
+});
+
+test('a dial whose thumbnail cannot be generated is left as it is today', async () => {
+  const doc = docWithBigIcons();
+  let call = 0;
+  const thumbs = await missingThumbs(doc.dials, async () => {
+    call += 1;
+    if (call === 2) throw new Error('corrupt icon');
+    return 'data:image/png;base64,thumb';
+  });
+  assert.equal(thumbs.size, 2, 'the readable icons still get thumbnails');
+  assert.ok(!thumbs.has('d1'), 'the failing dial is skipped, not fatal');
+  const changed = applyThumbs(doc, thumbs);
+  assert.equal(changed, true);
+  assert.equal(doc.dials[1].iconThumb, undefined, 'the failing dial keeps its current behaviour');
+  assert.ok(doc.dials[1].iconData, 'its full icon is untouched');
+});
+
 test('a failed probe (null hint) is not persisted into the next boot', () => {
   useThisDom();
   primeFaviconHints({ 'https://a.example/': null, 'https://b.example/': 'data:image/png;base64,B' });

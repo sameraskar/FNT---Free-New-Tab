@@ -135,6 +135,19 @@ test('icon payloads are trimmed to stay inside the storage budget', () => withSt
   assert.ok(fitted.doc.dials.every((d) => d.id && d.url), 'dial identity survives trimming');
 }));
 
+test('thumbnails are never trimmed, even when the snapshot stays over budget', () => withStorage(async () => {
+  const doc = bigDoc(8, 40_000);
+  for (const d of doc.dials) d.iconThumb = `data:image/png;base64,${'T'.repeat(400)}`;
+  const fitted = fitToBudget(doc, 1);
+  assert.ok(fitted.trimmed > 0, 'every full icon is trimmed');
+  assert.ok(fitted.doc.dials.every((d) => !d.iconData), 'no full icon survives');
+  assert.deepEqual(
+    fitted.doc.dials.map((d) => d.iconThumb),
+    doc.dials.map((d) => d.iconThumb),
+    'every thumbnail survives the budget pass',
+  );
+}));
+
 test('the default budget stays under a safe share of the localStorage quota', () => withStorage(async () => {
   const doc = bigDoc(12, 200_000);
   writeBootSnapshot(doc);

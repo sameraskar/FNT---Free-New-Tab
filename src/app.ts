@@ -11,7 +11,8 @@ import { clearSkeleton, faviconHints, openDialEditor, primeFaviconHints, refresh
 import { openSettings } from './ui/settings';
 import { createRail } from './ui/panels';
 import { createWeatherPanel } from './ui/weather';
-import { applyWallpaper, compressImage } from './ui/wallpaper';
+import { applyWallpaper, compressImage, iconThumbFrom } from './ui/wallpaper';
+import { applyThumbs, missingThumbs } from './data/icon-thumb';
 import { notifyBackground, openUrl } from './platform/index';
 import { el, icon, openDialog } from './ui/dom';
 
@@ -286,6 +287,24 @@ function afterPaint(fn: () => void): void {
   else setTimeout(fn, 0);
 }
 
+/**
+ * Dials saved before thumbnails existed keep painting from the full icon. Once
+ * the page is up, give each one a small copy and persist it through the normal
+ * save path, so the next cold start paints it instantly. A failure here is an
+ * optimisation missed, never a boot failure.
+ */
+async function migrateIconThumbs(): Promise<void> {
+  const dials = store.get().dials;
+  if (!dials.some((d) => d.iconData && !d.iconThumb)) return;
+  const thumbs = await missingThumbs(dials, iconThumbFrom);
+  if (thumbs.size === 0) return;
+  try {
+    await store.save((doc) => { applyThumbs(doc, thumbs); }, { acceptNoChange: true });
+  } catch (err) {
+    bootLog(`icon thumbnails not saved: ${(err as Error).message}`);
+  }
+}
+
 async function boot(): Promise<void> {
   buildShell();
   const gridEl = document.getElementById('grid')!;
@@ -385,6 +404,7 @@ async function boot(): Promise<void> {
   // settings wiring and listener hookup run after paint. Panel data itself loads
   // when a panel is first opened, and weather only when its panel is opened.
   afterPaint(() => {
+    void migrateIconThumbs();
     rail = createRail(
       {
         getDoc: () => store.get(),
