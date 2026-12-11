@@ -12,6 +12,12 @@ Most new tab pages want an account, a sync service or a feed. Free New Tab does 
 
 If you are moving from another new tab page, Settings can import a backup exported from it, so your dials, notes and icons come across. Nothing else about any other product is involved.
 
+## Switching from Infinity New Tab?
+
+Export your backup from Infinity New Tab, then import that same file in Free New Tab's Settings. Your dials come across with their icons, along with your notes and to-dos, in merge or replace mode, and the import report tells you exactly what was carried over and what was skipped. No account, no sign-in, and from then on everything lives locally in your browser.
+
+The same import path is planned for other popular new tab pages, so switching stays a one-file job.
+
 ## Features
 
 - **Speed dials**: add, edit, delete and reorder by drag and drop, with live reflow while you drag (the other dials move aside as you go), or drag a dial onto a folder to file it.
@@ -93,13 +99,14 @@ No analytics, no telemetry, no remote code, no CDN, no web fonts.
 
 ## Install
 
-### Microsoft Edge Add-ons, Firefox Add-ons and Chrome Web Store
+### From a store
 
-Once published, install Free New Tab from the store page for your browser and pin it if you like. The extension takes over the new tab page itself, so no extra setting is needed.
+[![Get it from Microsoft Edge Add-ons](https://img.shields.io/badge/Get_it_from-Microsoft_Edge_Add--ons-0078D7?style=for-the-badge&logo=microsoftedge&logoColor=white)](https://microsoftedge.microsoft.com/addons/detail/free-new-tab/pgakccjagpcgjdbdpiafpocbpjoahege)
 
-- Microsoft Edge Add-ons: open the Free New Tab listing and choose **Get**.
-- Firefox Add-ons: open the listing for Firefox and choose **Add to Firefox**.
-- Chrome Web Store: open the listing for Chrome and choose **Add to Chrome**.
+![Firefox Add-ons: coming soon](https://img.shields.io/badge/Firefox_Add--ons-Coming_soon-555555?style=for-the-badge&logo=firefoxbrowser&logoColor=white)
+![Chrome Web Store: coming soon](https://img.shields.io/badge/Chrome_Web_Store-Coming_soon-555555?style=for-the-badge&logo=googlechrome&logoColor=white)
+
+The Edge listing is live now. Firefox is in review and Chrome is planned; when each is accepted, its badge becomes a link to the listing. Prefer a direct download? Every version is also published on the [GitHub Releases](https://github.com/sameraskar/FNT---Free-New-Tab/releases) page.
 
 Edge, Chrome and other Chromium browsers can also run the unpacked build below.
 
