@@ -4,6 +4,20 @@ All notable changes to Free New Tab are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.6] - 2026-12-11
+
+This release is about not losing data that is already saved. Nothing new was added to the page.
+
+### Fixed
+
+- If your saved page cannot be read, the page no longer starts over with an empty grid. Before, an unreadable saved page was treated as "nothing saved", and the next change wrote a blank page over it. Now nothing is overwritten: a copy of the saved data is kept first, and a recovery screen explains what happened and offers three choices: download the saved data as a file, try loading it again, or start fresh with a second confirmation and the kept copy left in place.
+- Changes are paused while the saved page cannot be loaded. The page will not save anything over data it could not read, and a message says so instead of silently dropping your edit.
+- If reading storage fails for a temporary reason, a bar at the bottom says so and offers a Try again button. Retrying picks up the real saved page, with all of its dial icons, and saving works again.
+- Importing a backup file is now strict about what it accepts. A file that has been tampered with or corrupted can no longer add a javascript: or file: address as a dial, pull in a remotely hosted icon, or set an unsafe colour. Each removed or replaced item is counted in the import report, and a clean file reports that nothing was removed.
+- The import report no longer claims a fixed "expected" number of dials from a sample test file. It shows how many dials and folders were in the file and how many were actually imported, which is honest for every file.
+- An encrypted backup is now decrypted with the number of password rounds recorded in the file, instead of always assuming the default. Backups made with a different setting still open with the right passphrase.
+- Closing a dialog with Escape, its close button or a click on the dimmed background now always cleans up after itself. The keyboard listener is removed, focus returns to where it was once, and the dialog's close handler runs at most once.
+
 ## [1.0.5] - 2026-12-06
 
 ### Fixed

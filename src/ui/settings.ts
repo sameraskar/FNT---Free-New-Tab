@@ -4,6 +4,7 @@ import { BUILTIN_ENGINES, validateTemplate } from '../data/engines';
 import { exportDoc, importDoc } from '../data/backup';
 import type { SaveOptions } from '../data/store';
 import { applyLegacyImport, parseLegacyBackup } from '../data/legacy';
+import { EMPTY_SANITIZE_COUNTS, type SanitizeCounts } from '../data/doc';
 import { applyLegacyIconsInPlace, downloadIcons, pendingLegacyIconUrls, type IconDownload } from '../data/icon-import';
 import { deleteDial } from '../data/ops';
 import { downloadText } from '../platform/index';
@@ -555,7 +556,8 @@ async function runOwnImport(ctx: SettingsCtx, text: string, redraw: () => void):
   if (!ok) return; // the failure has already been shown
   ctx.rerenderAll();
   redraw();
-  toast('Backup restored');
+  const safeNote = result.sanitized ? sanitizeSummary(result.sanitized) : null;
+  toast(safeNote ? `Backup restored. ${safeNote}` : 'Backup restored');
 }
 
 function confirmReplace(title: string, message: string): Promise<boolean> {
@@ -679,23 +681,33 @@ async function runLegacyImport(ctx: SettingsCtx, text: string, redraw: () => voi
   showImportReport(report);
 }
 
+export function sanitizeSummary(counts: SanitizeCounts): string | null {
+  const parts: string[] = [];
+  if (counts.dialsDropped > 0) {
+    parts.push(`${counts.dialsDropped} dial${counts.dialsDropped === 1 ? '' : 's'} dropped because the address was not http or https`);
+  }
+  if (counts.iconsDropped > 0) {
+    parts.push(`${counts.iconsDropped} icon${counts.iconsDropped === 1 ? '' : 's'} removed because it was not an inline image`);
+  }
+  if (counts.colorsSanitised > 0) {
+    parts.push(`${counts.colorsSanitised} colo${counts.colorsSanitised === 1 ? 'ur' : 'urs'} replaced with a safe default`);
+  }
+  if (parts.length === 0) return null;
+  return `Removed or replaced for safety: ${parts.join('; ')}.`;
+}
+
 export function showImportReport(report: ImportReport): void {
   const cells = el('div', { class: 'report-grid' },
-    cell(String(report.dials), 'Dials'),
-    cell(String(report.folders), 'Folders'),
+    cell(String(report.dialsFound), 'Dials in the file'),
+    cell(String(report.foldersFound), 'Folders in the file'),
+    cell(String(report.dials), 'Dials imported'),
     cell(String(report.todos), 'To-dos'),
     cell(String(report.notes), 'Notes'),
     cell(String(report.settings.length), 'Settings'),
     cell(String(report.duplicatesSkipped), 'Duplicates skipped'),
   );
-  const expected = report.sampleCounts;
-  const mismatch: string[] = [];
-  if (expected) {
-    if (report.dials !== expected.dials) mismatch.push(`dials: expected ${expected.dials}, imported ${report.dials}`);
-    if (report.folders !== expected.folders) mismatch.push(`folders: expected ${expected.folders}, imported ${report.folders}`);
-    if (report.todos !== expected.todos) mismatch.push(`to-dos: expected ${expected.todos}, imported ${report.todos}`);
-    if (report.notes !== expected.notes) mismatch.push(`notes: expected ${expected.notes}, imported ${report.notes}`);
-  }
+  const safetyCounts: SanitizeCounts = report.safety ?? EMPTY_SANITIZE_COUNTS;
+  const safetyLine = el('p', { class: 'hint', text: sanitizeSummary(safetyCounts) ?? 'Nothing was removed or changed for safety.' });
 
   const skipped = el('ul', { class: 'report-skipped' });
   if (report.skipped.length === 0) skipped.append(el('li', { text: 'Nothing was skipped.' }));
@@ -712,9 +724,7 @@ export function showImportReport(report: ImportReport): void {
   const body = el('div', {},
     el('p', { class: 'lede', text: `Mode: ${report.mode === 'replace' ? 'replaced this profile' : 'merged with existing data'}. ${report.pagesFlattened} imported grid page(s) flattened into one growing grid.` }),
     cells,
-    expected
-      ? el('p', { class: `hint${mismatch.length ? ' report-warn' : ''}`, text: mismatch.length ? `Count check against the documented sample: ${mismatch.join('; ')}.` : 'Counts match the documented sample (44 dials, 0 folders, 0 to-dos, 1 note).' })
-      : el('p', { class: 'hint', text: 'No sample count baseline available for this file.' }),
+    safetyLine,
     el('h3', { style: 'font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);margin:16px 0 4px', text: 'Skipped' }),
     skipped,
     iconLine,

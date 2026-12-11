@@ -1,10 +1,16 @@
 import type { Dial, Doc, Folder } from './types';
 import { APP_NAME } from './config';
-import { createStorage, DocStore, SaveConflictError, StorageWriteError, type SaveOptions } from './data/store';
+import { createStorage, DocStore, SaveBlockedError, SaveConflictError, StorageWriteError, type SaveOptions } from './data/store';
 import { createDefaultDoc } from './data/defaults';
 import { addFolder, deleteFolder, moveDial } from './data/ops';
 import { runBootSequence } from './data/boot-sequence';
-import { readBootSnapshot, writeBootSnapshot } from './data/snapshot';
+import {
+  loadAuthoritativeDoc,
+  preserveUnreadableDocument,
+  readPreservedDocument,
+  UnreadableDocumentError,
+} from './data/authoritative';
+import { clearBootSnapshot, readBootSnapshot, writeBootSnapshot } from './data/snapshot';
 import { bootLog, logBootSummary, recordBootTimings } from './boot-timing';
 import { createSearch } from './ui/search';
 import { clearSkeleton, faviconHints, openDialEditor, primeFaviconHints, refreshDialTiles, renderGrid, renderSkeleton, dialTile } from './ui/grid';
@@ -13,8 +19,9 @@ import { createRail } from './ui/panels';
 import { createWeatherPanel } from './ui/weather';
 import { applyWallpaper, compressImage, iconThumbFrom } from './ui/wallpaper';
 import { applyThumbs, missingThumbs } from './data/icon-thumb';
-import { notifyBackground, openUrl } from './platform/index';
+import { downloadText, notifyBackground, openUrl } from './platform/index';
 import { el, icon, openDialog } from './ui/dom';
+import { showLoadFailedBanner, showRecoveryScreen } from './ui/recovery';
 
 let store: DocStore;
 
@@ -43,6 +50,10 @@ function mutate(fn: (doc: Doc) => void, message?: string, options?: SaveOptions)
       rerender();
       if (err instanceof StorageWriteError) {
         void import('./ui/dom').then(({ showStorageError }) => showStorageError(err));
+      } else if (err instanceof SaveBlockedError) {
+        // The authoritative read has not succeeded, so this change was refused
+        // rather than queued. Say so plainly instead of failing silently.
+        void import('./ui/dom').then(({ toast }) => toast(err.reason));
       } else if (err instanceof SaveConflictError) {
         void import('./ui/dom').then(({ showConflictError }) => showConflictError());
       }
@@ -234,6 +245,7 @@ function openSettingsPanel(): void {
         await store.replace(doc);
       } catch (err) {
         if (err instanceof StorageWriteError) void import('./ui/dom').then(({ showStorageError }) => showStorageError(err));
+        if (err instanceof SaveBlockedError) void import('./ui/dom').then(({ toast }) => toast(err.reason));
         rerender();
         return false;
       }
@@ -245,6 +257,7 @@ function openSettingsPanel(): void {
         await store.reset();
       } catch (err) {
         if (err instanceof StorageWriteError) void import('./ui/dom').then(({ showStorageError }) => showStorageError(err));
+        if (err instanceof SaveBlockedError) void import('./ui/dom').then(({ toast }) => toast(err.reason));
         rerender();
         return false;
       }
@@ -305,11 +318,93 @@ async function migrateIconThumbs(): Promise<void> {
   }
 }
 
+/**
+ * Two kinds of failure can stop the authoritative document from loading, and
+ * neither may end in a write. A stored document that fails validation is the
+ * user's real data in a shape this build cannot read: keep it, say so, and show
+ * the recovery screen. A read that simply failed (a storage error) leaves the
+ * stored document intact but unknown, so saves are paused until a read works.
+ */
+async function handleUnavailableData(err: unknown, gridEl: HTMLElement): Promise<void> {
+  if (err instanceof UnreadableDocumentError) {
+    store.blockSaves(
+      'Your saved page could not be read, so changes are paused. Nothing will be saved over it.',
+    );
+    try {
+      await preserveUnreadableDocument(adapter, err.raw, err.message);
+    } catch (preserveErr) {
+      bootLog(`unreadable document not preserved: ${(preserveErr as Error).message}`);
+    }
+    showRecoveryScreen({
+      error: err.message,
+      onDownload: () => void downloadPreservedData(),
+      onRetry: () => void boot(),
+      onStartFresh: () => void startFresh(),
+    });
+    return;
+  }
+
+  const message = err instanceof Error ? err.message : 'Unknown storage error.';
+  store.blockSaves(
+    'Your saved page has not loaded yet, so changes are paused. Nothing can be saved over it until it does.',
+  );
+  console.warn('[fnt] authoritative load failed:', err);
+
+  if (gridEl.querySelector('.dial')) {
+    // The snapshot already painted a usable page; keep it and put the pause on a
+    // bar the user can act on, instead of a dead end.
+    showLoadFailedBanner({
+      message: `Could not read your saved page: ${message}. Changes are paused so nothing overwrites it.`,
+      onRetry: () => void boot(),
+    });
+    return;
+  }
+
+  gridEl.replaceChildren(
+    el('div', { class: 'empty-state', role: 'alert' },
+      el('p', { text: `Could not read your saved page: ${message}. Nothing was deleted, and changes are paused so nothing overwrites it.` }),
+      el('p', { text: 'Try again once the browser has settled. If it keeps failing, your data is still there, untouched.' }),
+      el('button', {
+        class: 'btn', type: 'button', text: 'Try again',
+        onclick: () => void boot(),
+      })),
+  );
+}
+
+/** Hands the user the copy kept at the recovery key, as a JSON file. */
+async function downloadPreservedData(): Promise<void> {
+  try {
+    const kept = await readPreservedDocument(adapter);
+    if (!kept) {
+      void import('./ui/dom').then(({ toast }) => toast('There is no kept copy to download.'));
+      return;
+    }
+    const stamp = kept.preservedAt.replace(/[:.]/g, '-').slice(0, 19);
+    downloadText(`free-new-tab-saved-data-${stamp}.json`, JSON.stringify(kept.raw, null, 2));
+  } catch (err) {
+    void import('./ui/dom').then(({ toast }) => toast(`Could not read the kept copy: ${(err as Error).message}`));
+  }
+}
+
+/**
+ * The confirmed "start fresh" path. It clears only the document key; the copy
+ * under the recovery key stays, so the unreadable data is still downloadable.
+ */
+async function startFresh(): Promise<void> {
+  try {
+    await adapter.clear();
+  } catch (err) {
+    void import('./ui/dom').then(({ toast }) => toast(`Could not clear the saved page: ${(err as Error).message}`));
+    return;
+  }
+  clearBootSnapshot();
+  await boot();
+}
+
 async function boot(): Promise<void> {
   buildShell();
   const gridEl = document.getElementById('grid')!;
-  const snapshot = readBootSnapshot();
-  store = new DocStore(adapter, snapshot?.doc ?? createDefaultDoc(), (doc) => {
+  const snapshot = readBootSnapshot();  store = new DocStore(adapter, snapshot?.doc ?? createDefaultDoc(), (doc) => {
     // Derived cache, refreshed on every save, import (replace) and reset.
     writeBootSnapshot(doc, faviconHints());
   }, (doc, reason) => {
@@ -347,7 +442,7 @@ async function boot(): Promise<void> {
   try {
     outcome = await runBootSequence({
       readSnapshot: () => snapshot?.doc ?? null,
-      loadAuthoritative: async () => (await adapter.get()) ?? createDefaultDoc(),
+      loadAuthoritative: () => loadAuthoritativeDoc(adapter),
       render: (doc, source) => {
         store.adopt(doc);
         applyTheme();
@@ -377,20 +472,7 @@ async function boot(): Promise<void> {
     });
   } catch (err) {
     releaseBoot();
-    if (gridEl.querySelector('.dial')) {
-      // The snapshot already painted a usable page; keep it instead of a dead end.
-      void import('./ui/dom').then(({ toast }) => toast('Could not read local data; showing the last saved view.'));
-      console.warn('[fnt] authoritative load failed:', err);
-      return;
-    }
-    gridEl.replaceChildren(
-      el('div', { class: 'empty-state', role: 'alert' },
-        el('p', { text: `Could not read local data: ${(err as Error).message}` }),
-        el('button', {
-          class: 'btn', type: 'button', text: 'Retry',
-          onclick: () => void boot(),
-        })),
-    );
+    await handleUnavailableData(err, gridEl);
     return;
   }
 

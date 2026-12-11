@@ -462,6 +462,74 @@ main { flex: 1; }
   font-size: 14px;
 }
 
+/* ---------- data recovery ---------- */
+.recovery-screen {
+  grid-column: 1 / -1;
+  max-width: 640px;
+  margin: 6vh auto 0;
+  padding: 26px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--shadow);
+}
+
+.recovery-screen h2 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: -0.01em;
+}
+
+.recovery-screen p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.recovery-screen .recovery-lede { color: var(--fg); }
+
+.recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.recovery-actions .btn { min-height: 44px; padding: 0 18px; }
+
+.load-failed {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  z-index: 40;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: min(680px, calc(100vw - 32px));
+  padding: 12px 14px 12px 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-solid);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.load-failed .btn { min-height: 36px; padding: 0 14px; flex: 0 0 auto; }
+
+@media (max-width: 520px) {
+  .recovery-screen { margin-top: 24px; padding: 22px 18px; }
+  .recovery-actions .btn { width: 100%; }
+  .load-failed { flex-direction: column; align-items: stretch; bottom: 12px; }
+  .load-failed .btn { min-height: 44px; }
+}
+
 /* ---------- rail ---------- */
 .rail {
   position: fixed;

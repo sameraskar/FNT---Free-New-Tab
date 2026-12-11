@@ -21,7 +21,7 @@ test('anonymised fixture parses with the documented sample counts', () => {
     assert.equal(parsed.data.todos.length, 0);
     assert.equal(parsed.data.notes.length, 1);
     assert.equal(parsed.data.pages, 2);
-    assert.deepEqual(parsed.data.sampleCounts, { dials: 44, folders: 0, todos: 0, notes: 1 });
+    assert.equal(parsed.data.sampleCounts, undefined, 'no fixture baseline is carried into the report');
     assert.equal(calls.length, 0, 'import must not make any network call');
   } finally {
     globalThis.fetch = original;
@@ -91,16 +91,18 @@ test('replace clears the profile and applies the imported data', () => {
   assert.equal(doc.todos.length, 0);
   assert.equal(doc.folders.length, 0);
   assert.equal(report.mode, 'replace');
-  assert.equal(report.dials, parsed.data.sampleCounts.dials);
+  assert.equal(report.dials, parsed.data.dials.length);
   assert.equal(report.settings.length, parsed.data.settingsApplied.length);
 });
 
-test('the report carries a sample-count baseline for every group', () => {
+test('the report counts what was imported and carries no fixture baseline', () => {
   const parsed = parseLegacyBackup(fixture);
   const { report } = applyLegacyImport(parsed.data, createDefaultDoc(), 'merge');
-  assert.deepEqual(report.sampleCounts, { dials: 44, folders: 0, todos: 0, notes: 1 });
+  assert.equal(report.sampleCounts, undefined, 'the hardcoded baseline is gone');
+  assert.equal(report.dialsFound, parsed.data.dials.length);
   assert.equal(report.pagesFlattened, 2);
   assert.equal(report.notes, 1);
+  assert.deepEqual(report.safety, { dialsDropped: 0, iconsDropped: 0, colorsSanitised: 0 });
 });
 
 test('folder entries and embedded icons are handled without inventing structure', () => {

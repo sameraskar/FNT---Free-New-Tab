@@ -345,7 +345,7 @@ test('settings exposes every group and the honest endpoint list', async () => {
   await waitFor(() => !doc.querySelector('.dialog.wide'), 2000, 'settings closes');
 });
 
-test('import report shows counts, skips and a visible mismatch warning', async () => {
+test('import report shows counts, skips and the safety line', async () => {
   bindAppGlobals();
   await bootApp();
   const { showImportReport } = await import('../.test-build/ui/settings.js');
@@ -353,6 +353,8 @@ test('import report shows counts, skips and a visible mismatch warning', async (
   showImportReport({
     source: 'legacy',
     mode: 'merge',
+    dialsFound: 45,
+    foldersFound: 0,
     dials: 43,
     folders: 0,
     todos: 0,
@@ -362,11 +364,14 @@ test('import report shows counts, skips and a visible mismatch warning', async (
     skipped: [{ group: 'weather', detail: '1 saved city skipped: no coordinates' }],
     duplicatesSkipped: 2,
     pagesFlattened: 2,
-    sampleCounts: { dials: 44, folders: 0, todos: 0, notes: 1 },
+    safety: { dialsDropped: 2, iconsDropped: 0, colorsSanitised: 0 },
   });
   const dialog = await waitFor(() => doc.querySelector('.dialog.wide'), 2000, 'report dialog');
   assert.ok(dialog.textContent.includes('Legacy import report'));
-  assert.ok(dialog.textContent.includes('dials: expected 44, imported 43'));
+  assert.ok(dialog.textContent.includes('Dials in the file'));
+  assert.ok(dialog.textContent.includes('45'));
+  assert.ok(dialog.textContent.includes('43'));
+  assert.ok(dialog.textContent.includes('2 dials dropped because the address was not http or https'));
   assert.ok(dialog.textContent.includes('weather: 1 saved city skipped'));
   assert.ok(dialog.textContent.includes('Duplicates skipped'));
   [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Done').click();

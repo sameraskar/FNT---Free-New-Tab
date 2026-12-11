@@ -1,0 +1,285 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createStorage, DocStore, SaveBlockedError, RECOVERY_KEY } from '../.test-build/data/store.js';
+import {
+  loadAuthoritativeDoc,
+  preserveUnreadableDocument,
+  readPreservedDocument,
+  readStoredDocument,
+  UnreadableDocumentError,
+} from '../.test-build/data/authoritative.js';
+import { exportDoc, importDoc } from '../.test-build/data/backup.js';
+import { createDefaultDoc } from '../.test-build/data/defaults.js';
+import { normalizeForCompare, sanitizeCountTotal, validateDoc } from '../.test-build/data/doc.js';
+import { encodeBase64 } from '../.test-build/data/base64.js';
+
+const STORAGE_KEY = 'doc.v1';
+
+/**
+ * A fake extension storage that keeps values as real structured-clone values, so
+ * byte-for-byte comparisons here are comparisons of what the browser would hold.
+ * `failReads` makes the next N document reads reject, the way a storage error does.
+ */
+function fakeExtensionStorage(initial = {}, options = {}) {
+  const values = { ...initial };
+  const state = { failReads: options.failReads ?? 0 };
+  const chromeApi = {
+    runtime: { id: 'test-extension', sendMessage: async () => undefined, getURL: (p) => `https://newtab.test/${p}` },
+    storage: {
+      local: {
+        get: async (key) => {
+          if (key === STORAGE_KEY && state.failReads > 0) {
+            state.failReads -= 1;
+            throw new Error('storage read failed');
+          }
+          if (typeof key === 'string') return key in values ? { [key]: values[key] } : {};
+          return { ...values };
+        },
+        set: async (obj) => { Object.assign(values, obj); },
+        remove: async (key) => { delete values[key]; },
+      },
+    },
+    permissions: { contains: async () => false, request: async () => false },
+  };
+  return { values, state, chromeApi };
+}
+
+/**
+ * Runs a body against a fake extension API and always puts the previous global
+ * back: the suite runs in one process, so a leaked fake would break other files.
+ */
+async function withExtensionStorage(initial, options, body) {
+  const previous = globalThis.chrome;
+  const env = fakeExtensionStorage(initial, options);
+  globalThis.chrome = env.chromeApi;
+  try {
+    return await body(env);
+  } finally {
+    globalThis.chrome = previous;
+  }
+}
+
+const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+function docWithIcon() {
+  const doc = createDefaultDoc();
+  doc.dials = [{ id: 'd-1', title: 'GitHub', url: 'https://github.com/', iconData: PNG, iconType: 'upload' }];
+  doc.folders = [];
+  return doc;
+}
+
+// ---------- H1: an unreadable document is surfaced and kept, never replaced ----------
+
+test('H1: a schemaVersion 2 document reads as unreadable, is preserved byte-identical, and is offered back', async () => {
+  const future = { schemaVersion: 2, dials: [], folders: [], settings: { future: true } };
+  await withExtensionStorage({ [STORAGE_KEY]: future }, {}, async ({ values }) => {
+    const before = JSON.stringify(values[STORAGE_KEY]);
+    const adapter = createStorage();
+
+    const read = await adapter.read();
+    assert.equal(read.state, 'unreadable', 'a newer schema must not be reported as empty');
+    assert.match(read.error, /schema version/i);
+
+    await assert.rejects(
+      () => loadAuthoritativeDoc(adapter),
+      (err) => {
+        assert.ok(err instanceof UnreadableDocumentError, 'boot must see the unreadable state as an error');
+        assert.deepEqual(err.raw, future, 'the raw value travels with the error');
+        return true;
+      },
+    );
+
+    await preserveUnreadableDocument(adapter, read.raw, read.error);
+    assert.equal(JSON.stringify(values[STORAGE_KEY]), before, 'the stored document is never rewritten');
+    const kept = await readPreservedDocument(adapter);
+    assert.deepEqual(kept.raw, future, 'the copy under the recovery key is the same value');
+    assert.equal(typeof kept.preservedAt, 'string');
+
+    // A second preserve keeps the first copy, so a repeated failure cannot lose it.
+    const firstStamp = kept.preservedAt;
+    await preserveUnreadableDocument(adapter, { schemaVersion: 2, other: true }, read.error);
+    const again = await readPreservedDocument(adapter);
+    assert.equal(again.preservedAt, firstStamp, 'the first preserved copy is the one kept');
+    assert.deepEqual(again.raw, future);
+    assert.ok(RECOVERY_KEY in values, 'the recovery key is where the copy lives');
+  });
+});
+
+test('H1: a blocked store refuses every write, and the stored document keeps its full icons', async () => {
+  const full = docWithIcon();
+  await withExtensionStorage({ [STORAGE_KEY]: full }, {}, async ({ values }) => {
+    const before = JSON.stringify(values[STORAGE_KEY]);
+    const adapter = createStorage();
+    const store = new DocStore(adapter, full);
+    store.blockSaves('Your saved page could not be read, so changes are paused.');
+
+    await assert.rejects(
+      () => store.save((d) => { d.dials.push({ id: 'd-2', title: 'Bing', url: 'https://www.bing.com/' }); }),
+      (err) => {
+        assert.ok(err instanceof SaveBlockedError);
+        assert.match(err.reason, /could not be read/);
+        return true;
+      },
+    );
+    await assert.rejects(() => store.replace(createDefaultDoc()), SaveBlockedError);
+    assert.equal(JSON.stringify(values[STORAGE_KEY]), before, 'nothing was written over the unreadable document');
+    assert.equal(JSON.parse(JSON.stringify(values[STORAGE_KEY])).dials[0].iconData, PNG, 'the full icon is untouched');
+  });
+});
+
+// ---------- H2: a failed read never lets a trimmed snapshot become the document ----------
+
+test('H2: a failed authoritative read blocks mutations, and retry adopts the real document with its full icons', async () => {
+  const full = docWithIcon();
+  await withExtensionStorage({ [STORAGE_KEY]: full }, { failReads: 1 }, async ({ values, state }) => {
+    const before = JSON.stringify(values[STORAGE_KEY]);
+    const adapter = createStorage();
+
+    await assert.rejects(() => readStoredDocument(adapter), /storage read failed/);
+
+    // Boot falls back to the first-paint snapshot (whose large icons were trimmed)
+    // and must refuse to write that back.
+    const trimmed = structuredClone(full);
+    trimmed.dials[0].iconData = undefined;
+    trimmed.dials[0].iconThumb = PNG;
+    const store = new DocStore(adapter, trimmed);
+    store.blockSaves('Your saved page has not loaded yet, so changes are paused.');
+
+    await assert.rejects(() => store.save((d) => { d.dials[0].title = 'Renamed'; }), SaveBlockedError);
+    assert.equal(JSON.stringify(values[STORAGE_KEY]), before, 'the trimmed snapshot never reached storage');
+
+    // Retry: the read works, the authoritative document is adopted, saves resume.
+    state.failReads = 0;
+    const retried = await readStoredDocument(adapter);
+    assert.equal(retried.state, 'valid');
+    store.adopt(retried.doc);
+    store.allowSaves();
+    await store.save((d) => { d.dials[0].title = 'Renamed'; });
+
+    const after = JSON.parse(JSON.stringify(values[STORAGE_KEY]));
+    assert.equal(after.dials[0].title, 'Renamed');
+    assert.equal(after.dials[0].iconData, PNG, 'the full icon survived the failed read and the retry');
+  });
+});
+
+// ---------- H3/H4: strict field validation with safety counts ----------
+
+test('H4: a hostile document drops javascript: and file: dials, remote icons and CSS colours, and counts each', () => {
+  const hostile = {
+    schemaVersion: 1,
+    folders: [],
+    dials: [
+      { id: 'x1', title: 'Script', url: 'javascript:alert(document.cookie)' },
+      { id: 'x2', title: 'Local file', url: 'file:///C:/Windows/System32/calc.exe' },
+      { id: 'x3', title: 'Remote icon', url: 'https://example.com/tool', iconData: 'https://evil.example.com/icon.png' },
+      { id: 'x4', title: 'Colour', url: 'https://example.com/good', color: 'var(--x); background:url(javascript:alert(1))' },
+      { id: 'x5', title: 'Relative', url: '//evil.example.com/path' },
+    ],
+  };
+
+  const checked = validateDoc(hostile);
+  assert.equal(checked.ok, true, 'a hostile field does not make the whole document unreadable');
+  assert.equal(checked.doc.dials.length, 2, 'only the two http(s) dials survive');
+  assert.deepEqual(checked.doc.dials.map((d) => d.id), ['x3', 'x4']);
+  assert.equal(checked.doc.dials[0].iconData, undefined, 'a remote URL is never kept as an icon');
+  assert.notEqual(checked.doc.dials[1].color, hostile.dials[3].color, 'the CSS colour is replaced');
+  assert.match(checked.doc.dials[1].color, /^#[0-9a-f]{3,8}$/i);
+
+  assert.deepEqual(checked.sanitized, { dialsDropped: 3, iconsDropped: 1, colorsSanitised: 1 });
+  assert.equal(sanitizeCountTotal(checked.sanitized), 5);
+});
+
+/** Stable text for a document: key order carries no meaning, so it is sorted. */
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** normalizeForCompare returns JSON text, so parse it before ordering its keys. */
+function comparableShape(doc) {
+  const normalized = normalizeForCompare(doc);
+  return canonical(typeof normalized === 'string' ? JSON.parse(normalized) : normalized);
+}
+
+test('H4: a clean document round-trips through export and import unchanged, with no safety counts', async () => {
+  // A document as the app itself builds it: every dial field present, so the
+  // comparison is about the round trip and not about filled-in defaults.
+  const doc = createDefaultDoc();
+  doc.dials[0].iconData = PNG;
+  doc.dials[0].iconType = 'upload';
+  doc.folders = [{ id: 'f-1', title: 'Reading', position: 0 }];
+  doc.dials[0].folderId = 'f-1';
+  doc.notes = [{ id: 'n-1', title: 'Note', body: 'Kept as written.', updatedAt: 1 }];
+
+  const file = await exportDoc(doc);
+  const imported = await importDoc(file);
+  assert.equal(imported.ok, true, imported.error);
+  assert.equal(sanitizeCountTotal(imported.sanitized), 0, 'a clean import drops and replaces nothing');
+  assert.equal(
+    comparableShape(imported.doc),
+    comparableShape(doc),
+    'a normal document comes back exactly as it went out',
+  );
+  assert.equal(imported.doc.dials[0].iconData, PNG);
+});
+
+// ---------- M7: the envelope's own iteration count is honoured ----------
+
+test('M7: an encrypted envelope with a different valid iteration count imports with the right passphrase only', async () => {
+  const doc = docWithIcon();
+  const iterations = 20_000;
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const material = await crypto.subtle.importKey('raw', new TextEncoder().encode('right passphrase'), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    new TextEncoder().encode(JSON.stringify(doc)),
+  );
+  const envelope = JSON.stringify({
+    app: 'Free New Tab',
+    kind: 'backup',
+    schemaVersion: 1,
+    encrypted: true,
+    kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations },
+    salt: encodeBase64(salt),
+    iv: encodeBase64(iv),
+    ciphertext: encodeBase64(new Uint8Array(ciphertext)),
+  });
+
+  const right = await importDoc(envelope, 'right passphrase');
+  assert.equal(right.ok, true, 'the declared iteration count is the one used to open it');
+  assert.equal(right.doc.dials[0].iconData, PNG);
+
+  const wrong = await importDoc(envelope, 'wrong passphrase');
+  assert.equal(wrong.ok, false);
+  assert.equal(wrong.encrypted, true);
+  assert.match(wrong.error, /[Ww]rong passphrase/);
+});
+
+// ---------- v1.0.5 exports still import ----------
+
+test('v1.0.5: a backup exported by the released build still imports with every dial and its icon', async () => {
+  const file = readFileSync(new URL('./fixtures/backup-v1.0.5.json', import.meta.url), 'utf8');
+  const imported = await importDoc(file);
+  assert.equal(imported.ok, true, imported.error);
+  assert.equal(sanitizeCountTotal(imported.sanitized), 0);
+  assert.equal(imported.doc.dials.length, 2);
+  assert.deepEqual(imported.doc.dials.map((d) => d.title), ['GitHub', 'Wikipedia']);
+  assert.equal(imported.doc.dials[0].iconData, PNG);
+  assert.equal(imported.doc.folders.length, 1);
+  assert.equal(imported.doc.notes[0].title, 'Release');
+  assert.equal(imported.doc.notes[0].body, 'Remember the release checklist.');
+});

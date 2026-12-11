@@ -1,11 +1,23 @@
 import type { Doc } from '../types';
 import { APP_NAME, SCHEMA_VERSION } from '../config';
-import { validateDoc } from './doc';
+import { validateDoc, EMPTY_SANITIZE_COUNTS, type SanitizeCounts } from './doc';
 import { encodeBase64 as toB64, decodeBase64 as fromB64 } from './base64';
 
 const ITERATIONS = 250_000;
+/** Envelope-declared iteration counts must sit in this band; anything else falls back to the export default. */
+const MIN_ITERATIONS = 10_000;
+const MAX_ITERATIONS = 2_000_000;
 
-async function deriveKey(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
+function declaredIterations(env: Record<string, unknown>): number {
+  const kdf = env.kdf;
+  if (typeof kdf !== 'object' || kdf === null) return ITERATIONS;
+  const declared = (kdf as Record<string, unknown>).iterations;
+  if (typeof declared !== 'number' || !Number.isInteger(declared)) return ITERATIONS;
+  if (declared < MIN_ITERATIONS || declared > MAX_ITERATIONS) return ITERATIONS;
+  return declared;
+}
+
+async function deriveKey(passphrase: string, salt: Uint8Array, iterations: number = ITERATIONS): Promise<CryptoKey> {
   const material = await crypto.subtle.importKey(
     'raw',
     new TextEncoder().encode(passphrase),
@@ -14,7 +26,7 @@ async function deriveKey(passphrase: string, salt: Uint8Array): Promise<CryptoKe
     ['deriveKey'],
   );
   return crypto.subtle.deriveKey(
-    { name: 'PBKDF2', salt: salt as BufferSource, iterations: ITERATIONS, hash: 'SHA-256' },
+    { name: 'PBKDF2', salt: salt as BufferSource, iterations, hash: 'SHA-256' },
     material,
     { name: 'AES-GCM', length: 256 },
     false,
@@ -67,6 +79,7 @@ export interface ImportResult {
   doc?: Doc;
   error?: string;
   encrypted?: boolean;
+  sanitized?: SanitizeCounts;
 }
 
 export async function importDoc(raw: string, passphrase?: string): Promise<ImportResult> {
@@ -89,7 +102,7 @@ export async function importDoc(raw: string, passphrase?: string): Promise<Impor
     try {
       const salt = fromB64(String(env.salt));
       const iv = fromB64(String(env.iv));
-      const key = await deriveKey(passphrase, salt);
+      const key = await deriveKey(passphrase, salt, declaredIterations(env));
       const plain = await crypto.subtle.decrypt(
         { name: 'AES-GCM', iv: iv as BufferSource },
         key,
@@ -97,11 +110,15 @@ export async function importDoc(raw: string, passphrase?: string): Promise<Impor
       );
       const doc = JSON.parse(new TextDecoder().decode(plain));
       const checked = validateDoc(doc);
-      return checked.ok ? { ok: true, doc: checked.doc } : { ok: false, error: checked.error };
+      return checked.ok
+        ? { ok: true, doc: checked.doc, sanitized: checked.sanitized }
+        : { ok: false, error: checked.error };
     } catch {
       return { ok: false, encrypted: true, error: 'Wrong passphrase, or the file is damaged.' };
     }
   }
   const checked = validateDoc(env.doc);
-  return checked.ok ? { ok: true, doc: checked.doc } : { ok: false, error: checked.error };
+  return checked.ok
+    ? { ok: true, doc: checked.doc, sanitized: checked.sanitized }
+    : { ok: false, error: checked.error };
 }

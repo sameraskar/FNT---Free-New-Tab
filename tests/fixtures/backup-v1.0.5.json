@@ -1,0 +1,75 @@
+{
+  "app": "Free New Tab",
+  "kind": "backup",
+  "schemaVersion": 1,
+  "exportedAt": "2026-12-11T18:29:25.089Z",
+  "encrypted": false,
+  "doc": {
+    "schemaVersion": 1,
+    "settings": {
+      "columns": 6,
+      "rows": 3,
+      "iconSize": 64,
+      "spacing": 28,
+      "dialStyle": "icon",
+      "showLabels": true,
+      "roundedIcons": true,
+      "hoverGlow": true,
+      "sidebarMode": "auto",
+      "showSearch": true,
+      "searchEngineId": "google",
+      "customEngines": [],
+      "wallpaper": {
+        "mode": "preset",
+        "presetId": "quiet-dusk",
+        "gradientId": null,
+        "color": "#121417",
+        "imageKey": null,
+        "blur": 0,
+        "dim": 28
+      },
+      "dailyWallpaper": false,
+      "randomWallpaper": false,
+      "temperatureUnit": "c",
+      "lastExportAt": null
+    },
+    "dials": [
+      {
+        "id": "d-github",
+        "title": "GitHub",
+        "url": "https://github.com/",
+        "iconData": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "iconThumb": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "iconType": "upload",
+        "color": "#4f8df7"
+      },
+      {
+        "id": "d-wikipedia",
+        "title": "Wikipedia",
+        "url": "https://en.wikipedia.org/",
+        "color": "#e8e8e8"
+      }
+    ],
+    "folders": [
+      {
+        "id": "f-reading",
+        "title": "Reading",
+        "dials": []
+      }
+    ],
+    "todos": [],
+    "notes": [
+      {
+        "id": "n-1",
+        "title": "Release",
+        "body": "Remember the release checklist.",
+        "updatedAt": 1764580800000
+      }
+    ],
+    "weatherCities": [],
+    "wallpaperMeta": null,
+    "updatedAt": "2026-12-11T18:29:25.081Z",
+    "deviceId": "84c2f380230bab71ce90e2a49bace40f",
+    "revision": 1
+  }
+}

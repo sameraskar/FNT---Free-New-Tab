@@ -4,9 +4,30 @@ import { createDefaultDoc } from './defaults';
 import { validateDoc, normalizeForCompare } from './doc';
 
 const STORAGE_KEY = 'doc.v1';
+/** Where an unreadable stored document is copied, verbatim, before anything else happens. */
+export const RECOVERY_KEY = 'doc.v1.unreadable';
+
+/** The three outcomes of reading the stored document. */
+export type DocReadResult =
+  | { state: 'empty' }
+  | { state: 'valid'; doc: Doc }
+  | { state: 'unreadable'; raw: unknown; error: string };
+
+/** The recovery record kept under RECOVERY_KEY. */
+export interface RecoveryRecord {
+  preservedAt: string;
+  error: string;
+  raw: unknown;
+}
 
 export interface StorageAdapter {
   get(): Promise<Doc | null>;
+  /** Distinguishes "nothing stored" from "stored but unreadable". Optional for test adapters. */
+  read?(): Promise<DocReadResult>;
+  /** Copies the raw stored value to RECOVERY_KEY once, keeping the first copy. */
+  preserveUnreadable?(raw: unknown, error: string): Promise<void>;
+  /** Reads back the copy kept under RECOVERY_KEY, so the user can download it. */
+  readPreserved?(): Promise<RecoveryRecord | null>;
   set(doc: Doc): Promise<void>;
   clear(): Promise<void>;
   getBlob(key: string): Promise<Blob | null>;
@@ -19,6 +40,21 @@ export interface StorageAdapter {
    * omit this or return a no-op unsubscribe.
    */
   onExternalChange?(fn: (doc: Doc) => void): () => void;
+}
+
+/**
+ * Thrown when a save is attempted while the authoritative document has not
+ * loaded. Saving is refused rather than queued: a mutation applied to the
+ * trimmed first-paint snapshot would persist a document whose full icons were
+ * deliberately dropped from that snapshot.
+ */
+export class SaveBlockedError extends Error {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(reason);
+    this.name = 'SaveBlockedError';
+    this.reason = reason;
+  }
 }
 
 /** Thrown when a write to storage fails (quota exceeded, disk error, etc). */
@@ -107,18 +143,49 @@ async function blobTx<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) =
 
 export function createStorage(): StorageAdapter {
   const api = ext();
-  const mem: { doc: Doc | null; blobs: Map<string, Blob> } = { doc: null, blobs: new Map() };
+  const mem: { doc: Doc | null; blobs: Map<string, Blob>; recovery: RecoveryRecord | null } = {
+    doc: null,
+    blobs: new Map(),
+    recovery: null,
+  };
+
+  const readStored = async (): Promise<DocReadResult> => {
+    if (api) {
+      const got = await api.storage.local.get(STORAGE_KEY);
+      const raw = got?.[STORAGE_KEY];
+      if (raw === undefined || raw === null) return { state: 'empty' };
+      const checked = validateDoc(raw);
+      return checked.ok
+        ? { state: 'valid', doc: checked.doc! }
+        : { state: 'unreadable', raw, error: checked.error ?? 'This saved document could not be read.' };
+    }
+    return mem.doc ? { state: 'valid', doc: mem.doc } : { state: 'empty' };
+  };
 
   return {
-    async get() {
+    read: readStored,
+    async preserveUnreadable(raw: unknown, error: string): Promise<void> {
+      const record: RecoveryRecord = { preservedAt: new Date().toISOString(), error, raw };
       if (api) {
-        const got = await api.storage.local.get(STORAGE_KEY);
-        const raw = got?.[STORAGE_KEY];
-        if (!raw) return null;
-        const checked = validateDoc(raw);
-        return checked.ok ? checked.doc! : null;
+        // Keep the first preserved copy: a second boot must not overwrite it.
+        const existing = await api.storage.local.get(RECOVERY_KEY);
+        if (existing?.[RECOVERY_KEY]) return;
+        await api.storage.local.set({ [RECOVERY_KEY]: record });
+        return;
       }
-      return mem.doc;
+      if (mem.recovery) return;
+      mem.recovery = record;
+    },
+    async get() {
+      const result = await readStored();
+      return result.state === 'valid' ? result.doc : null;
+    },
+    async readPreserved(): Promise<RecoveryRecord | null> {
+      if (api) {
+        const got = await api.storage.local.get(RECOVERY_KEY);
+        return (got?.[RECOVERY_KEY] as RecoveryRecord | undefined) ?? null;
+      }
+      return mem.recovery;
     },
     async set(doc) {
       if (api) {
@@ -188,6 +255,8 @@ export class DocStore {
   /** True while a save/replace of this tab's own is being written. */
   private saving = false;
   private externalUnsubscribe: (() => void) | null = null;
+  /** When set, every write is refused with SaveBlockedError carrying this reason. */
+  private saveBlockedReason: string | null = null;
 
   constructor(
     private adapter: StorageAdapter,
@@ -211,6 +280,23 @@ export class DocStore {
 
   get(): Doc {
     return this.doc;
+  }
+
+  /** Refuses every write until allowSaves(): the authoritative document has not loaded. */
+  blockSaves(reason: string): void {
+    this.saveBlockedReason = reason;
+  }
+
+  allowSaves(): void {
+    this.saveBlockedReason = null;
+  }
+
+  get blockedReason(): string | null {
+    return this.saveBlockedReason;
+  }
+
+  private assertWritable(): void {
+    if (this.saveBlockedReason) throw new SaveBlockedError(this.saveBlockedReason);
   }
 
   /**
@@ -245,7 +331,12 @@ export class DocStore {
 
   async save(mutator: (doc: Doc) => void, options?: SaveOptions): Promise<Doc> {
     const previousTail = this.saveQueue;
-    const task = previousTail.catch(() => undefined).then(() => this.performSave(mutator, options));
+    const task = previousTail
+      .catch(() => undefined)
+      .then(() => {
+        this.assertWritable();
+        return this.performSave(mutator, options);
+      });
     this.saveQueue = task.then(
       () => undefined,
       () => undefined,
@@ -327,7 +418,12 @@ export class DocStore {
 
   async replace(doc: Doc): Promise<Doc> {
     const previousTail = this.saveQueue;
-    const task = previousTail.catch(() => undefined).then(() => this.performReplace(doc));
+    const task = previousTail
+      .catch(() => undefined)
+      .then(() => {
+        this.assertWritable();
+        return this.performReplace(doc);
+      });
     this.saveQueue = task.then(
       () => undefined,
       () => undefined,

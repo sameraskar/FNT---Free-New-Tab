@@ -1,0 +1,250 @@
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+
+const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+  url: 'https://newtab.test/newtab.html',
+  pretendToBeVisual: true,
+});
+
+const globalProps = [
+  'window', 'document', 'HTMLElement', 'Element', 'Node', 'Event', 'KeyboardEvent',
+  'MouseEvent', 'getComputedStyle', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement',
+];
+function bindDom() {
+  for (const key of globalProps) {
+    if (dom.window[key] === undefined) continue;
+    try {
+      Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true, writable: true });
+    } catch {
+      /* read-only global in this Node version */
+    }
+  }
+  globalThis.window = dom.window;
+}
+bindDom();
+
+const previousGlobals = new Map(globalProps.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+after(() => {
+  // The suite shares one process: hand every global back as it was found.
+  for (const [key, descriptor] of previousGlobals) {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+    else delete globalThis[key];
+  }
+});
+
+const { openDialog } = await import('../.test-build/ui/dom.js');
+const { sanitizeSummary, showImportReport } = await import('../.test-build/ui/settings.js');
+
+/**
+ * Tracks the dialog's own keydown listeners on the document by observing the
+ * add and remove calls it makes, so "no live listener" is a measured fact.
+ */
+function trackDocumentKeydown() {
+  const live = new Set();
+  const add = document.addEventListener.bind(document);
+  const remove = document.removeEventListener.bind(document);
+  document.addEventListener = (type, fn, opts) => {
+    if (type === 'keydown') live.add(fn);
+    return add(type, fn, opts);
+  };
+  document.removeEventListener = (type, fn, opts) => {
+    if (type === 'keydown') live.delete(fn);
+    return remove(type, fn, opts);
+  };
+  return {
+    live,
+    restore() {
+      document.addEventListener = add;
+      document.removeEventListener = remove;
+    },
+  };
+}
+
+function reset() {
+  bindDom();
+  document.body.replaceChildren();
+}
+
+function addOpener() {
+  const opener = document.createElement('button');
+  opener.textContent = 'Open';
+  document.body.append(opener);
+  opener.focus();
+  return opener;
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+test('M1: closing with the action button tears down once, leaving no live listener and no second onClose', async () => {
+  reset();
+  const opener = addOpener();
+  const tracker = trackDocumentKeydown();
+  let closes = 0;
+  const { root } = openDialog({
+    title: 'Restore this backup?',
+    lede: 'This replaces every dial.',
+    actions: [
+      { label: 'Cancel', onClick: () => undefined },
+      { label: 'Replace', kind: 'primary', onClick: () => undefined },
+    ],
+    onClose: () => { closes += 1; },
+  });
+
+  assert.equal(document.body.querySelectorAll('.scrim').length, 1);
+  assert.equal(tracker.live.size, 1, 'the dialog installs one Escape listener');
+
+  const replace = [...root.querySelectorAll('button')].find((b) => b.textContent === 'Replace');
+  replace.click();
+  await tick();
+
+  assert.equal(closes, 1, 'onClose fires exactly once');
+  assert.equal(document.body.querySelectorAll('.scrim').length, 0, 'the scrim is gone');
+  assert.equal(tracker.live.size, 0, 'the keydown listener is removed');
+  assert.equal(document.activeElement, opener, 'focus returns to the element that opened it');
+
+  document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+  await tick();
+  assert.equal(closes, 1, 'no second onClose after teardown');
+  tracker.restore();
+});
+
+test('M1: closing with Escape tears down once, leaving no live listener and no second onClose', async () => {
+  reset();
+  const opener = addOpener();
+  const tracker = trackDocumentKeydown();
+  let closes = 0;
+  openDialog({
+    title: 'Delete this dial?',
+    actions: [
+      { label: 'Cancel', onClick: () => undefined },
+      { label: 'Delete', kind: 'danger', onClick: () => undefined },
+    ],
+    onClose: () => { closes += 1; },
+  });
+
+  document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await tick();
+
+  assert.equal(closes, 1);
+  assert.equal(document.body.querySelectorAll('.scrim').length, 0);
+  assert.equal(tracker.live.size, 0, 'the keydown listener is removed');
+  assert.equal(document.activeElement, opener, 'focus returns once');
+
+  document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await tick();
+  assert.equal(closes, 1, 'the removed listener does not fire again');
+  tracker.restore();
+});
+
+test('M1: a scrim click followed by Escape still produces one teardown', async () => {
+  reset();
+  const tracker = trackDocumentKeydown();
+  let closes = 0;
+  openDialog({ title: 'Save failed', onClose: () => { closes += 1; } });
+
+  const scrim = document.body.querySelector('.scrim');
+  scrim.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await tick();
+
+  assert.equal(closes, 1);
+  assert.equal(tracker.live.size, 0);
+  tracker.restore();
+});
+
+test('H1: the recovery screen offers download, retry and a start fresh that needs confirming', async () => {
+  reset();
+  const grid = document.createElement('div');
+  grid.id = 'grid';
+  document.body.append(grid);
+
+  const calls = { download: 0, retry: 0, fresh: 0 };
+  const { showRecoveryScreen } = await import('../.test-build/ui/recovery.js');
+  showRecoveryScreen({
+    error: 'Unsupported schema version: 2',
+    onDownload: () => { calls.download += 1; },
+    onRetry: () => { calls.retry += 1; },
+    onStartFresh: () => { calls.fresh += 1; },
+  });
+
+  const screen = document.querySelector('.recovery-screen');
+  assert.ok(screen, 'a recovery screen takes the place of the grid');
+  assert.equal(screen.parentElement, grid);
+  assert.equal(screen.getAttribute('role'), 'alert');
+  assert.match(screen.textContent, /could not be read/);
+  assert.match(screen.textContent, /Nothing has been deleted/);
+  assert.match(screen.textContent, /nothing will be saved over it/);
+
+  const inScreen = (label) => [...screen.querySelectorAll('button')].find((b) => b.textContent === label);
+  inScreen('Download the saved data').click();
+  assert.equal(calls.download, 1, 'the download button hands over the kept copy');
+  inScreen('Try again').click();
+  assert.equal(calls.retry, 1);
+
+  inScreen('Start fresh').click();
+  await tick();
+  assert.equal(calls.fresh, 0, 'start fresh never runs without confirmation');
+  const confirm = document.body.querySelector('.dialog');
+  assert.ok(confirm, 'a confirmation dialog opens');
+  assert.match(confirm.textContent, /Start fresh\?/);
+  assert.match(confirm.textContent, /stays in storage/);
+  [...confirm.querySelectorAll('button')].find((b) => b.textContent === 'Start fresh').click();
+  await tick();
+  assert.equal(calls.fresh, 1, 'confirming is what starts fresh');
+});
+
+test('H2: the load-failed banner offers retry, replaces itself and can be cleared', async () => {
+  reset();
+  let retries = 0;
+  const { showLoadFailedBanner, clearLoadFailedBanner } = await import('../.test-build/ui/recovery.js');
+  showLoadFailedBanner({ message: 'Could not read your saved page: storage read failed.', onRetry: () => { retries += 1; } });
+  showLoadFailedBanner({ message: 'Could not read your saved page: still blocked.', onRetry: () => { retries += 1; } });
+
+  const banners = document.querySelectorAll('.load-failed');
+  assert.equal(banners.length, 1, 'a second failure replaces the banner instead of stacking');
+  const banner = banners[0];
+  assert.equal(banner.getAttribute('role'), 'alert');
+  assert.match(banner.textContent, /Changes are paused/);
+  banner.querySelector('button').click();
+  assert.equal(retries, 1);
+
+  clearLoadFailedBanner();
+  assert.equal(document.querySelectorAll('.load-failed').length, 0);
+});
+
+test('H4: the import report shows the safety counts of a sanitised document', () => {
+  reset();
+  const safety = { dialsDropped: 3, iconsDropped: 1, colorsSanitised: 1 };
+  assert.equal(
+    sanitizeSummary(safety),
+    'Removed or replaced for safety: 3 dials dropped because the address was not http or https; 1 icon removed because it was not an inline image; 1 colour replaced with a safe default.',
+  );
+  assert.equal(sanitizeSummary({ dialsDropped: 0, iconsDropped: 0, colorsSanitised: 0 }), null, 'a clean import reports nothing');
+
+  showImportReport({
+    source: 'legacy',
+    mode: 'replace',
+    dialsFound: 5,
+    foldersFound: 0,
+    dials: 2,
+    folders: 0,
+    todos: 0,
+    notes: 0,
+    weatherCities: 0,
+    settings: [],
+    skipped: [],
+    duplicatesSkipped: 0,
+    pagesFlattened: 1,
+    safety,
+  });
+  const text = document.body.textContent ?? '';
+  assert.match(text, /Dials in the file/);
+  assert.match(text, /Removed or replaced for safety/);
+  assert.match(text, /3 dials dropped/);
+  assert.match(text, /1 icon removed/);
+  assert.match(text, /1 colour replaced/);
+  // The old fixture-count line is gone: no test can pass by asserting it back.
+  assert.doesNotMatch(text, /Expected/);
+});

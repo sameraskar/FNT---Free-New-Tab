@@ -8,6 +8,7 @@ import type {
   WeatherCity,
 } from '../types';
 import { letterColor } from './defaults';
+import { EMPTY_SANITIZE_COUNTS, validateDoc } from './doc';
 import { BUILTIN_ENGINES } from './engines';
 
 export interface ParsedLegacy {
@@ -20,7 +21,6 @@ export interface ParsedLegacy {
   settingsApplied: string[];
   skipped: Array<{ group: string; detail: string }>;
   pages: number;
-  sampleCounts: { dials: number; folders: number; todos: number; notes: number };
 }
 
 export interface LegacyParseResult {
@@ -276,7 +276,6 @@ export function parseLegacyBackup(raw: string): LegacyParseResult {
       settingsApplied,
       skipped,
       pages,
-      sampleCounts: { dials: 44, folders: 0, todos: 0, notes: 1 },
     },
   };
 }
@@ -326,11 +325,18 @@ export function applyLegacyImport(
     doc.settings.dialStyle = 'icon';
   }
 
+  // The same validator that guards stored documents runs here, so a legacy
+  // import cannot introduce a javascript: dial, a remote icon or a CSS payload.
+  const checked = validateDoc(doc);
+  const safeDoc = checked.ok ? checked.doc! : doc;
+  const baseDials = mode === 'merge' ? base.dials.length : 0;
   const report: ImportReport = {
     source: 'legacy',
     mode,
-    dials: mode === 'replace' ? parsed.dials.length : parsed.dials.length - duplicatesSkipped,
-    folders: parsed.folders.length,
+    dialsFound: parsed.dials.length,
+    foldersFound: parsed.folders.length,
+    dials: Math.max(0, safeDoc.dials.length - baseDials),
+    folders: mode === 'replace' ? safeDoc.folders.length : parsed.folders.length,
     todos: parsed.todos.length,
     notes: parsed.notes.length,
     weatherCities: 0,
@@ -338,7 +344,7 @@ export function applyLegacyImport(
     skipped: parsed.skipped,
     duplicatesSkipped,
     pagesFlattened: parsed.pages,
-    sampleCounts: parsed.sampleCounts,
+    safety: checked.ok && checked.sanitized ? checked.sanitized : { ...EMPTY_SANITIZE_COUNTS },
   };
-  return { doc, report };
+  return { doc: safeDoc, report };
 }

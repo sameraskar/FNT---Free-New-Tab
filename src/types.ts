@@ -110,6 +110,9 @@ export interface Doc {
 export interface ImportReport {
   source: 'legacy';
   mode: 'replace' | 'merge';
+  /** Dials found in the chosen file (before duplicates or safety drops). */
+  dialsFound: number;
+  foldersFound: number;
   dials: number;
   folders: number;
   todos: number;
@@ -119,7 +122,7 @@ export interface ImportReport {
   skipped: Array<{ group: string; detail: string }>;
   duplicatesSkipped: number;
   pagesFlattened: number;
-  sampleCounts?: { dials: number; folders: number; todos: number; notes: number };
+  safety: { dialsDropped: number; iconsDropped: number; colorsSanitised: number };
   icons?: {
     total: number;
     downloaded: number;

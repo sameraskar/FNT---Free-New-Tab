@@ -139,12 +139,25 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
   if (opts.lede) dialog.append(el('p', { class: 'lede', text: opts.lede }));
   if (opts.body) dialog.append(opts.body);
 
+  let closed = false;
+  let release: (() => void) | null = null;
+  let onKey: (e: KeyboardEvent) => void = () => undefined;
+
+  /** The single teardown every close path runs: listener, trap, focus, onClose once. */
   const close = () => {
-    release();
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('keydown', onKey);
+    release?.();
+    release = null;
     scrim.remove();
     opts.onClose?.();
     previous?.focus();
   };
+  onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') close();
+  };
+
   const actions = el('div', { class: 'dialog-actions' });
   if (opts.actions?.length) {
     for (const action of opts.actions) {
@@ -165,22 +178,14 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
   dialog.append(actions);
   scrim.append(dialog);
   document.body.append(scrim);
-  const release = trapFocus(dialog);
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') close();
-  };
+  release = trapFocus(dialog);
   document.addEventListener('keydown', onKey);
-  const cleanupKey = () => document.removeEventListener('keydown', onKey);
-  const wrappedClose = () => {
-    cleanupKey();
-    close();
-  };
   scrim.addEventListener('click', (e) => {
-    if (e.target === scrim) wrappedClose();
+    if (e.target === scrim) close();
   });
   const first = dialog.querySelector<HTMLElement>('input, textarea, button.btn-primary, button');
   first?.focus();
-  return { close: wrappedClose, root: dialog };
+  return { close, root: dialog };
 }
 
 export function confirmDialog(title: string, message: string, confirmLabel = 'Confirm', danger = false): Promise<boolean> {

@@ -1,17 +1,66 @@
 import type { Dial, Doc, Folder, Note, Settings, Todo, WeatherCity } from '../types';
-import { DEFAULT_SETTINGS, createDefaultDoc } from './defaults';
+import { DEFAULT_SETTINGS, createDefaultDoc, letterColor } from './defaults';
 import { SCHEMA_VERSION } from '../config';
 
 export interface ValidationResult {
   ok: boolean;
   doc?: Doc;
   error?: string;
+  /** Present when ok: what the validator had to drop or replace to keep the document safe. */
+  sanitized?: SanitizeCounts;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
-function cleanSettings(raw: unknown): Settings {
+/** What the validator had to remove or replace to keep a document safe. */
+export interface SanitizeCounts {
+  /** Dials dropped because their URL was not http or https. */
+  dialsDropped: number;
+  /** Icons dropped because they were not data:image payloads. */
+  iconsDropped: number;
+  /** Colours replaced with a known-good default. */
+  colorsSanitised: number;
+}
+
+export const EMPTY_SANITIZE_COUNTS: SanitizeCounts = { dialsDropped: 0, iconsDropped: 0, colorsSanitised: 0 };
+
+export function sanitizeCountTotal(counts: SanitizeCounts): number {
+  return counts.dialsDropped + counts.iconsDropped + counts.colorsSanitised;
+}
+
+const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const COLOR_KEYWORD = /^[a-z]{3,24}$/i;
+const DATA_IMAGE = /^data:image\/[a-z0-9.+-]+;[a-z0-9=;.-]*,[\s\S]+$/i;
+
+/** Only http and https survive: no javascript:, no file:, no protocol-relative. */
+export function sanitizeUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length === 0) return null;
+  if (!/^https?:\/\//i.test(value)) return null;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Only inline data:image payloads survive; a remote URL is never kept as an icon. */
+export function sanitizeIconData(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  return DATA_IMAGE.test(value.trim()) ? value : null;
+}
+
+/** A hex colour or one plain CSS colour keyword; anything else becomes the default. */
+export function sanitizeColor(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (HEX_COLOR.test(trimmed)) return trimmed;
+  if (COLOR_KEYWORD.test(trimmed)) return trimmed;
+  return fallback;
+}
+
+function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
   const s = { ...DEFAULT_SETTINGS, wallpaper: { ...DEFAULT_SETTINGS.wallpaper } };
   if (!isObj(raw)) return s;
   const num = (k: keyof Settings, min: number, max: number) => {
@@ -40,23 +89,29 @@ function cleanSettings(raw: unknown): Settings {
   if (Array.isArray(raw.customEngines)) {
     s.customEngines = raw.customEngines
       .filter(isObj)
-      .map((e) => ({
-        id: String(e.id ?? ''),
-        name: String(e.name ?? 'Custom'),
-        urlTemplate: String(e.urlTemplate ?? ''),
-        color: String(e.color ?? '#4F8DF7'),
-      }))
+      .map((e) => {
+        const color = sanitizeColor(e.color, '#4F8DF7');
+        if (typeof e.color === 'string' && color !== e.color.trim()) counts.colorsSanitised += 1;
+        return {
+          id: String(e.id ?? ''),
+          name: String(e.name ?? 'Custom'),
+          urlTemplate: String(e.urlTemplate ?? ''),
+          color,
+        };
+      })
       .filter((e) => e.id && e.urlTemplate.includes('%s'));
   }
   if (isObj(raw.wallpaper)) {
     const w = raw.wallpaper;
+    const color = sanitizeColor(w.color, '#121417');
+    if (typeof w.color === 'string' && color !== w.color.trim()) counts.colorsSanitised += 1;
     s.wallpaper = {
       mode: (['preset', 'color', 'gradient', 'image'] as const).includes(w.mode as never)
         ? (w.mode as Settings['wallpaper']['mode'])
         : 'preset',
       presetId: typeof w.presetId === 'string' ? w.presetId : null,
       gradientId: typeof w.gradientId === 'string' ? w.gradientId : null,
-      color: typeof w.color === 'string' ? w.color : '#121417',
+      color,
       imageKey: typeof w.imageKey === 'string' ? w.imageKey : null,
       blur: typeof w.blur === 'number' ? Math.min(40, Math.max(0, w.blur)) : 0,
       dim: typeof w.dim === 'number' ? Math.min(80, Math.max(0, w.dim)) : 28,
@@ -81,27 +136,42 @@ export function validateDoc(raw: unknown): ValidationResult {
       position: typeof f.position === 'number' ? f.position : i,
     }));
   const folderIds = new Set(folders.map((f) => f.id));
-  const dials: Dial[] = raw.dials
-    .filter(isObj)
-    .map((d, i) => ({
+  const counts: SanitizeCounts = { ...EMPTY_SANITIZE_COUNTS };
+  const dials: Dial[] = [];
+  raw.dials.filter(isObj).forEach((d, i) => {
+    const url = sanitizeUrl(d.url);
+    if (!url) {
+      // A javascript:, file: or malformed URL never becomes an anchor: the dial
+      // is dropped and counted, and the rest of the document is kept.
+      counts.dialsDropped += 1;
+      return;
+    }
+    const title = String(d.title ?? 'Untitled');
+    const iconData = sanitizeIconData(d.iconData) ?? undefined;
+    if (typeof d.iconData === 'string' && !iconData) counts.iconsDropped += 1;
+    const iconThumb = sanitizeIconData(d.iconThumb) ?? undefined;
+    if (typeof d.iconThumb === 'string' && !iconThumb) counts.iconsDropped += 1;
+    const color = typeof d.color === 'string' ? sanitizeColor(d.color, letterColor(title)) : undefined;
+    if (typeof d.color === 'string' && color !== d.color.trim()) counts.colorsSanitised += 1;
+    dials.push({
       id: String(d.id ?? `d-${i}`),
-      title: String(d.title ?? 'Untitled'),
-      url: String(d.url ?? ''),
+      title,
+      url,
       folderId: typeof d.folderId === 'string' && folderIds.has(d.folderId) ? d.folderId : null,
       position: typeof d.position === 'number' ? d.position : i,
       iconType: (['favicon', 'upload', 'letter'] as const).includes(d.iconType as never)
         ? (d.iconType as Dial['iconType'])
         : 'letter',
-      iconData: typeof d.iconData === 'string' ? d.iconData : undefined,
-      iconThumb: typeof d.iconThumb === 'string' ? d.iconThumb : undefined,
+      iconData,
+      iconThumb,
       iconSource: d.iconSource === 'user' || d.iconSource === 'backup' ? (d.iconSource as Dial['iconSource']) : undefined,
       sourceIconUrl: typeof d.sourceIconUrl === 'string' && /^https?:\/\//i.test(d.sourceIconUrl)
         ? d.sourceIconUrl
         : undefined,
-      color: typeof d.color === 'string' ? d.color : undefined,
+      color,
       createdAt: typeof d.createdAt === 'number' ? d.createdAt : Date.now(),
-    }))
-    .filter((d) => d.url.length > 0);
+    });
+  });
   const todos: Todo[] = Array.isArray(raw.todos)
     ? raw.todos.filter(isObj).map((t, i) => ({
         id: String(t.id ?? `t-${i}`),
@@ -129,7 +199,7 @@ export function validateDoc(raw: unknown): ValidationResult {
     : [];
   const doc: Doc = {
     schemaVersion: SCHEMA_VERSION,
-    settings: cleanSettings(raw.settings),
+    settings: cleanSettings(raw.settings, counts),
     dials,
     folders,
     todos,
@@ -140,7 +210,7 @@ export function validateDoc(raw: unknown): ValidationResult {
     deviceId: typeof raw.deviceId === 'string' ? raw.deviceId : createDefaultDoc(false).deviceId,
     revision: typeof raw.revision === 'number' ? raw.revision : 1,
   };
-  return { ok: true, doc };
+  return { ok: true, doc, sanitized: counts };
 }
 
 export function normalizeForCompare(doc: Doc): string {
