@@ -6,6 +6,15 @@ A private, local-first new tab page. No account, no tracking, and your data neve
 
 *Your dials, folders and search on one calm page. Everything is stored locally, in your browser.*
 
+## Get Free New Tab
+
+[![Get it from Microsoft Edge Add-ons](https://img.shields.io/badge/Get_it_from-Microsoft_Edge_Add--ons-0078D7?style=for-the-badge&logo=microsoftedge&logoColor=white)](https://microsoftedge.microsoft.com/addons/detail/free-new-tab/pgakccjagpcgjdbdpiafpocbpjoahege)
+
+![Firefox Add-ons: coming soon](https://img.shields.io/badge/Firefox_Add--ons-Coming_soon-555555?style=for-the-badge&logo=firefoxbrowser&logoColor=white)
+![Chrome Web Store: coming soon](https://img.shields.io/badge/Chrome_Web_Store-Coming_soon-555555?style=for-the-badge&logo=googlechrome&logoColor=white)
+
+The Edge listing is live now. Firefox is in review and Chrome is planned; when each is accepted, its badge becomes a link to the listing. Prefer a direct download? Every version is also published on the [GitHub Releases](https://github.com/sameraskar/FNT---Free-New-Tab/releases) page.
+
 ## What it is and why
 
 Most new tab pages want an account, a sync service or a feed. Free New Tab does one job: it gives you a calm, fast start page that works entirely offline. Everything is bundled with the extension. There is no server of ours, no analytics, no telemetry and no remote code, and the network surface is deliberately tiny (listed in full below).
@@ -98,15 +107,6 @@ This is the complete list. Nothing else is contacted, ever.
 No analytics, no telemetry, no remote code, no CDN, no web fonts.
 
 ## Install
-
-### From a store
-
-[![Get it from Microsoft Edge Add-ons](https://img.shields.io/badge/Get_it_from-Microsoft_Edge_Add--ons-0078D7?style=for-the-badge&logo=microsoftedge&logoColor=white)](https://microsoftedge.microsoft.com/addons/detail/free-new-tab/pgakccjagpcgjdbdpiafpocbpjoahege)
-
-![Firefox Add-ons: coming soon](https://img.shields.io/badge/Firefox_Add--ons-Coming_soon-555555?style=for-the-badge&logo=firefoxbrowser&logoColor=white)
-![Chrome Web Store: coming soon](https://img.shields.io/badge/Chrome_Web_Store-Coming_soon-555555?style=for-the-badge&logo=googlechrome&logoColor=white)
-
-The Edge listing is live now. Firefox is in review and Chrome is planned; when each is accepted, its badge becomes a link to the listing. Prefer a direct download? Every version is also published on the [GitHub Releases](https://github.com/sameraskar/FNT---Free-New-Tab/releases) page.
 
 Edge, Chrome and other Chromium browsers can also run the unpacked build below.
 
