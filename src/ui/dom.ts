@@ -117,6 +117,22 @@ export function trapFocus(container: HTMLElement): () => void {
   return () => container.removeEventListener('keydown', onKey);
 }
 
+/**
+ * Open dialogs, innermost last. Escape closes only the top one: with a dialog
+ * opened from a dialog (a confirm over the settings), one key press must not
+ * tear down the whole stack.
+ */
+const dialogStacks = new WeakMap<Document, Array<() => void>>();
+
+/** One stack per document: two pages in one process never share a dialog stack. */
+function dialogStack(): Array<() => void> {
+  const existing = dialogStacks.get(document);
+  if (existing) return existing;
+  const created: Array<() => void> = [];
+  dialogStacks.set(document, created);
+  return created;
+}
+
 export interface DialogOptions {
   title: string;
   lede?: string;
@@ -147,6 +163,9 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
   const close = () => {
     if (closed) return;
     closed = true;
+    const stack = dialogStack();
+    const stackIndex = stack.indexOf(close);
+    if (stackIndex >= 0) stack.splice(stackIndex, 1);
     document.removeEventListener('keydown', onKey);
     release?.();
     release = null;
@@ -155,8 +174,15 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
     previous?.focus();
   };
   onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') close();
+    if (e.key !== 'Escape') return;
+    // Only the dialog on top answers: each open dialog has its own listener, and
+    // a lower one must survive an Escape meant for the one above it.
+    const stack = dialogStack();
+    if (stack.length === 0 || stack[stack.length - 1] !== close) return;
+    e.preventDefault();
+    close();
   };
+  dialogStack().push(close);
 
   const actions = el('div', { class: 'dialog-actions' });
   if (opts.actions?.length) {

@@ -26,7 +26,7 @@ export const SIDEBAR_HOT_ZONE = 14;
 const PANEL_META: Record<Exclude<PanelKind, 'weather'>, { title: string; icon: string; perm?: PermName; reason?: string }> = {
   bookmarks: { title: 'Bookmarks', icon: 'bookmark', perm: 'bookmarks', reason: 'To show your browser bookmarks in this panel.' },
   history: { title: 'History', icon: 'history', perm: 'history', reason: 'To show your recent browsing and let you delete entries.' },
-  topsites: { title: 'Top sites', icon: 'compass' },
+  topsites: { title: 'Top sites', icon: 'compass', perm: 'topSites', reason: 'To read the browser\'s own top sites list. It is read only when you open this panel, and nothing is stored.' },
   apps: { title: 'Apps & extensions', icon: 'apps', perm: 'management', reason: 'To list installed apps and extensions so you can open or disable them.' },
   todos: { title: 'To-dos', icon: 'todo' },
   notes: { title: 'Notes', icon: 'notes' },
@@ -397,7 +397,7 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
       const todos = [...ctx.getDoc().todos].sort((a, b) => a.position - b.position);
       list.replaceChildren();
       if (todos.length === 0) {
-        list.append(el('p', { class: 'panel-empty', text: 'No to-dos yet. Add one above — the count shows on the rail badge.' }));
+        list.append(el('p', { class: 'panel-empty', text: 'No to-dos yet. Add one above; the count shows on the rail badge.' }));
       }
       for (const todo of todos) list.append(todoRow(todo, commit));
       const open = openTodoCount(ctx.getDoc());

@@ -679,7 +679,11 @@ const setSidebarMode = async (label) => {
   assert.equal(group.querySelectorAll('.style-option').length, 3, 'three sidebar choices');
   [...group.querySelectorAll('.style-option')].find((b) => b.textContent.includes(label)).click();
   await waitFor(() => doc.body.dataset.sidebar === expected, 2000, `sidebar ${label}`);
-  pressKey('Escape');
+  // One Escape closes one dialog: close every Settings layer the helper opened.
+  for (let i = 0; i < 4 && doc.querySelector('.dialog.wide'); i += 1) {
+    pressKey('Escape');
+    await new Promise((r) => setTimeout(r, 20));
+  }
   await waitFor(() => !doc.querySelector('.dialog.wide'), 2000, 'settings dialog closes');
 };
 

@@ -21,7 +21,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - name: Install
-        run: npm install
+        run: npm ci
       - name: Test
         run: npm test
       - name: Build both packages

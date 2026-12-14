@@ -360,6 +360,10 @@ export class DocStore {
    */
   listenForExternalChanges(): () => void {
     if (typeof this.adapter.onExternalChange !== 'function') return () => undefined;
+    // One subscription per store: a second call replaces the first listener
+    // instead of adding another that would adopt every event twice.
+    this.externalUnsubscribe?.();
+    this.externalUnsubscribe = null;
     this.externalUnsubscribe = this.adapter.onExternalChange((incoming) => {
       // A save in flight re-reads storage before committing and verifies what it
       // wrote afterwards, so record the event instead of acting on it here: a

@@ -39,12 +39,12 @@ function manifestFor(browser) {
     },
   };
   if (browser === 'chromium') {
-    base.permissions = ['storage', 'topSites', 'favicon'];
-    base.optional_permissions = ['bookmarks', 'history', 'management'];
+    base.permissions = ['storage', 'favicon'];
+    base.optional_permissions = ['bookmarks', 'history', 'management', 'topSites'];
     base.background = { service_worker: 'background.js' };
   } else {
-    base.permissions = ['storage', 'topSites'];
-    base.optional_permissions = ['bookmarks', 'history', 'management'];
+    base.permissions = ['storage'];
+    base.optional_permissions = ['bookmarks', 'history', 'management', 'topSites'];
     base.background = { scripts: ['background.js'] };
     base.browser_specific_settings = {
       gecko: { ...GECKO, data_collection_permissions: { required: [...GECKO.data_collection_permissions.required] } },

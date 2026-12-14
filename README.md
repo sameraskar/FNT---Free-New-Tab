@@ -86,7 +86,7 @@ One slim tab on the right edge holds your bookmarks, history, top sites, apps an
   </tr>
 </table>
 
-**Top sites.** The browser's own most visited sites, up to 30, shown as a read-only list. This page cannot edit that list, and the data never leaves the browser.
+**Top sites.** The browser's own most visited sites, up to 30, shown as a read-only list. This page cannot edit that list, and the data never leaves the browser. The top sites permission is asked for only when you first open this panel, not at install; declining it leaves every other panel working.
 
 **Apps and extensions.** Everything installed in the browser, with a link to each item's page and an enable or disable toggle where the browser allows one. Firefox does not let an extension change other add-ons from here, so the list and open actions remain.
 

@@ -1,4 +1,4 @@
-export type PermName = 'bookmarks' | 'history' | 'management';
+export type PermName = 'bookmarks' | 'history' | 'management' | 'topSites';
 
 declare const browser: any;
 declare const chrome: any;
@@ -23,13 +23,25 @@ export const api: any = new Proxy({} as Record<string, unknown>, {
 
 export const isFirefox = (): boolean => {
   const g = globalThis as any;
-  return Boolean(g.browser?.runtime && !g.chrome?.runtime?.getPlatformInfo);
+  // Firefox exposes both `browser` and `chrome`, and the chrome side there does
+  // have getPlatformInfo, so that test was always false. Only Firefox has
+  // runtime.getBrowserInfo; the user agent covers a page without the polyfill.
+  if (typeof g.browser?.runtime?.getBrowserInfo === 'function') return true;
+  return /firefox/i.test(g.navigator?.userAgent ?? '');
 };
 
+// Granted permissions are remembered for this page: every panel open asks, and
+// the answer only changes when this page requests a permission itself.
+const granted = new Map<PermName, boolean>();
+
 export async function hasPermission(name: PermName): Promise<boolean> {
+  const cached = granted.get(name);
+  if (cached !== undefined) return cached;
   if (!api?.permissions?.contains) return false;
   try {
-    return await api.permissions.contains({ permissions: [name] });
+    const result = Boolean(await api.permissions.contains({ permissions: [name] }));
+    granted.set(name, result);
+    return result;
   } catch {
     return false;
   }
@@ -38,7 +50,9 @@ export async function hasPermission(name: PermName): Promise<boolean> {
 export async function requestPermission(name: PermName): Promise<boolean> {
   if (!api?.permissions?.request) return false;
   try {
-    return await api.permissions.request({ permissions: [name] });
+    const result = Boolean(await api.permissions.request({ permissions: [name] }));
+    granted.set(name, result);
+    return result;
   } catch {
     return false;
   }

@@ -402,3 +402,59 @@ test('B9: a save is verified against storage, and a write that lost the race is 
   assert.equal(store.get().revision, 9, 'the newer document from storage is adopted');
   assert.ok(store.get().dials.some((d) => d.id === 'other-tab'), 'the page continues from the truth');
 });
+
+// ---------- C14: one external listener per store ----------
+
+test('C14: asking for external changes twice leaves a single subscription', () => {
+  let subscriptions = 0;
+  let unsubscribes = 0;
+  const adapter = {
+    async get() { return null; },
+    async set() {},
+    onExternalChange() { subscriptions += 1; return () => { unsubscribes += 1; }; },
+  };
+  const store = new DocStore(adapter, createDefaultDoc());
+  store.listenForExternalChanges();
+  store.listenForExternalChanges();
+  assert.equal(subscriptions, 2, 'a fresh store subscribes when asked');
+  assert.equal(unsubscribes, 1, 'the first subscription is cancelled before the second');
+});
+
+// ---------- C15: Firefox detection ----------
+
+test('C15: Firefox is recognised by getBrowserInfo, and never by the chrome shim', async () => {
+  const { isFirefox } = await import('../.test-build/platform/index.js');
+  const g = globalThis;
+  const hadBrowser = 'browser' in g;
+  const hadChrome = 'chrome' in g;
+  const savedBrowser = g.browser;
+  const savedChrome = g.chrome;
+  try {
+    // Firefox: both namespaces exist, and only the browser one has getBrowserInfo.
+    g.browser = { runtime: { getBrowserInfo: async () => ({ name: 'Firefox' }) } };
+    g.chrome = { runtime: { getPlatformInfo: async () => ({ os: 'win' }) } };
+    assert.equal(isFirefox(), true, 'the old check saw this as Chrome');
+
+    // Chromium: no getBrowserInfo anywhere.
+    g.browser = { runtime: { id: 'x' } };
+    g.chrome = { runtime: { getPlatformInfo: async () => ({ os: 'win' }) } };
+    assert.equal(isFirefox(), false);
+  } finally {
+    if (hadBrowser) g.browser = savedBrowser; else delete g.browser;
+    if (hadChrome) g.chrome = savedChrome; else delete g.chrome;
+  }
+});
+
+// ---------- C16: the manifest keeps top sites optional ----------
+
+test('C16: top sites and every panel reader stays in optional_permissions', async () => {
+  const { manifestFor } = await import('../scripts/build-lib.mjs');
+  for (const target of ['chromium', 'firefox']) {
+    const manifest = manifestFor(target);
+    assert.ok(!manifest.permissions.includes('topSites'), `${target}: top sites is not granted up front`);
+    assert.ok(manifest.optional_permissions.includes('topSites'), `${target}: top sites can be granted when the panel opens`);
+    for (const perm of ['bookmarks', 'history', 'management']) {
+      assert.ok(manifest.optional_permissions.includes(perm), `${target}: ${perm} stays optional`);
+    }
+  }
+});

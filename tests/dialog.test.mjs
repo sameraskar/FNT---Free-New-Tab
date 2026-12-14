@@ -248,3 +248,23 @@ test('H4: the import report shows the safety counts of a sanitised document', ()
   // The old fixture-count line is gone: no test can pass by asserting it back.
   assert.doesNotMatch(text, /Expected/);
 });
+
+test('C13: Escape closes only the top dialog, one press per dialog', () => {
+  // Empty the stack the earlier tests may have left, one press per dialog.
+  for (let i = 0; i < 8 && document.querySelector('.dialog'); i += 1) {
+    document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  }
+  assert.equal(document.querySelectorAll('.dialog').length, 0, 'a clean stack to start from');
+  const lower = openDialog({ title: 'Settings', body: document.createElement('div') });
+  const upper = openDialog({ title: 'Confirm', body: document.createElement('div') });
+  const dialogs = () => [...document.querySelectorAll('.dialog')];
+  assert.equal(dialogs().length, 2, 'both dialogs are open');
+
+  document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(dialogs().length, 1, 'one Escape removes only the top dialog');
+  assert.ok(!document.body.contains(upper.root), 'the top dialog is the one that closed');
+  assert.ok(document.body.contains(lower.root), 'the dialog underneath is still open');
+
+  document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(dialogs().length, 0, 'a second Escape closes the dialog underneath');
+});
