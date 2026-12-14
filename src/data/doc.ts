@@ -29,12 +29,18 @@ export interface SanitizeCounts {
 export const EMPTY_SANITIZE_COUNTS: SanitizeCounts = { dialsDropped: 0, iconsDropped: 0, colorsSanitised: 0, enginesDropped: 0 };
 
 export function sanitizeCountTotal(counts: SanitizeCounts): number {
-  return counts.dialsDropped + counts.iconsDropped + counts.colorsSanitised;
+  return counts.dialsDropped + counts.iconsDropped + counts.colorsSanitised + counts.enginesDropped;
 }
 
 const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const COLOR_KEYWORD = /^[a-z]{3,24}$/i;
-const DATA_IMAGE = /^data:image\/[a-z0-9.+-]+;[a-z0-9=;.-]*,[\s\S]+$/i;
+/**
+ * A data URL is a safe icon source whether or not it carries parameters, and an
+ * SVG payload is safe inside an <img>. Older versions stored payloads such as
+ * `data:image/svg+xml,%3Csvg...` and `data:image/png;name=a%20b.png;base64,...`,
+ * so the parameter part must accept percent-encoding as well.
+ */
+const DATA_IMAGE = /^data:image\/[a-z0-9.+-]+(?:;[^,]*)?,[\s\S]+$/i;
 
 /** Only http and https survive: no javascript:, no file:, no protocol-relative. */
 export function sanitizeUrl(value: unknown): string | null {

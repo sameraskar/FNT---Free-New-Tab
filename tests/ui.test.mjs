@@ -405,6 +405,95 @@ test('import report states how many icons downloaded and names the dials that fa
   await waitFor(() => !doc.querySelector('.dialog.wide'), 2000, 'report dismissed');
 });
 
+test('B8: the folder overlay follows a rename, moves a dial out, and closes on Escape', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  const grid = doc.getElementById('grid');
+
+  // This test builds its own state: earlier tests can leave an empty grid.
+  if (!grid.querySelector('[data-dial-id]')) {
+    grid.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, clientX: 20, clientY: 20 }));
+    const addMenu = await waitFor(() => doc.querySelector('.ctx-menu'), 2000, 'grid context menu for add');
+    [...addMenu.querySelectorAll('button')].find((b) => b.textContent === 'Add dial').click();
+    const editor = await waitFor(() => doc.querySelector('.dialog'), 2000, 'add dial editor');
+    editor.querySelector('#dial-url').value = 'https://folder-test.example/';
+    editor.querySelector('#dial-title').value = 'Folder test';
+    [...editor.querySelectorAll('button')].find((b) => b.textContent === 'Add dial').click();
+    await waitFor(() => !doc.querySelector('.dialog'), 2000, 'add dial closed');
+  }
+
+  grid.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, clientX: 20, clientY: 20 }));
+  const gridMenu = await waitFor(() => doc.querySelector('.ctx-menu'), 2000, 'grid context menu');
+  [...gridMenu.querySelectorAll('button')].find((b) => b.textContent === 'New folder').click();
+  const dialog = await waitFor(() => doc.querySelector('.dialog'), 2000, 'new folder dialog');
+  dialog.querySelector('input').value = 'Work';
+  [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Create').click();
+  const panel = await waitFor(() => doc.querySelector('.folder-panel'), 2000, 'folder overlay');
+  assert.equal(panel.querySelector('h2').textContent, 'Work');
+  assert.ok(panel.textContent.includes('Shift+F10'), 'the overlay says how to reach the dial menu');
+  pressKey('Escape');
+  await waitFor(() => !doc.querySelector('.folder-panel'), 2000, 'overlay closed');
+
+  // Rename through the overlay, then check the heading followed it.
+  const tiles = async () => {
+    for (let i = 0; i < 12; i += 1) {
+      const tile = doc.querySelector('#grid [data-folder-id]');
+      if (tile) return tile;
+      const dots = [...doc.querySelectorAll('#page-dots button')];
+      const target = dots[dots.length - 1];
+      if (!target) break;
+      target.click();
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    return doc.querySelector('#grid [data-folder-id]');
+  };
+  const folderTile = await tiles();
+  assert.ok(folderTile, 'the new folder has a tile');
+  const folderId = folderTile.getAttribute('data-folder-id');
+  folderTile.click();
+  const overlay = await waitFor(() => doc.querySelector('.folder-panel'), 2000, 'folder overlay reopened');
+  [...overlay.querySelectorAll('button')].find((b) => b.textContent === 'Rename').click();
+  const rename = await waitFor(() => doc.querySelector('.dialog'), 2000, 'rename dialog');
+  rename.querySelector('input').value = 'Work 2';
+  [...rename.querySelectorAll('button')].find((b) => b.textContent === 'Save').click();
+  await waitFor(() => overlay.querySelector('h2').textContent === 'Work 2', 2000, 'heading follows the rename');
+
+  // Put a dial in the folder through the dial editor.
+  pressKey('Escape');
+  await waitFor(() => !doc.querySelector('.folder-panel'), 2000, 'overlay closed after rename');
+  (await tiles()).click();
+  const again = await waitFor(() => doc.querySelector('.folder-panel'), 2000, 'folder overlay for the move');
+  pressKey('Escape');
+  await waitFor(() => !doc.querySelector('.folder-panel'), 2000, 'overlay closed again');
+  const firstDial = doc.querySelector('#grid [data-dial-id]');
+  firstDial.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, clientX: 30, clientY: 30 }));
+  const dialMenu = await waitFor(() => doc.querySelector('.ctx-menu'), 2000, 'dial context menu');
+  [...dialMenu.querySelectorAll('button')].find((b) => b.textContent === 'Edit dial').click();
+  const editor2 = await waitFor(() => doc.querySelector('.dialog'), 2000, 'dial editor');
+  editor2.querySelector('select').value = folderId;
+  [...editor2.querySelectorAll('button')].find((b) => b.textContent === 'Save').click();
+  await waitFor(() => !doc.querySelector('.dialog'), 2000, 'editor closed');
+  let folderLabel = '';
+  for (let i = 0; i < 40 && !/1 dial/.test(folderLabel); i += 1) {
+    folderLabel = (await tiles())?.getAttribute('aria-label') ?? '';
+    if (!/1 dial/.test(folderLabel)) await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.match(folderLabel, /1 dial/, 'the folder holds one dial');
+
+  // Open the folder and use its per-dial menu.
+  (await tiles()).click();
+  const open = await waitFor(() => doc.querySelector('.folder-panel'), 2000, 'folder overlay with a dial');
+  const inside = await waitFor(() => open.querySelector('.dial[data-dial-id]'), 2000, 'dial inside the folder');
+  inside.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, clientX: 40, clientY: 40 }));
+  const menu = await waitFor(() => doc.querySelector('.context-menu'), 2000, 'folder dial menu');
+  assert.deepEqual([...menu.querySelectorAll('button')].map((b) => b.textContent), ['Edit', 'Move out of folder', 'Delete']);
+  [...menu.querySelectorAll('button')].find((b) => b.textContent === 'Move out of folder').click();
+  await waitFor(() => open.textContent.includes('This folder is empty'), 2000, 'dial moved out');
+  pressKey('Escape');
+  await waitFor(() => !doc.querySelector('.folder-panel'), 2000, 'overlay closed for good');
+});
+
 test('weather makes no request before a city, then caches Open-Meteo results', async () => {
   bindAppGlobals();
   await bootApp();
@@ -847,6 +936,13 @@ test('A3: the recovery screen reports a failed copy and holds Start fresh until 
   bindAppGlobals();
   const { showRecoveryScreen } = await import('../.test-build/ui/recovery.js');
   const doc = dom.window.document;
+  // Give the screen its own container: the app's grid must stay intact for the
+  // tests that come after this one.
+  const appGrid = doc.getElementById('grid');
+  appGrid?.removeAttribute('id');
+  const testGrid = doc.createElement('div');
+  testGrid.id = 'grid';
+  doc.body.append(testGrid);
   let downloads = 0;
   let freshStarts = 0;
   showRecoveryScreen({
@@ -870,5 +966,7 @@ test('A3: the recovery screen reports a failed copy and holds Start fresh until 
   assert.equal(freshStarts, 0, 'still waiting for the confirmation click');
   [...doc.querySelectorAll('.dialog button')].find((b) => b.textContent === 'Keep my data').click();
   await waitFor(() => !doc.querySelector('.dialog'), 2000, 'confirmation dismissed');
-  screen.remove();
+  testGrid.remove();
+  appGrid?.setAttribute('id', 'grid');
+  assert.ok(screen, 'the screen was rendered for the test');
 });

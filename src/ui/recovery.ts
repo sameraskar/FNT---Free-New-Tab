@@ -55,7 +55,7 @@ export function showRecoveryScreen(opts: RecoveryOptions): void {
       'div',
       { class: 'recovery-actions' },
       button('Download the saved data', 'btn btn-primary', () => {
-        void opts.onDownload().then((saved) => {
+        void Promise.resolve(opts.onDownload()).then((saved) => {
           if (saved && opts.preserveError) {
             copyInHand = true;
             status.textContent = 'A copy has been downloaded. Start fresh is available again if you want it.';

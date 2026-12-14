@@ -1,11 +1,11 @@
 import type { Dial, Doc, Folder } from './types';
 import { APP_NAME } from './config';
-import { createStorage, DocStore, SaveBlockedError, SaveConflictError, StorageWriteError, type SaveOptions } from './data/store';
+import { createStorage, DocStore, SaveBlockedError, SaveConflictError, StorageWriteError, type SanitizeNotice, type SaveOptions } from './data/store';
 import { createDefaultDoc } from './data/defaults';
-import { addFolder, deleteFolder, moveDial } from './data/ops';
+import { addFolder, deleteDial, deleteFolder, moveDial } from './data/ops';
 import { runBootSequence } from './data/boot-sequence';
 import {
-  loadAuthoritativeDoc,
+  loadAuthoritative,
   preserveUnreadableDocument,
   readPreservedDocument,
   UnreadableDocumentError,
@@ -116,23 +116,75 @@ const gridCtx = {
 };
 
 function openFolderOverlay(folder: Folder): void {
-  const scrim = el('div', { class: 'folder-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Folder ${folder.title}` });
+  const folderId = folder.id;
+  const scrim = el('div', { class: 'folder-panel', role: 'dialog', 'aria-modal': 'true' });
   const sheet = el('div', { class: 'folder-sheet' });
+  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   let dragged: string | null = null;
+  let menu: HTMLElement | null = null;
+
+  // The title and the dials come from the store on every draw: a rename or a
+  // delete that happened after this overlay opened must never leave it showing
+  // a folder that no longer exists, or an old name.
+  const liveFolder = () => store.get().folders.find((f) => f.id === folderId) ?? null;
+
+  const closeMenu = () => {
+    menu?.remove();
+    menu = null;
+  };
+
+  // The overlay follows the document while it is open: a rename, a delete or a
+  // dial moved in from elsewhere redraws it instead of leaving a stale copy.
+  const unsubscribe = store.subscribe(() => draw());
+
+  const close = () => {
+    closeMenu();
+    unsubscribe();
+    document.removeEventListener('keydown', onKey);
+    scrim.remove();
+    opener?.focus();
+  };
+
+  const openMenu = (x: number, y: number, dial: Dial) => {
+    closeMenu();
+    const box = el('div', { class: 'context-menu', role: 'menu', 'aria-label': `Actions for ${dial.title}` });
+    const item = (label: string, run: () => void, cls = '') => {
+      const b = el('button', { class: cls ? `context-item ${cls}` : 'context-item', type: 'button', role: 'menuitem', text: label });
+      b.addEventListener('click', () => { closeMenu(); run(); });
+      box.append(b);
+    };
+    item('Edit', () => openDialEditor(dial, gridCtx));
+    item('Move out of folder', () => {
+      void mutate((d) => moveDial(d, dial.id, null, null), 'Moved out of the folder').then(draw, () => undefined);
+    });
+    item('Delete', () => {
+      void mutate((d) => deleteDial(d, dial.id), 'Dial deleted').then(draw, () => undefined);
+    }, 'danger');
+    document.body.append(box);
+    const rect = box.getBoundingClientRect();
+    box.style.left = `${Math.max(6, Math.min(x, window.innerWidth - rect.width - 6))}px`;
+    box.style.top = `${Math.max(6, Math.min(y, window.innerHeight - rect.height - 6))}px`;
+    menu = box;
+    box.querySelector<HTMLElement>('button')?.focus();
+  };
 
   const draw = () => {
+    closeMenu();
+    const live = liveFolder();
+    if (!live) { close(); return; }
     const doc = store.get();
-    const children = doc.dials.filter((d) => d.folderId === folder.id).sort((a, b) => a.position - b.position);
+    const children = doc.dials.filter((d) => d.folderId === folderId).sort((a, b) => a.position - b.position);
     const grid = el('div', { class: 'grid' });
     grid.dataset.dialStyle = doc.settings.dialStyle ?? 'icon';
-    const title = el('h2', { style: 'margin:0 0 16px;font-size:18px;font-weight:600', text: folder.title });
+    scrim.setAttribute('aria-label', `Folder ${live.title}`);
+    const title = el('h2', { style: 'margin:0 0 16px;font-size:18px;font-weight:600', text: live.title });
     const closeBtn = el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close folder', onclick: () => close() }, icon('close'));
     const head = el('div', { style: 'display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:16px' }, title,
       el('div', { style: 'display:flex;gap:6px' },
         el('button', {
           class: 'btn', type: 'button', text: 'Rename',
           onclick: () => {
-            const input = el('input', { class: 'input', value: folder.title });
+            const input = el('input', { class: 'input', value: live.title });
             openDialog({
               title: 'Rename folder',
               body: el('div', { class: 'field' }, input),
@@ -142,7 +194,7 @@ function openFolderOverlay(folder: Folder): void {
                   label: 'Save', kind: 'primary',
                   onClick: async () => {
                     const name = input.value.trim();
-                    if (name) await mutate((d) => { const f = d.folders.find((x) => x.id === folder.id); if (f) f.title = name; }, 'Folder renamed');
+                    if (name) await mutate((d) => { const f = d.folders.find((x) => x.id === folderId); if (f) f.title = name; }, 'Folder renamed');
                     draw();
                   },
                 },
@@ -153,7 +205,7 @@ function openFolderOverlay(folder: Folder): void {
         el('button', {
           class: 'btn btn-danger', type: 'button', text: 'Delete',
           onclick: async () => {
-            await mutate((d) => deleteFolder(d, folder.id, true), 'Folder deleted, dials moved out');
+            await mutate((d) => deleteFolder(d, folderId, true), 'Folder deleted, dials moved out');
             close();
           },
         }),
@@ -163,12 +215,23 @@ function openFolderOverlay(folder: Folder): void {
       grid.append(el('div', { class: 'empty-state', text: 'This folder is empty. Drag a dial onto it, or edit a dial and choose this folder.' }));
     }
     for (const dial of children) {
-      const node = el('a', { class: 'dial', href: dial.url, draggable: 'true', 'data-id': dial.id, 'aria-label': `${dial.title} — ${dial.url}` });
+      const node = el('a', { class: 'dial', href: dial.url, draggable: 'true', 'data-id': dial.id, 'data-dial-id': dial.id, 'aria-label': `${dial.title}: ${dial.url}` });
       node.append(dialTile(dial, doc.settings.dialStyle ?? 'icon'));
       node.append(el('span', { class: 'dial-label', text: dial.title }));
       node.addEventListener('click', (e) => {
         if (e.metaKey || e.ctrlKey) { e.preventDefault(); openUrl(dial.url); }
         else close();
+      });
+      node.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        openMenu(e.clientX, e.clientY, dial);
+      });
+      node.addEventListener('keydown', (e) => {
+        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+          e.preventDefault();
+          const r = node.getBoundingClientRect();
+          openMenu(r.left, r.top, dial);
+        }
       });
       node.addEventListener('dragstart', (e) => {
         dragged = dial.id;
@@ -183,22 +246,38 @@ function openFolderOverlay(folder: Folder): void {
         node.classList.remove('drop-target');
         if (!dragged || dragged === dial.id) return;
         const from = dragged;
-        await mutate((d) => moveDial(d, from, folder.id, dial.id));
+        await mutate((d) => moveDial(d, from, folderId, dial.id));
         draw();
       });
       grid.append(node);
     }
 
-    sheet.replaceChildren(head, grid, el('p', { class: 'hint', style: 'color:var(--faint);font-size:12px;margin-top:18px', text: 'Drag to reorder. Right-click a dial on the main grid for more actions.' }));
+    sheet.replaceChildren(head, grid, el('p', { class: 'hint', style: 'color:var(--faint);font-size:12px;margin-top:18px', text: 'Drag to reorder. Right-click a dial here, or press Shift+F10, for edit, move out and delete.' }));
   };
 
-  const close = () => {
-    document.removeEventListener('keydown', onKey);
-    scrim.remove();
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      if (menu) { closeMenu(); return; }
+      e.stopPropagation();
+      close();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    // Focus stays inside the overlay while it is open, and returns to the dial
+    // that opened it when it closes.
+    const focusables = [...scrim.querySelectorAll<HTMLElement>('a[href], button, input, [tabindex]:not([tabindex="-1"])')]
+      .filter((n) => !n.hasAttribute('disabled'));
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
   };
-  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
   document.addEventListener('keydown', onKey);
-  scrim.addEventListener('click', (e) => { if (e.target === scrim) close(); });
+  scrim.addEventListener('click', (e) => {
+    if (e.target === scrim) close();
+    else if (menu && !menu.contains(e.target as Node)) closeMenu();
+  });
 
   draw();
   scrim.append(sheet);
@@ -377,8 +456,59 @@ async function handleUnavailableData(err: unknown, gridEl: HTMLElement): Promise
   );
 }
 
+let snapshotQueued = false;
 /**
- * Hands the user a copy of the saved data as a JSON file: the kept copy when
+ * The startup snapshot only serves the next cold start. Write it once the page
+ * is idle, and only when it would differ: adopting the snapshot's own document
+ * (the common case) writes nothing, so a cold start no longer performs a second
+ * identical storage write on every load.
+ */
+function scheduleBootSnapshot(): void {
+  if (snapshotQueued) return;
+  snapshotQueued = true;
+  afterPaint(() => {
+    snapshotQueued = false;
+    const doc = store.get();
+    const hints = faviconHints();
+    const existing = readBootSnapshot();
+    if (
+      existing &&
+      existing.doc.revision === doc.revision &&
+      JSON.stringify(existing.iconHints ?? {}) === JSON.stringify(hints)
+    ) {
+      return;
+    }
+    writeBootSnapshot(doc, hints);
+  });
+}
+
+/**
+ * A load that had to replace stored values says so, and keeps the original
+ * document under a recovery key first, so a strict validator can never quietly
+ * rewrite something the user saved.
+ */
+function reportLoadNotice(notice: SanitizeNotice): void {
+  void (async () => {
+    const [{ sanitizeSummary }, { toast }] = await Promise.all([
+      import('./ui/settings'),
+      import('./ui/dom'),
+    ]);
+    const summary = sanitizeSummary(notice.counts) ?? 'some saved values';
+    try {
+      await preserveUnreadableDocument(
+        adapter,
+        notice.raw,
+        `Values replaced on load: ${summary}`,
+        store.get().revision,
+      );
+    } catch (err) {
+      bootLog(`copy of the untrimmed document not kept: ${(err as Error).message}`);
+    }
+    toast(`Some saved values could not be used and were replaced: ${summary}. A copy of what was stored was kept.`);
+  })();
+}
+
+/** Hands the user a copy of the saved data as a JSON file: the kept copy when
  * there is one, the last boot snapshot when preservation failed. Resolves true
  * only when a file was written, because Start fresh waits for that.
  */
@@ -443,7 +573,15 @@ async function boot(): Promise<void> {
   // the stored document. Saves are released by the render or adopt callback.
   store.blockSaves('Your saved page has not loaded yet, so changes are paused. Nothing can be saved over it until it does.');
   bootGate = new Promise<void>((resolve) => { releaseBoot = resolve; });
-  store.subscribe(() => void notifyBackground('todos:changed'));
+  // The badge follows the to-dos, not every save: a wallpaper or a dial change
+  // must not wake the worker or rewrite anything in storage.
+  let lastTodos = JSON.stringify(store.get().todos);
+  store.subscribe((doc) => {
+    const todos = JSON.stringify(doc.todos);
+    if (todos === lastTodos) return;
+    lastTodos = todos;
+    void notifyBackground('todos:changed');
+  });
   // Listen for a write made by another open tab for as long as this page lives.
   store.listenForExternalChanges();
 
@@ -464,10 +602,15 @@ async function boot(): Promise<void> {
   };
 
   let outcome;
+  let loadNotice: SanitizeNotice | null = null;
   try {
     outcome = await runBootSequence({
       readSnapshot: () => snapshot?.doc ?? null,
-      loadAuthoritative: () => loadAuthoritativeDoc(adapter),
+      loadAuthoritative: async () => {
+        const loaded = await loadAuthoritative(adapter);
+        loadNotice = loaded.notice;
+        return loaded.doc;
+      },
       render: (doc, source) => {
         store.adopt(doc);
         applyTheme();
@@ -478,7 +621,7 @@ async function boot(): Promise<void> {
         // Seed the cache for the next cold start (a snapshot already equals the doc).
         if (source === 'authoritative') {
           store.allowSaves();
-          writeBootSnapshot(doc, faviconHints());
+          scheduleBootSnapshot();
         }
       },
       adopt: (doc) => {
@@ -487,7 +630,7 @@ async function boot(): Promise<void> {
         // A trimmed snapshot may have painted letter tiles for icons that exist
         // in the authoritative document; fill those in without a repaint.
         refreshDialTiles(gridEl, doc);
-        writeBootSnapshot(doc, faviconHints());
+        scheduleBootSnapshot();
       },
       showSkeleton: () => {
         renderSkeleton(gridEl, skeletonTiles());
@@ -510,6 +653,7 @@ async function boot(): Promise<void> {
     mutate,
   });
   releaseBoot();
+  if (loadNotice) reportLoadNotice(loadNotice);
 
   // Everything below needs the loaded document but not the first frame: rail,
   // settings wiring and listener hookup run after paint. Panel data itself loads

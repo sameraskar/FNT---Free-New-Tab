@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createStorage, DocStore, SaveBlockedError, RECOVERY_KEY } from '../.test-build/data/store.js';
+import { createStorage, DocStore, SaveBlockedError, SaveConflictError, RECOVERY_KEY } from '../.test-build/data/store.js';
 import {
   loadAuthoritativeDoc,
   preserveUnreadableDocument,
@@ -360,4 +360,45 @@ test('A5: an imported engine with an unsafe template is dropped, counted, and ne
   assert.deepEqual(checked.doc.settings.customEngines.map((e) => e.id), ['ok'], 'only the https template survives');
   assert.equal(checked.sanitized.enginesDropped, 2);
   assert.equal(checked.doc.settings.searchEngineId, 'google', 'a dropped selection falls back to the default');
+});
+
+// ---------- B7: a stored data URL icon is never trimmed on load ----------
+
+test('B7: parameterless and parameterised data URL icons survive a load untouched', () => {
+  const doc = createDefaultDoc();
+  const svg = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22%3E%3C/svg%3E';
+  const named = 'data:image/png;name=a%20b.png;base64,iVBORw0KGgo=';
+  doc.dials = [
+    { id: 'svg', title: 'Svg', url: 'https://svg.example/', folderId: null, position: 0, iconType: 'upload', iconData: svg },
+    { id: 'named', title: 'Named', url: 'https://named.example/', folderId: null, position: 1, iconType: 'upload', iconData: named },
+  ];
+  const checked = validateDoc(doc);
+  assert.equal(checked.ok, true);
+  assert.equal(checked.sanitized.iconsDropped, 0, 'a safe data URL is not counted as dropped');
+  assert.equal(checked.doc.dials[0].iconData, svg, 'a parameterless data URL is kept byte for byte');
+  assert.equal(checked.doc.dials[1].iconData, named, 'a parameterised data URL is kept byte for byte');
+});
+
+// ---------- B9: a write another tab replaced is not reported as saved ----------
+
+test('B9: a save is verified against storage, and a write that lost the race is a conflict', async () => {
+  const base = createDefaultDoc();
+  const extra = { id: 'other-tab', title: 'From the other tab', url: 'https://other.example/', folderId: null, position: 3, iconType: 'letter' };
+  const newer = { ...structuredClone(base), revision: 9, dials: [...base.dials, extra] };
+  let reads = 0;
+  const writes = [];
+  const adapter = {
+    async get() { return reads++ === 0 ? structuredClone(base) : structuredClone(newer); },
+    async set(doc) { writes.push(doc.revision); },
+    onExternalChange() { return () => undefined; },
+  };
+  const store = new DocStore(adapter, base);
+  await assert.rejects(
+    () => store.save((d) => { d.settings.showLabels = false; }),
+    (err) => err instanceof SaveConflictError,
+    'a write that lost to a newer stored document is reported as a conflict',
+  );
+  assert.equal(writes.length, 1, 'the write itself was attempted once');
+  assert.equal(store.get().revision, 9, 'the newer document from storage is adopted');
+  assert.ok(store.get().dials.some((d) => d.id === 'other-tab'), 'the page continues from the truth');
 });

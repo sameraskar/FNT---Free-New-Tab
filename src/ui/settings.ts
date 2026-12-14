@@ -289,7 +289,23 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
     style: `background:${wp.color};width:44px;height:30px`,
     title: 'Flat colour preview',
   });
-  color.addEventListener('input', async () => {
+  // The swatch and the page preview follow the picker live, but storage is
+  // written only when the user settles on a colour: an input event fires for
+  // every pixel dragged in the native picker, and each one would otherwise be a
+  // full document save.
+  color.addEventListener('input', () => {
+    colorPreview.style.background = color.value;
+    const root = document.documentElement;
+    if (ctx.getDoc().settings.wallpaper.mode === 'color') {
+      const layer = root.querySelector<HTMLElement>('.wp-layer');
+      if (layer) {
+        root.dataset.wallpaperFlat = 'true';
+        layer.style.backgroundImage = 'none';
+        layer.style.backgroundColor = color.value;
+      }
+    }
+  });
+  color.addEventListener('change', async () => {
     await setWallpaper(ctx, { mode: 'color', color: color.value });
     ctx.rerenderAll();
   });

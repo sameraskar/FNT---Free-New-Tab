@@ -390,7 +390,6 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
 
     const commit = async (fn: (d: Doc) => void, msg?: string) => {
       await ctx.mutate(fn, msg);
-      void notifyBackground('todos:changed');
       draw();
     };
 

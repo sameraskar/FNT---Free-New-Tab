@@ -1,7 +1,7 @@
 import type { Doc } from '../types';
 import { DB_NAME, DOC_STORE, SCHEMA_VERSION } from '../config';
 import { createDefaultDoc } from './defaults';
-import { validateDoc, normalizeForCompare } from './doc';
+import { validateDoc, normalizeForCompare, type SanitizeCounts } from './doc';
 
 const STORAGE_KEY = 'doc.v1';
 /** Where an unreadable stored document is copied, verbatim, before anything else happens. */
@@ -19,22 +19,30 @@ function isRecoveryRecord(value: unknown): value is RecoveryRecord {
 /** The three outcomes of reading the stored document. */
 export type DocReadResult =
   | { state: 'empty' }
-  | { state: 'valid'; doc: Doc }
+  | { state: 'valid'; doc: Doc; raw?: unknown; sanitized?: SanitizeCounts }
   | { state: 'unreadable'; raw: unknown; error: string };
+
+/** What a read had to remove to make the stored document valid. */
+export interface SanitizeNotice {
+  counts: SanitizeCounts;
+  raw: unknown;
+}
 
 /** The recovery record kept under RECOVERY_KEY. */
 export interface RecoveryRecord {
   preservedAt: string;
   error: string;
   raw: unknown;
+  /** Set when the record was kept because a load had to remove something. */
+  revision?: number;
 }
 
 export interface StorageAdapter {
   get(): Promise<Doc | null>;
   /** Distinguishes "nothing stored" from "stored but unreadable". Optional for test adapters. */
   read?(): Promise<DocReadResult>;
-  /** Copies the raw stored value to RECOVERY_KEY once, keeping the first copy. */
-  preserveUnreadable?(raw: unknown, error: string): Promise<void>;
+  /** Copies the raw stored value to a recovery key, one copy per incident. */
+  preserveUnreadable?(raw: unknown, error: string, revision?: number): Promise<void>;
   /** Reads back the copy kept under RECOVERY_KEY, so the user can download it. */
   readPreserved?(): Promise<RecoveryRecord | null>;
   set(doc: Doc): Promise<void>;
@@ -165,7 +173,7 @@ export function createStorage(): StorageAdapter {
       if (raw === undefined || raw === null) return { state: 'empty' };
       const checked = validateDoc(raw);
       return checked.ok
-        ? { state: 'valid', doc: checked.doc! }
+        ? { state: 'valid', doc: checked.doc!, raw, sanitized: checked.sanitized }
         : { state: 'unreadable', raw, error: checked.error ?? 'This saved document could not be read.' };
     }
     return mem.doc ? { state: 'valid', doc: mem.doc } : { state: 'empty' };
@@ -173,11 +181,25 @@ export function createStorage(): StorageAdapter {
 
   return {
     read: readStored,
-    async preserveUnreadable(raw: unknown, error: string): Promise<void> {
-      const record: RecoveryRecord = { preservedAt: new Date().toISOString(), error, raw };
+    async preserveUnreadable(raw: unknown, error: string, revision?: number): Promise<void> {
+      const record: RecoveryRecord = {
+        preservedAt: new Date().toISOString(),
+        error,
+        raw,
+        ...(revision === undefined ? {} : { revision }),
+      };
       if (api) {
         // Every incident keeps its own copy, so a second one never replaces the
-        // first. RECOVERY_KEY keeps the earliest copy for older readers.
+        // first. RECOVERY_KEY keeps the earliest copy for older readers. A load
+        // that only trimmed fields is recorded once per revision, not per boot.
+        if (revision !== undefined) {
+          const all = (await api.storage.local.get(null)) ?? {};
+          const seen = Object.entries(all).some(
+            ([key, value]) =>
+              key.startsWith(RECOVERY_INCIDENT_PREFIX) && isRecoveryRecord(value) && value.revision === revision,
+          );
+          if (seen) return;
+        }
         let incidentKey = `${RECOVERY_INCIDENT_PREFIX}${record.preservedAt}`;
         const clash = await api.storage.local.get(incidentKey);
         if (clash?.[incidentKey]) {
@@ -277,6 +299,8 @@ export class DocStore {
   /** True while a save/replace of this tab's own is being written. */
   private saving = false;
   private externalUnsubscribe: (() => void) | null = null;
+  /** Highest revision another tab wrote while a save of ours was in flight. */
+  private pendingExternalRevision = 0;
   /** When set, every write is refused with SaveBlockedError carrying this reason. */
   private saveBlockedReason: string | null = null;
 
@@ -337,9 +361,13 @@ export class DocStore {
   listenForExternalChanges(): () => void {
     if (typeof this.adapter.onExternalChange !== 'function') return () => undefined;
     this.externalUnsubscribe = this.adapter.onExternalChange((incoming) => {
-      // A save already in flight will see this write itself when it re-reads
-      // storage before committing (see performSave) -- do not race it here.
-      if (this.saving) return;
+      // A save in flight re-reads storage before committing and verifies what it
+      // wrote afterwards, so record the event instead of acting on it here: a
+      // write that lost the race is then reported as a conflict, not as saved.
+      if (this.saving) {
+        this.pendingExternalRevision = Math.max(this.pendingExternalRevision, incoming.revision);
+        return;
+      }
       // Ignore a stale event and this tab's own write echoed back to it.
       if (incoming.revision <= this.doc.revision) return;
       this.doc = structuredClone(incoming);
@@ -420,6 +448,7 @@ export class DocStore {
       }
 
       const snapshotForWrite = structuredClone(working);
+      const writeRevision = working.revision;
       try {
         await this.adapter.set(snapshotForWrite);
       } catch (err) {
@@ -427,6 +456,37 @@ export class DocStore {
         // before this call, so the page keeps working from its last-known-good
         // state and nothing is corrupted.
         throw toStorageWriteError(err);
+      }
+
+      // Post-write verify. A write that another tab has already landed on top of
+      // or replaced must not be reported as saved: read the document back and
+      // require the revision this save wrote. When a change from elsewhere
+      // arrived during the save, the content must match too. A losing write is
+      // reported as a conflict, with the newer document adopted so the page
+      // continues from the truth rather than a snapshot that is already gone.
+      try {
+        const readBack = await this.adapter.get();
+        const lost =
+          readBack !== null &&
+          (readBack.revision > writeRevision ||
+            (this.pendingExternalRevision > writeRevision &&
+              normalizeForCompare(readBack) !== normalizeForCompare(working)));
+        if (lost && readBack) {
+          this.doc = structuredClone(readBack);
+          this.persisted();
+          this.listeners.forEach((l) => l(this.doc));
+          this.onExternalUpdate?.(this.doc, 'conflict');
+          throw new SaveConflictError(
+            'This page was showing an older version of your data. It has been updated, but your last change conflicted with something saved elsewhere and was not applied.',
+            this.doc,
+          );
+        }
+      } catch (err) {
+        // A failed read-back cannot disprove the write that just landed; the
+        // conflict thrown above is the one error that must surface.
+        if (err instanceof SaveConflictError) throw err;
+      } finally {
+        this.pendingExternalRevision = 0;
       }
 
       this.doc = working;

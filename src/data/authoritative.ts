@@ -1,6 +1,7 @@
 import type { Doc } from '../types';
 import { createDefaultDoc } from './defaults';
-import type { DocReadResult, RecoveryRecord, StorageAdapter } from './store';
+import { EMPTY_SANITIZE_COUNTS, sanitizeCountTotal } from './doc';
+import type { DocReadResult, RecoveryRecord, SanitizeNotice, StorageAdapter } from './store';
 
 /**
  * Thrown when something is stored under the document key but it fails
@@ -24,23 +25,45 @@ export async function readStoredDocument(adapter: StorageAdapter): Promise<DocRe
   return doc ? { state: 'valid', doc } : { state: 'empty' };
 }
 
+/** The authoritative load, with whatever had to be removed to make it valid. */
+export interface AuthoritativeLoad {
+  doc: Doc;
+  /** Set when values were replaced or removed so the stored document could load. */
+  notice: SanitizeNotice | null;
+}
+
 /**
  * The authoritative load. Returns a document only when storage is empty or the
  * stored document is valid; an unreadable document is surfaced, never replaced.
  */
 export async function loadAuthoritativeDoc(adapter: StorageAdapter): Promise<Doc> {
-  const result = await readStoredDocument(adapter);
-  if (result.state === 'unreadable') throw new UnreadableDocumentError(result.error, result.raw);
-  return result.state === 'valid' ? result.doc : createDefaultDoc();
+  return (await loadAuthoritative(adapter)).doc;
 }
 
-/** Copies the unreadable value to the recovery key; keeps the first copy. */
+/**
+ * The same read, reporting what the strict validator had to remove. A load that
+ * trims a stored value must never do so silently: the caller preserves the raw
+ * document and tells the user which values were replaced.
+ */
+export async function loadAuthoritative(adapter: StorageAdapter): Promise<AuthoritativeLoad> {
+  const result = await readStoredDocument(adapter);
+  if (result.state === 'unreadable') throw new UnreadableDocumentError(result.error, result.raw);
+  if (result.state !== 'valid') return { doc: createDefaultDoc(), notice: null };
+  const counts = result.sanitized ?? EMPTY_SANITIZE_COUNTS;
+  return {
+    doc: result.doc,
+    notice: sanitizeCountTotal(counts) > 0 ? { counts, raw: result.raw } : null,
+  };
+}
+
+/** Copies the unreadable value to the recovery key; keeps one copy per incident. */
 export async function preserveUnreadableDocument(
   adapter: StorageAdapter,
   raw: unknown,
   error: string,
+  revision?: number,
 ): Promise<void> {
-  if (adapter.preserveUnreadable) await adapter.preserveUnreadable(raw, error);
+  if (adapter.preserveUnreadable) await adapter.preserveUnreadable(raw, error, revision);
 }
 
 /** The copy kept under the recovery key, or null when nothing has been preserved. */

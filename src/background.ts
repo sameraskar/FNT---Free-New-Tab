@@ -9,7 +9,6 @@ async function refreshTodoBadge(): Promise<void> {
     const got = await api.storage.local.get('doc.v1');
     const doc = got?.['doc.v1'];
     const open = Array.isArray(doc?.todos) ? doc.todos.filter((t: { done?: boolean }) => !t.done).length : 0;
-    await api.storage.local.set({ 'todos.open': open });
     if (api.action?.setBadgeText) {
       await api.action.setBadgeText({ text: open > 0 ? String(open) : '' });
       if (api.action.setBadgeBackgroundColor) {
