@@ -6,6 +6,15 @@ import { validateDoc, normalizeForCompare } from './doc';
 const STORAGE_KEY = 'doc.v1';
 /** Where an unreadable stored document is copied, verbatim, before anything else happens. */
 export const RECOVERY_KEY = 'doc.v1.unreadable';
+/** One copy per incident, so a second unreadable save keeps both records. */
+const RECOVERY_INCIDENT_PREFIX = 'doc.v1.unreadable.incident.';
+
+/** A stored value is only treated as a recovery record when it has the shape of one. */
+function isRecoveryRecord(value: unknown): value is RecoveryRecord {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Partial<RecoveryRecord>;
+  return typeof record.preservedAt === 'string' && 'raw' in record;
+}
 
 /** The three outcomes of reading the stored document. */
 export type DocReadResult =
@@ -167,10 +176,16 @@ export function createStorage(): StorageAdapter {
     async preserveUnreadable(raw: unknown, error: string): Promise<void> {
       const record: RecoveryRecord = { preservedAt: new Date().toISOString(), error, raw };
       if (api) {
-        // Keep the first preserved copy: a second boot must not overwrite it.
-        const existing = await api.storage.local.get(RECOVERY_KEY);
-        if (existing?.[RECOVERY_KEY]) return;
-        await api.storage.local.set({ [RECOVERY_KEY]: record });
+        // Every incident keeps its own copy, so a second one never replaces the
+        // first. RECOVERY_KEY keeps the earliest copy for older readers.
+        let incidentKey = `${RECOVERY_INCIDENT_PREFIX}${record.preservedAt}`;
+        const clash = await api.storage.local.get(incidentKey);
+        if (clash?.[incidentKey]) {
+          incidentKey = `${incidentKey}.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+        }
+        const first = await api.storage.local.get(RECOVERY_KEY);
+        if (!first?.[RECOVERY_KEY]) await api.storage.local.set({ [RECOVERY_KEY]: record });
+        await api.storage.local.set({ [incidentKey]: record });
         return;
       }
       if (mem.recovery) return;
@@ -182,8 +197,15 @@ export function createStorage(): StorageAdapter {
     },
     async readPreserved(): Promise<RecoveryRecord | null> {
       if (api) {
-        const got = await api.storage.local.get(RECOVERY_KEY);
-        return (got?.[RECOVERY_KEY] as RecoveryRecord | undefined) ?? null;
+        const all = (await api.storage.local.get(null)) ?? {};
+        const incidents = Object.entries(all)
+          .filter(([key]) => key.startsWith(RECOVERY_INCIDENT_PREFIX))
+          .map(([, value]) => value as RecoveryRecord)
+          .filter(isRecoveryRecord)
+          .sort((a, b) => a.preservedAt.localeCompare(b.preservedAt));
+        if (incidents.length) return incidents[incidents.length - 1];
+        const first = all[RECOVERY_KEY];
+        return isRecoveryRecord(first) ? first : null;
       }
       return mem.recovery;
     },
@@ -434,8 +456,20 @@ export class DocStore {
   private async performReplace(doc: Doc): Promise<Doc> {
     this.saving = true;
     try {
+      // A replace must win over what is stored right now, including a write
+      // another tab made at a higher revision. Reading first and taking the
+      // highest revision keeps the restore authoritative: the other tab adopts
+      // it instead of saving its older copy back over it.
+      let storedRevision = 0;
+      try {
+        storedRevision = (await this.adapter.get())?.revision ?? 0;
+      } catch {
+        // An unreadable stored value cannot be trusted for ordering; the
+        // restore still goes in, and it goes in above the in-memory revision.
+      }
       const next = structuredClone(doc);
-      next.revision += 1;
+      next.revision = Math.max(this.doc.revision, storedRevision, next.revision ?? 0) + 1;
+      next.schemaVersion = SCHEMA_VERSION;
       next.updatedAt = new Date().toISOString();
       try {
         await this.adapter.set(next);

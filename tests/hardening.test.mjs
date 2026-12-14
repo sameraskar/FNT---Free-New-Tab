@@ -96,12 +96,15 @@ test('H1: a schemaVersion 2 document reads as unreadable, is preserved byte-iden
     assert.deepEqual(kept.raw, future, 'the copy under the recovery key is the same value');
     assert.equal(typeof kept.preservedAt, 'string');
 
-    // A second preserve keeps the first copy, so a repeated failure cannot lose it.
+    // A second incident keeps both copies, so a repeated failure cannot lose either.
     const firstStamp = kept.preservedAt;
     await preserveUnreadableDocument(adapter, { schemaVersion: 2, other: true }, read.error);
     const again = await readPreservedDocument(adapter);
-    assert.equal(again.preservedAt, firstStamp, 'the first preserved copy is the one kept');
-    assert.deepEqual(again.raw, future);
+    assert.deepEqual(again.raw, { schemaVersion: 2, other: true }, 'the newest copy is the one offered back');
+    assert.deepEqual(values[RECOVERY_KEY].raw, future, 'the first copy is still under the recovery key');
+    const incidents = Object.keys(values).filter((key) => key.startsWith(`${RECOVERY_KEY}.incident.`));
+    assert.equal(incidents.length, 2, 'each incident keeps its own copy');
+    assert.equal(typeof firstStamp, 'string');
     assert.ok(RECOVERY_KEY in values, 'the recovery key is where the copy lives');
   });
 });
@@ -186,7 +189,7 @@ test('H4: a hostile document drops javascript: and file: dials, remote icons and
   assert.notEqual(checked.doc.dials[1].color, hostile.dials[3].color, 'the CSS colour is replaced');
   assert.match(checked.doc.dials[1].color, /^#[0-9a-f]{3,8}$/i);
 
-  assert.deepEqual(checked.sanitized, { dialsDropped: 3, iconsDropped: 1, colorsSanitised: 1 });
+  assert.deepEqual(checked.sanitized, { dialsDropped: 3, iconsDropped: 1, colorsSanitised: 1, enginesDropped: 0 });
   assert.equal(sanitizeCountTotal(checked.sanitized), 5);
 });
 
@@ -282,4 +285,79 @@ test('v1.0.5: a backup exported by the released build still imports with every d
   assert.equal(imported.doc.folders.length, 1);
   assert.equal(imported.doc.notes[0].title, 'Release');
   assert.equal(imported.doc.notes[0].body, 'Remember the release checklist.');
+});
+
+// ---------- A1: a restore wins over another tab writing at a higher revision ----------
+
+test('A1: a restore is not undone by a tab saving from older memory, and that edit lands on top', async () => {
+  const base = createDefaultDoc();
+  await withExtensionStorage({ [STORAGE_KEY]: base }, {}, async () => {
+    const tabA = new DocStore(createStorage(), base);
+    const tabB = new DocStore(createStorage(), base);
+
+    // The backup is old: it carries a revision far below the stored one.
+    const restored = structuredClone(base);
+    restored.dials = [{ id: 'r-1', title: 'Restored', url: 'https://example.com/', folderId: null, position: 0, iconType: 'letter' }];
+    restored.revision = 1;
+    await tabA.replace(restored);
+
+    // The other tab had not seen the restore yet and saves an unrelated edit.
+    await tabB.save((d) => { d.settings.showLabels = false; });
+
+    const stored = await createStorage().get();
+    assert.ok(stored.dials.some((d) => d.title === 'Restored'), 'the restore is not overwritten');
+    assert.equal(stored.settings.showLabels, false, 'the other tab edit lands on top of the restore');
+    assert.ok(stored.revision > restored.revision, 'the stored revision is above the restored one');
+  });
+});
+
+test('A1: a replace reads the stored revision before writing, so it beats a higher one', async () => {
+  const base = createDefaultDoc();
+  base.revision = 40;
+  await withExtensionStorage({ [STORAGE_KEY]: base }, {}, async ({ values }) => {
+    // This store holds an old copy: its memory says revision 5, storage says 40.
+    const stale = structuredClone(base);
+    stale.revision = 5;
+    const store = new DocStore(createStorage(), stale);
+    const restored = structuredClone(base);
+    restored.dials = [];
+    restored.revision = 2;
+    await store.replace(restored);
+    assert.ok(values[STORAGE_KEY].revision > 40, 'the write goes in above the stored revision');
+  });
+});
+
+// ---------- A4: writes are paused until the authoritative document is in ----------
+
+test('A4: a store blocked for boot refuses a save, and allowSaves releases it', async () => {
+  await withExtensionStorage({}, {}, async ({ values }) => {
+    const store = new DocStore(createStorage(), createDefaultDoc());
+    store.blockSaves('Your saved page has not loaded yet, so changes are paused.');
+    await assert.rejects(
+      () => store.save((d) => { d.settings.showLabels = false; }),
+      (err) => err instanceof SaveBlockedError,
+      'a save before the load resolves is refused',
+    );
+    assert.equal(values[STORAGE_KEY], undefined, 'nothing was written while paused');
+    store.allowSaves();
+    await store.save((d) => { d.settings.showLabels = false; });
+    assert.equal(values[STORAGE_KEY].settings.showLabels, false, 'the same save goes through once released');
+  });
+});
+
+// ---------- A5: imported search engines are validated like every other field ----------
+
+test('A5: an imported engine with an unsafe template is dropped, counted, and never selected', () => {
+  const doc = createDefaultDoc();
+  doc.settings.searchEngineId = 'evil';
+  doc.settings.customEngines = [
+    { id: 'evil', name: 'Evil', urlTemplate: 'javascript:alert(%s)', color: '#123456' },
+    { id: 'plain', name: 'Plain', urlTemplate: 'http://search.example/?q=%s', color: '#123456' },
+    { id: 'ok', name: 'Ok', urlTemplate: 'https://search.example/?q=%s', color: '#123456' },
+  ];
+  const checked = validateDoc(doc);
+  assert.equal(checked.ok, true, 'a hostile engine does not make the document unreadable');
+  assert.deepEqual(checked.doc.settings.customEngines.map((e) => e.id), ['ok'], 'only the https template survives');
+  assert.equal(checked.sanitized.enginesDropped, 2);
+  assert.equal(checked.doc.settings.searchEngineId, 'google', 'a dropped selection falls back to the default');
 });

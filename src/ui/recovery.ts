@@ -3,7 +3,10 @@ import { el, openDialog } from './dom';
 export interface RecoveryOptions {
   /** The validation error, in plain words, as reported by the store. */
   error: string;
-  onDownload: () => void;
+  /** Set when the copy could not be kept; Start fresh then needs a download first. */
+  preserveError?: string | null;
+  /** Downloads a copy of the user's data; resolves true when a copy reached the user. */
+  onDownload: () => Promise<boolean>;
   onRetry: () => void;
   onStartFresh: () => void;
 }
@@ -17,6 +20,28 @@ export function showRecoveryScreen(opts: RecoveryOptions): void {
   const button = (label: string, cls: string, handler: () => void) =>
     el('button', { class: cls, type: 'button', text: label, onclick: handler });
 
+  // Start fresh is blocked until a copy of the data exists in the user's hands:
+  // either the kept copy from storage, or, when that copy could not be made,
+  // the boot snapshot downloaded on the spot.
+  let copyInHand = !opts.preserveError;
+  const status = el('p', {
+    class: 'hint',
+    text: opts.preserveError
+      ? `A copy of the saved data could not be kept: ${opts.preserveError} Start fresh stays paused until you have downloaded a copy below.`
+      : 'A copy of the saved data was kept before this screen appeared. Download that copy to keep it safe, try again, or start fresh.',
+  });
+
+  const startFresh = async () => {
+    if (!copyInHand) {
+      copyInHand = await opts.onDownload();
+      if (!copyInHand) {
+        status.textContent = 'No copy of your data could be made, so Start fresh stays paused. Try again, or use Try again later.';
+        return;
+      }
+    }
+    confirmStartFresh(opts.onStartFresh);
+  };
+
   const screen = el(
     'section',
     { class: 'recovery-screen', role: 'alert' },
@@ -25,16 +50,20 @@ export function showRecoveryScreen(opts: RecoveryOptions): void {
       class: 'recovery-lede',
       text: `Free New Tab found your saved page but could not read it: ${opts.error} Nothing has been deleted, and nothing will be saved over it.`,
     }),
-    el('p', {
-      class: 'hint',
-      text: 'A copy of the saved data was kept before this screen appeared. Download that copy to keep it safe, try again, or start fresh.',
-    }),
+    status,
     el(
       'div',
       { class: 'recovery-actions' },
-      button('Download the saved data', 'btn btn-primary', opts.onDownload),
+      button('Download the saved data', 'btn btn-primary', () => {
+        void opts.onDownload().then((saved) => {
+          if (saved && opts.preserveError) {
+            copyInHand = true;
+            status.textContent = 'A copy has been downloaded. Start fresh is available again if you want it.';
+          }
+        });
+      }),
       button('Try again', 'btn', opts.onRetry),
-      button('Start fresh', 'btn', () => confirmStartFresh(opts.onStartFresh)),
+      button('Start fresh', 'btn', () => void startFresh()),
     ),
   );
 

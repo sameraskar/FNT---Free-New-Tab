@@ -122,7 +122,7 @@ export interface ImportReport {
   skipped: Array<{ group: string; detail: string }>;
   duplicatesSkipped: number;
   pagesFlattened: number;
-  safety: { dialsDropped: number; iconsDropped: number; colorsSanitised: number };
+  safety: { dialsDropped: number; iconsDropped: number; colorsSanitised: number; enginesDropped: number };
   icons?: {
     total: number;
     downloaded: number;

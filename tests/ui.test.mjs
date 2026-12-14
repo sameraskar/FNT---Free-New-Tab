@@ -339,7 +339,8 @@ test('settings exposes every group and the honest endpoint list', async () => {
   assert.ok(text.includes('api.open-meteo.com'));
   assert.ok(text.includes('Import a legacy backup'));
   assert.ok(text.includes('Export encrypted'));
-  assert.ok(text.includes('lh3.googleusercontent.com'), 'About names the icon host honestly');
+  assert.ok(!text.includes('lh3.googleusercontent.com'), 'About no longer names a single icon host');
+  assert.ok(/any http or https host/i.test(text), 'About says import icons can come from any host');
   assert.ok(/no background or automatic fetching/i.test(text), 'About says the icon fetch is import-time only');
   pressKey('Escape');
   await waitFor(() => !doc.querySelector('.dialog.wide'), 2000, 'settings closes');
@@ -809,4 +810,65 @@ test('dial labels carry no underline, get a readable text-shadow, and the rail/h
   // D6: a large desktop icon size is capped on narrow screens.
   const mobileBlock = css.match(/@media \(max-width: 720px\) \{([\s\S]*?)\n\}/)?.[1] ?? '';
   assert.match(mobileBlock, /--icon-size:\s*56px\s*!important/, 'a large desktop --icon-size is capped inside the mobile media query (D6)');
+});
+
+test('A2: Export downloads the file even when the save that records it fails', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  const downloads = [];
+  const anchorProto = dom.window.HTMLAnchorElement.prototype;
+  const realClick = anchorProto.click;
+  anchorProto.click = function () { downloads.push(this.download); };
+  const local = globalThis.chrome.storage.local;
+  const realSet = local.set;
+  local.set = async () => { throw new Error('quota exceeded'); };
+  try {
+    doc.querySelector('.topbar [aria-label="Settings"]').click();
+    const dialog = await waitFor(() => doc.querySelector('.dialog.wide'), 2000, 'settings dialog');
+    [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Export').click();
+    await waitFor(() => downloads.length === 1, 2000, 'backup download');
+    assert.match(downloads[0], /^free-new-tab-backup-\d{4}-\d{2}-\d{2}\.json$/);
+    const error = await waitFor(() => doc.body.textContent.includes('Could not save'), 2000, 'storage error shown');
+    assert.ok(error, 'the failed save is still reported');
+  } finally {
+    anchorProto.click = realClick;
+    local.set = realSet;
+  }
+  // Dialogs close one per Escape: clear them before the next test paints its own.
+  for (let i = 0; i < 4 && doc.querySelector('.dialog'); i += 1) {
+    pressKey('Escape');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(doc.querySelector('.dialog'), null, 'every dialog is closed');
+});
+
+test('A3: the recovery screen reports a failed copy and holds Start fresh until a download succeeds', async () => {
+  bindAppGlobals();
+  const { showRecoveryScreen } = await import('../.test-build/ui/recovery.js');
+  const doc = dom.window.document;
+  let downloads = 0;
+  let freshStarts = 0;
+  showRecoveryScreen({
+    error: 'This saved document could not be read.',
+    preserveError: 'quota exceeded',
+    onDownload: async () => { downloads += 1; return downloads > 1; },
+    onRetry: () => {},
+    onStartFresh: () => { freshStarts += 1; },
+  });
+  const screen = doc.querySelector('.recovery-screen');
+  assert.ok(screen.textContent.includes('could not be kept'), 'the failed copy is reported');
+  const startFresh = [...screen.querySelectorAll('button')].find((b) => b.textContent === 'Start fresh');
+  startFresh.click();
+  await waitFor(() => downloads === 1, 2000, 'download attempt');
+  await waitFor(() => /stays paused/i.test(screen.textContent), 2000, 'paused notice');
+  assert.equal(doc.querySelector('.dialog'), null, 'no Start fresh confirmation without a copy in hand');
+  assert.equal(freshStarts, 0, 'Start fresh did not run');
+
+  startFresh.click();
+  await waitFor(() => doc.querySelector('.dialog'), 2000, 'confirmation once a copy exists');
+  assert.equal(freshStarts, 0, 'still waiting for the confirmation click');
+  [...doc.querySelectorAll('.dialog button')].find((b) => b.textContent === 'Keep my data').click();
+  await waitFor(() => !doc.querySelector('.dialog'), 2000, 'confirmation dismissed');
+  screen.remove();
 });

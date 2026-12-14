@@ -270,14 +270,15 @@ function openSettingsPanel(): void {
       const previous = store.get().settings.wallpaper.imageKey;
       await adapter.putBlob(key, blob);
       try {
-        await store.save((d) => {
+        // Through mutate, so a paused or failed save reports itself the way
+        // every other change does, and a pick made before the authoritative
+        // load resolves waits for it instead of writing over it.
+        await mutate((d) => {
           d.settings.wallpaper.mode = 'image';
           d.settings.wallpaper.imageKey = key;
-
           d.wallpaperMeta = { updatedAt: new Date().toISOString() };
         });
       } catch (err) {
-        if (err instanceof StorageWriteError) void import('./ui/dom').then(({ showStorageError }) => showStorageError(err));
         rerender();
         throw err;
       }
@@ -330,14 +331,19 @@ async function handleUnavailableData(err: unknown, gridEl: HTMLElement): Promise
     store.blockSaves(
       'Your saved page could not be read, so changes are paused. Nothing will be saved over it.',
     );
+    let preserveError: string | null = null;
     try {
       await preserveUnreadableDocument(adapter, err.raw, err.message);
     } catch (preserveErr) {
-      bootLog(`unreadable document not preserved: ${(preserveErr as Error).message}`);
+      // The user must know their copy was not kept: the recovery screen now
+      // reports it and holds Start fresh until a download has succeeded.
+      preserveError = (preserveErr as Error).message;
+      bootLog(`unreadable document not preserved: ${preserveError}`);
     }
     showRecoveryScreen({
       error: err.message,
-      onDownload: () => void downloadPreservedData(),
+      preserveError,
+      onDownload: () => downloadPreservedData(),
       onRetry: () => void boot(),
       onStartFresh: () => void startFresh(),
     });
@@ -371,18 +377,33 @@ async function handleUnavailableData(err: unknown, gridEl: HTMLElement): Promise
   );
 }
 
-/** Hands the user the copy kept at the recovery key, as a JSON file. */
-async function downloadPreservedData(): Promise<void> {
+/**
+ * Hands the user a copy of the saved data as a JSON file: the kept copy when
+ * there is one, the last boot snapshot when preservation failed. Resolves true
+ * only when a file was written, because Start fresh waits for that.
+ */
+async function downloadPreservedData(): Promise<boolean> {
   try {
     const kept = await readPreservedDocument(adapter);
-    if (!kept) {
-      void import('./ui/dom').then(({ toast }) => toast('There is no kept copy to download.'));
-      return;
+    if (kept) {
+      const stamp = kept.preservedAt.replace(/[:.]/g, '-').slice(0, 19);
+      downloadText(`free-new-tab-saved-data-${stamp}.json`, JSON.stringify(kept.raw, null, 2));
+      return true;
     }
-    const stamp = kept.preservedAt.replace(/[:.]/g, '-').slice(0, 19);
-    downloadText(`free-new-tab-saved-data-${stamp}.json`, JSON.stringify(kept.raw, null, 2));
+    const snapshot = readBootSnapshot();
+    if (snapshot) {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      downloadText(`free-new-tab-last-saved-copy-${stamp}.json`, JSON.stringify(snapshot.doc, null, 2));
+      void import('./ui/dom').then(({ toast }) =>
+        toast('Downloaded the copy kept for the last start. It may be one change behind the saved page.'),
+      );
+      return true;
+    }
+    void import('./ui/dom').then(({ toast }) => toast('There is no copy of your data to download.'));
+    return false;
   } catch (err) {
     void import('./ui/dom').then(({ toast }) => toast(`Could not read the kept copy: ${(err as Error).message}`));
+    return false;
   }
 }
 
@@ -417,6 +438,10 @@ async function boot(): Promise<void> {
     }
   });
   if (snapshot) primeFaviconHints(snapshot.iconHints);
+  // Writes start paused. Until the authoritative read has resolved and been
+  // adopted, a save would persist a trimmed snapshot, or a default page, over
+  // the stored document. Saves are released by the render or adopt callback.
+  store.blockSaves('Your saved page has not loaded yet, so changes are paused. Nothing can be saved over it until it does.');
   bootGate = new Promise<void>((resolve) => { releaseBoot = resolve; });
   store.subscribe(() => void notifyBackground('todos:changed'));
   // Listen for a write made by another open tab for as long as this page lives.
@@ -451,10 +476,14 @@ async function boot(): Promise<void> {
         ensureSearch();
         void applyWallpaper(store.get().settings, adapter);
         // Seed the cache for the next cold start (a snapshot already equals the doc).
-        if (source === 'authoritative') writeBootSnapshot(doc, faviconHints());
+        if (source === 'authoritative') {
+          store.allowSaves();
+          writeBootSnapshot(doc, faviconHints());
+        }
       },
       adopt: (doc) => {
         store.adopt(doc);
+        store.allowSaves();
         // A trimmed snapshot may have painted letter tiles for icons that exist
         // in the authoritative document; fill those in without a repaint.
         refreshDialTiles(gridEl, doc);

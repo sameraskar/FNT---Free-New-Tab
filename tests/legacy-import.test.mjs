@@ -102,7 +102,7 @@ test('the report counts what was imported and carries no fixture baseline', () =
   assert.equal(report.dialsFound, parsed.data.dials.length);
   assert.equal(report.pagesFlattened, 2);
   assert.equal(report.notes, 1);
-  assert.deepEqual(report.safety, { dialsDropped: 0, iconsDropped: 0, colorsSanitised: 0 });
+  assert.deepEqual(report.safety, { dialsDropped: 0, iconsDropped: 0, colorsSanitised: 0, enginesDropped: 0 });
 });
 
 test('folder entries and embedded icons are handled without inventing structure', () => {

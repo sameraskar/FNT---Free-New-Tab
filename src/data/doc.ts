@@ -1,5 +1,6 @@
 import type { Dial, Doc, Folder, Note, Settings, Todo, WeatherCity } from '../types';
 import { DEFAULT_SETTINGS, createDefaultDoc, letterColor } from './defaults';
+import { BUILTIN_ENGINES, validateTemplate } from './engines';
 import { SCHEMA_VERSION } from '../config';
 
 export interface ValidationResult {
@@ -21,9 +22,11 @@ export interface SanitizeCounts {
   iconsDropped: number;
   /** Colours replaced with a known-good default. */
   colorsSanitised: number;
+  /** Custom search engines dropped because their template was not a safe https one. */
+  enginesDropped: number;
 }
 
-export const EMPTY_SANITIZE_COUNTS: SanitizeCounts = { dialsDropped: 0, iconsDropped: 0, colorsSanitised: 0 };
+export const EMPTY_SANITIZE_COUNTS: SanitizeCounts = { dialsDropped: 0, iconsDropped: 0, colorsSanitised: 0, enginesDropped: 0 };
 
 export function sanitizeCountTotal(counts: SanitizeCounts): number {
   return counts.dialsDropped + counts.iconsDropped + counts.colorsSanitised;
@@ -99,8 +102,19 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
           color,
         };
       })
-      .filter((e) => e.id && e.urlTemplate.includes('%s'));
+      .filter((e) => {
+        // A template must be https and contain %s: an imported file must never
+        // hand the search box a javascript: or plain-http destination.
+        const ok = Boolean(e.id) && validateTemplate(e.urlTemplate);
+        if (!ok) counts.enginesDropped += 1;
+        return ok;
+      });
   }
+  // The selected engine must exist: a file naming one that was dropped would
+  // otherwise leave the search box pointing at a missing engine.
+  const knownEngine = BUILTIN_ENGINES.some((e) => e.id === s.searchEngineId) ||
+    s.customEngines.some((e) => e.id === s.searchEngineId);
+  if (!knownEngine) s.searchEngineId = DEFAULT_SETTINGS.searchEngineId;
   if (isObj(raw.wallpaper)) {
     const w = raw.wallpaper;
     const color = sanitizeColor(w.color, '#121417');

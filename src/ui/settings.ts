@@ -471,13 +471,13 @@ function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
 
 function aboutSection(): HTMLElement {
   return section('About', [
-    el('p', { class: 'hint', style: 'color:var(--muted);font-size:12px;line-height:1.7;margin:0 0 8px', text: `${APP_NAME} ${APP_VERSION} — a local-only new tab page. No account, no sync, no analytics, no remote code, no web fonts. Everything is bundled with the extension.` }),
+    el('p', { class: 'hint', style: 'color:var(--muted);font-size:12px;line-height:1.7;margin:0 0 8px', text: `${APP_NAME} ${APP_VERSION}, a local-only new tab page. No account, no sync, no analytics, no remote code, no web fonts. Everything is bundled with the extension.` }),
     el('div', { style: 'font-size:12px;color:var(--muted);margin-bottom:6px', text: 'Every network endpoint this extension can contact:' }),
     el('ul', { class: 'about-list' },
-      el('li', { text: 'geocoding-api.open-meteo.com — city search, only after you open Weather and search.' }),
-      el('li', { text: 'api.open-meteo.com — forecast, only after you add a city. Cached for 30 minutes.' }),
-      el('li', { text: 'The origin of a site you add — only if this browser lacks a favicon cache and the icon is requested.' })),
-    el('p', { class: 'hint', style: 'color:var(--muted);font-size:12px;line-height:1.7;margin:10px 0 0', text: 'One deliberate exception: when you import a legacy backup with the icon option ticked (or click Refresh icons), this page downloads the icon images linked in that backup from lh3.googleusercontent.com, the addresses literally written in the file you chose. They are stored locally in this browser. There is no background or automatic fetching of any kind.' }),
+      el('li', { text: 'geocoding-api.open-meteo.com: city search, only after you open Weather and search.' }),
+      el('li', { text: 'api.open-meteo.com: forecast, only after you add a city. Cached for 30 minutes.' }),
+      el('li', { text: 'The site behind a dial you add: when no icon is cached or stored, the page tries that site\'s own favicon and apple-touch-icon files, using plain HTTP only if the dial itself is plain HTTP.' })),
+    el('p', { class: 'hint', style: 'color:var(--muted);font-size:12px;line-height:1.7;margin:10px 0 0', text: 'One deliberate exception: when you import a legacy backup with the icon option ticked (or click Refresh icons), this page downloads the icon images linked in that backup from the addresses literally written in the file you chose, which can be any http or https host. They are stored locally in this browser. There is no background or automatic fetching of any kind.' }),
     el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:10px 0 0', text: 'Bookmarks, history, top sites and installed apps are read through browser APIs only after you grant the matching optional permission.' }),
   ]);
 }
@@ -516,9 +516,16 @@ async function runExport(ctx: SettingsCtx, encrypted: boolean, redraw: () => voi
   const doc = ctx.getDoc();
   const exportedAt = new Date().toISOString();
   const text = await exportDoc(doc, { passphrase });
-  await ctx.mutate((d) => { d.settings.lastExportAt = exportedAt; });
   const name = `free-new-tab-backup-${exportedAt.slice(0, 10)}${encrypted ? '-encrypted' : ''}.json`;
+  // The download comes first. A full disk, a paused save, or a failed write must
+  // never cost the user their backup: recording the export time is a convenience
+  // that may fail quietly, after the file is already in their hands.
   downloadText(name, text);
+  try {
+    await ctx.mutate((d) => { d.settings.lastExportAt = exportedAt; });
+  } catch {
+    // mutate has already reported why the time could not be saved.
+  }
   toast(encrypted ? 'Encrypted backup downloaded' : 'Backup downloaded');
   redraw();
 }
@@ -609,7 +616,7 @@ async function runLegacyImport(ctx: SettingsCtx, text: string, redraw: () => voi
     const body = el('div', {},
       el('p', { class: 'hint', text: `The backup contains ${data.dials.length} dials, ${data.todos.length} to-dos and ${data.notes.length} notes.` }),
       iconToggle,
-      el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:8px 0 0', text: 'The images are requested once, now, from the lh3.googleusercontent.com links in this file, and stored in this browser. Unticked, nothing is downloaded. Wallpaper links are never fetched.' }),
+      el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:8px 0 0', text: 'The images are requested once, now, from the links in this file, which can be any http or https host, and stored in this browser. Unticked, nothing is downloaded. Wallpaper links are never fetched.' }),
       hasData
         ? el('ul', { class: 'about-list', style: 'margin-top:12px' },
             el('li', { text: 'Merge: add the backup’s dials, to-dos and notes; skip dials whose URL is already present, and attach downloaded icons to those existing dials.' }),
@@ -691,6 +698,9 @@ export function sanitizeSummary(counts: SanitizeCounts): string | null {
   }
   if (counts.colorsSanitised > 0) {
     parts.push(`${counts.colorsSanitised} colo${counts.colorsSanitised === 1 ? 'ur' : 'urs'} replaced with a safe default`);
+  }
+  if (counts.enginesDropped > 0) {
+    parts.push(`${counts.enginesDropped} custom search engine${counts.enginesDropped === 1 ? '' : 's'} dropped because the address was not a safe https one with %s`);
   }
   if (parts.length === 0) return null;
   return `Removed or replaced for safety: ${parts.join('; ')}.`;

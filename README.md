@@ -143,11 +143,12 @@ The toolchain uses `tsc` and Node's built-in test runner rather than a bundler a
 
 ## Your data
 
-Everything lives in your browser. A single versioned JSON document (`schemaVersion: 1`) holds settings, dials, folders, to-dos, notes, weather cities, wallpaper metadata, a generated device id, a revision counter and a modification date. It is written to the extension's local storage, with larger wallpaper and icon blobs in IndexedDB. Nothing is sent anywhere. Export from Settings gives you that document as a plain or passphrase-encrypted JSON file that belongs to you; an encrypted file cannot be recovered without its passphrase, while the data already in the browser is unaffected. The document is shaped so optional sync through the browser's own `storage.sync` can be added in a later version without a migration.
+Everything lives in your browser. A single versioned JSON document (`schemaVersion: 1`) holds settings, dials, folders, to-dos, notes, weather cities, wallpaper metadata, a generated device id, a revision counter and a modification date. It is written to the extension's local storage; icons are stored inline in that document as data URLs, and wallpaper images are kept as blobs in IndexedDB. Nothing is sent anywhere. Export from Settings gives you that document as a plain or passphrase-encrypted JSON file that belongs to you; an encrypted file cannot be recovered without its passphrase, while the data already in the browser is unaffected.
 
 ## Roadmap
 
-- **v1.1**: optional sync through the browser's own `storage.sync`, still with no servers of ours.
+- No sync is planned. The browser's own `storage.sync` allows about 100 KB in total, which cannot hold a page with uploaded icons, so sync would need a design of its own before it could be promised.
+- No accounts, no servers, no analytics. That is not a roadmap item; it is the product.
 
 ## Contributing
 
