@@ -8,7 +8,7 @@ import { EMPTY_SANITIZE_COUNTS, type SanitizeCounts } from '../data/doc';
 import { applyLegacyIconsInPlace, downloadIcons, pendingLegacyIconUrls, type IconDownload } from '../data/icon-import';
 import { deleteDial } from '../data/ops';
 import { downloadText } from '../platform/index';
-import { el, icon, openDialog, toast } from './dom';
+import { el, icon, openDialog, toast, confirmDialog } from './dom';
 import {
   GRADIENTS,
   PRESETS,
@@ -31,6 +31,10 @@ interface SettingsCtx {
   rerenderAll: () => void;
   addDial: () => void;
   newFolder: () => void;
+  /** The copy of an unreadable document kept in storage, when there is one. */
+  readRecoveryCopy?: () => Promise<{ preservedAt: string; raw: unknown } | null>;
+  /** Removes every kept copy. Resolves false when it could not be removed. */
+  deleteRecoveryCopy?: () => Promise<boolean>;
 }
 
 export function openSettings(ctx: SettingsCtx): void {
@@ -419,6 +423,49 @@ function weatherSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
   ]);
 }
 
+/**
+ * A copy of an unreadable saved document is kept so it can be downloaded from
+ * the recovery screen. Nothing removed it until now, so this row shows what is
+ * held and deletes it on a confirmation, which releases the space it takes.
+ */
+function recoveryCopyRow(ctx: SettingsCtx): HTMLElement {
+  const hint = el('div', { class: 'hint', text: 'Checking for a kept copy.' });
+  const row = el('div', { class: 'setting-row', style: 'display:none' },
+    el('div', {}, el('div', { text: 'Kept recovery copy' }), hint),
+    el('div', { class: 'control' },
+      el('button', {
+        class: 'btn btn-danger',
+        type: 'button',
+        text: 'Delete copy',
+        onclick: () => {
+          void (async () => {
+            const ok = await confirmDialog(
+              'Delete the kept copy?',
+              'The kept copy is offered on the recovery screen when a saved page cannot be read. Delete it only if you have it saved elsewhere or no longer need it.',
+              'Delete copy',
+              true,
+            );
+            if (!ok) return;
+            const done = await ctx.deleteRecoveryCopy?.();
+            if (!done) return;
+            row.style.display = 'none';
+            toast('Kept recovery copy deleted');
+          })();
+        },
+      })));
+  void (async () => {
+    const copy = await ctx.readRecoveryCopy?.().catch(() => null);
+    if (!copy) {
+      hint.textContent = 'No copy is kept.';
+      return;
+    }
+    const kb = Math.max(1, Math.round(JSON.stringify(copy.raw ?? null).length / 1024));
+    hint.textContent = `Kept ${new Date(copy.preservedAt).toLocaleString()}, about ${kb} KB. It is offered when a saved page cannot be read.`;
+    row.style.display = '';
+  })();
+  return row;
+}
+
 function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
   const s = ctx.getDoc().settings;
   const input = el('input', { type: 'file', accept: '.json,application/json', hidden: true });
@@ -455,6 +502,7 @@ function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
       el('div', {}, el('div', { text: 'Import a legacy backup' }), el('div', { class: 'hint', text: 'Reads a backup exported from another new tab page and converts dials, folders, to-dos and notes.' })),
       el('div', { class: 'control' },
         el('button', { class: 'btn', type: 'button', text: 'Choose file', onclick: () => legacyInput.click() }), legacyInput)),
+    recoveryCopyRow(ctx),
     el('div', { class: 'setting-row' },
       el('div', {}, el('div', { text: 'Reset to defaults' }), el('div', { class: 'hint', text: 'Removes dials, folders, to-dos and notes on this device.' })),
       el('button', {

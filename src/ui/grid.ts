@@ -2,7 +2,7 @@ import type { Dial, DialStyle, Doc, Folder } from '../types';
 import { addDial as addDialOp, deleteDial, deleteFolder, moveDial, normalizeUrl, reorderFolder, reorderRootDial } from '../data/ops';
 import { attachGridDrag } from './drag';
 import { faviconUrl, openUrl } from '../platform/index';
-import { el, hostnameOf, icon, openDialog, toast } from './dom';
+import { confirmDialog, el, hostnameOf, icon, openDialog, toast } from './dom';
 import { compressIcon, iconThumbFrom } from './wallpaper';
 import { initialIconSrc, resolveDialIcon } from './icons';
 
@@ -203,12 +203,16 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
   const isNew = !dial;
   const doc = ctx.getDoc();
   const urlInput = el('input', { class: 'input', type: 'url', placeholder: 'example.com', value: dial?.url ?? '', autocomplete: 'off' });
-  const titleInput = el('input', { class: 'input', type: 'text', placeholder: 'Optional — defaults to the site name', value: dial?.title ?? '' });
+  const titleInput = el('input', { class: 'input', type: 'text', placeholder: 'Optional, defaults to the site name', value: dial?.title ?? '' });
   const error = el('div', { class: 'error', role: 'alert' });
   const iconRow = el('div', { class: 'setting-row' });
   let iconData = dial?.iconData;
   let iconThumb = dial?.iconThumb;
   let iconType = dial?.iconType ?? 'favicon';
+  // Provenance only changes when the user actually picks a new image: saving a
+  // renamed dial must not turn a backup icon into a user upload, or the source
+  // link is lost and Refresh icons can never update it again.
+  let pickedIcon = false;
   const iconPreview = el('div', { class: 'dial-tile', style: 'width:44px;height:44px;border-radius:12px' });
   if (dial) iconPreview.append(dialTile({ ...dial, iconType }, doc.settings.dialStyle ?? 'icon'));
   else iconPreview.append(el('span', { style: 'color:var(--faint);font-size:18px', text: '+' }));
@@ -220,6 +224,7 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
       iconData = await compressIcon(file);
       iconThumb = (await iconThumbFrom(iconData)) ?? undefined;
       iconType = 'upload';
+      pickedIcon = true;
       iconPreview.replaceChildren(el('img', { src: iconData, alt: '', style: 'width:70%;height:70%' }));
     } catch {
       error.textContent = 'Could not read that image.';
@@ -247,7 +252,7 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
     el('div', { class: 'field' }, el('label', { for: 'dial-title', text: 'Label' }), titleInput),
     el('div', { class: 'field' }, el('label', { text: 'Folder' }), folderSelect),
     iconRow,
-    isNew ? el('p', { class: 'hint', style: 'margin:4px 0 12px;color:var(--faint);font-size:12px;line-height:1.6', text: 'The label defaults to the site name. Icons are resolved from the site itself: favicon.ico, then its apple-touch icon or page icon, then the browser cache — and a letter tile if none load.' }) : null,
+    isNew ? el('p', { class: 'hint', style: 'margin:4px 0 12px;color:var(--faint);font-size:12px;line-height:1.6', text: 'The label defaults to the site name. Icons are resolved from the site itself: favicon.ico, then its apple-touch icon or page icon, then the browser cache, and a letter tile if none load.' }) : null,
     error,
   );
   urlInput.id = 'dial-url';
@@ -295,10 +300,12 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
                 target.url = clean;
                 target.title = title || target.title;
                 target.iconType = iconType;
-                target.iconData = iconData;
-                target.iconThumb = thumb;
-                target.iconSource = iconData ? 'user' : undefined;
-                target.sourceIconUrl = undefined;
+                if (pickedIcon) {
+                  target.iconData = iconData;
+                  target.iconThumb = thumb;
+                  target.iconSource = iconData ? 'user' : undefined;
+                  target.sourceIconUrl = undefined;
+                }
                 const nextFolder = folderSelect.value || null;
                 if (target.folderId !== nextFolder) {
                   moveDial(d, target.id, nextFolder, null);
@@ -402,7 +409,7 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
         'div',
         { class: 'empty-state' },
         el('p', { style: 'margin:0 0 4px;color:var(--fg);font-size:14px', text: 'Your grid is empty.' }),
-        el('p', { style: 'margin:0;font-size:13px', text: 'Add a dial to start — it stays on this device.' }),
+        el('p', { style: 'margin:0;font-size:13px', text: 'Add a dial to start. It stays on this device.' }),
       ),
     );
   }
@@ -414,7 +421,7 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
       draggable: 'false',
       'data-dial-id': dial.id,
       title: hostnameOf(dial.url),
-      'aria-label': `${dial.title} — ${hostnameOf(dial.url)}`,
+      'aria-label': `${dial.title} (${hostnameOf(dial.url)})`,
     });
     node.addEventListener('click', (e) => {
       if (e.metaKey || e.ctrlKey) {
@@ -566,6 +573,13 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
           label: 'Delete dial',
           danger: true,
           onClick: async () => {
+            const ok = await confirmDialog(
+              'Delete this dial?',
+              `"${dial.title}" will be removed from your page. Its icon is removed with it. This cannot be undone from here.`,
+              'Delete dial',
+              true,
+            );
+            if (!ok) return;
             await ctx.mutate((d) => deleteDial(d, dial.id), 'Dial deleted');
           },
         },

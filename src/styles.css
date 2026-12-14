@@ -106,8 +106,10 @@ button {
 }
 
 /* ---------- shell ---------- */
+/* Reserve room for the rail only when it is always visible. In auto and hidden
+   modes the rail overlays the page or is absent, so the page keeps the space. */
 @media (min-width: 721px) {
-  .shell { padding-right: 84px; }
+  body[data-sidebar="always"] .shell { padding-right: 84px; }
 }
 
 .shell {

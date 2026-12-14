@@ -45,6 +45,10 @@ export interface StorageAdapter {
   preserveUnreadable?(raw: unknown, error: string, revision?: number): Promise<void>;
   /** Reads back the copy kept under RECOVERY_KEY, so the user can download it. */
   readPreserved?(): Promise<RecoveryRecord | null>;
+  /** Removes every kept copy and resolves with how many were removed. */
+  clearPreserved?(): Promise<number>;
+  /** Lists stored blob keys, so blobs no document points at can be reclaimed. */
+  listBlobs?(): Promise<string[]>;
   set(doc: Doc): Promise<void>;
   clear(): Promise<void>;
   getBlob(key: string): Promise<Blob | null>;
@@ -230,6 +234,31 @@ export function createStorage(): StorageAdapter {
         return isRecoveryRecord(first) ? first : null;
       }
       return mem.recovery;
+    },
+    async clearPreserved(): Promise<number> {
+      if (api) {
+        const all = (await api.storage.local.get(null)) ?? {};
+        const keys = Object.keys(all).filter(
+          (key) => key === RECOVERY_KEY || key.startsWith(RECOVERY_INCIDENT_PREFIX),
+        );
+        if (keys.length === 0) return 0;
+        for (const key of keys) await api.storage.local.remove(key);
+        return keys.length;
+      }
+      const had = mem.recovery ? 1 : 0;
+      mem.recovery = null;
+      return had;
+    },
+    async listBlobs(): Promise<string[]> {
+      if (api) {
+        try {
+          const keys = await blobTx<IDBValidKey[]>('readonly', (s) => s.getAllKeys());
+          return keys.map((key) => String(key));
+        } catch {
+          return [];
+        }
+      }
+      return [...mem.blobs.keys()];
     },
     async set(doc) {
       if (api) {
@@ -532,6 +561,10 @@ export class DocStore {
         // restore still goes in, and it goes in above the in-memory revision.
       }
       const next = structuredClone(doc);
+      // A restored backup carries the device id of the device that wrote it.
+      // Keep this device's own id so a restore never makes two devices look
+      // like one, and so the id stays stable across restores.
+      next.deviceId = this.doc.deviceId;
       next.revision = Math.max(this.doc.revision, storedRevision, next.revision ?? 0) + 1;
       next.schemaVersion = SCHEMA_VERSION;
       next.updatedAt = new Date().toISOString();

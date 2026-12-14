@@ -198,6 +198,95 @@ test('folders keep their boxed preview in icon-only mode', async () => {
   container.remove();
 });
 
+test('D18: deleting a dial from its menu asks first and only removes it on confirm', async () => {
+  bindAppGlobals();
+  const { renderGrid } = await import('../.test-build/ui/grid.js');
+  const doc = dom.window.document;
+  const state = {
+    dials: [{ id: 'del-1', title: 'Remove me', url: 'https://example.com', position: 0, folderId: null, iconType: 'letter', color: '#4F8DF7', createdAt: 1 }],
+    folders: [],
+    settings: { columns: 4, rows: 3, dialStyle: 'icon', showLabels: true },
+  };
+  const container = doc.createElement('div');
+  doc.body.append(container);
+  let ctx;
+  ctx = {
+    getDoc: () => state,
+    mutate: async (fn) => {
+      fn(state);
+      renderGrid(container, ctx);
+    },
+    addDial: () => {},
+    newFolder: () => {},
+    editDial: () => {},
+    openFolder: () => {},
+  };
+  renderGrid(container, ctx);
+
+  const openMenu = () => {
+    container.querySelector('[data-dial-id]').dispatchEvent(
+      new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 8, clientY: 8 }),
+    );
+    return doc.querySelector('.ctx-menu');
+  };
+  const byLabel = (root, label) => [...root.querySelectorAll('button')].find((b) => b.textContent === label);
+
+  byLabel(openMenu(), 'Delete dial').click();
+  const cancelDialog = await waitFor(() => doc.querySelector('.dialog'), 2000, 'delete confirmation');
+  assert.match(cancelDialog.textContent, /will be removed from your page/);
+  byLabel(cancelDialog, 'Cancel').click();
+  await waitFor(() => !doc.querySelector('.dialog'), 2000, 'cancel closes the confirmation');
+  assert.equal(state.dials.length, 1, 'cancel keeps the dial');
+
+  byLabel(openMenu(), 'Delete dial').click();
+  const confirmDialogEl = await waitFor(() => doc.querySelector('.dialog'), 2000, 'second confirmation');
+  byLabel(confirmDialogEl, 'Delete dial').click();
+  await waitFor(() => state.dials.length === 0, 3000, 'dial removed after confirm');
+  doc.querySelectorAll('.ctx-menu').forEach((node) => node.remove());
+  container.remove();
+});
+
+test('D19: renaming a dial keeps the icon and its source, so Refresh icons can still update it', async () => {
+  bindAppGlobals();
+  const { openDialEditor } = await import('../.test-build/ui/grid.js');
+  const doc = dom.window.document;
+  const state = {
+    dials: [{
+      id: 'keep-icon',
+      title: 'Old title',
+      url: 'https://example.com',
+      position: 0,
+      iconType: 'favicon',
+      iconSource: 'backup',
+      sourceIconUrl: 'https://example.com/favicon.ico',
+      color: '#4F8DF7',
+      createdAt: 1,
+    }],
+    folders: [],
+    settings: { columns: 4, rows: 3, dialStyle: 'icon', showLabels: true },
+  };
+  let saves = 0;
+  openDialEditor(state.dials[0], {
+    getDoc: () => state,
+    mutate: async (fn) => {
+      fn(state);
+      saves += 1;
+    },
+    addDial: () => {},
+    newFolder: () => {},
+    editDial: () => {},
+    openFolder: () => {},
+  });
+  const dialog = await waitFor(() => doc.querySelector('.dialog'), 2000, 'dial editor');
+  dialog.querySelector('#dial-title').value = 'New title';
+  [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Save').click();
+  await waitFor(() => saves === 1, 3000, 'the edit to save');
+  assert.equal(state.dials[0].title, 'New title');
+  assert.equal(state.dials[0].iconSource, 'backup', 'provenance survives a rename');
+  assert.equal(state.dials[0].sourceIconUrl, 'https://example.com/favicon.ico', 'source link survives a rename');
+  await waitFor(() => !doc.querySelector('.dialog'), 2000, 'editor closes');
+});
+
 test('page dots appear when the grid exceeds one page and switch pages', async () => {
   bindAppGlobals();
   const { renderGrid } = await import('../.test-build/ui/grid.js');
@@ -704,6 +793,8 @@ test('sidebar defaults to auto-hide: rail hidden at rest, hot zone and summon re
   assert.equal(summon.getAttribute('aria-expanded'), 'false');
   assert.ok(css.includes('body[data-sidebar="auto"] .rail:not(.open)'), 'auto mode slides the rail away in CSS');
   assert.ok(/\.rail-hotzone\s*\{[^}]*width:\s*14px/.test(css), 'hot zone is the last 14 px');
+  assert.ok(css.includes('body[data-sidebar="always"] .shell'), 'D22: page padding for the rail applies only in Always mode');
+  assert.equal(/(^|\n)\s*\.shell\s*\{\s*padding-right/.test(css), false, 'the page never reserves rail width in every mode');
 
   fire(hotzone, 'pointerenter');
   assert.equal(rail.classList.contains('open'), true, 'hot zone entry reveals the rail');

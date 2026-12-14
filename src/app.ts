@@ -20,7 +20,7 @@ import { createWeatherPanel } from './ui/weather';
 import { applyWallpaper, compressImage, iconThumbFrom } from './ui/wallpaper';
 import { applyThumbs, missingThumbs } from './data/icon-thumb';
 import { downloadText, notifyBackground, openUrl } from './platform/index';
-import { el, icon, openDialog } from './ui/dom';
+import { confirmDialog, el, icon, openDialog } from './ui/dom';
 import { showLoadFailedBanner, showRecoveryScreen } from './ui/recovery';
 
 let store: DocStore;
@@ -158,7 +158,14 @@ function openFolderOverlay(folder: Folder): void {
       void mutate((d) => moveDial(d, dial.id, null, null), 'Moved out of the folder').then(draw, () => undefined);
     });
     item('Delete', () => {
-      void mutate((d) => deleteDial(d, dial.id), 'Dial deleted').then(draw, () => undefined);
+      void confirmDialog(
+        'Delete this dial?',
+        `"${dial.title}" will be removed from your page. Its icon is removed with it. This cannot be undone from here.`,
+        'Delete dial',
+        true,
+      ).then((ok) => {
+        if (ok) void mutate((d) => deleteDial(d, dial.id), 'Dial deleted').then(draw, () => undefined);
+      });
     }, 'danger');
     document.body.append(box);
     const rect = box.getBoundingClientRect();
@@ -358,6 +365,9 @@ function openSettingsPanel(): void {
           d.wallpaperMeta = { updatedAt: new Date().toISOString() };
         });
       } catch (err) {
+        // The new blob was never referenced by a saved document, so it is
+        // removed here instead of waiting for the next start to reclaim it.
+        await adapter.deleteBlob(key).catch(() => undefined);
         rerender();
         throw err;
       }
@@ -368,7 +378,44 @@ function openSettingsPanel(): void {
     rerenderAll: rerender,
     addDial: () => openDialEditor(null, gridCtx),
     newFolder: () => gridCtx.newFolder(),
+    readRecoveryCopy: () => readPreservedDocument(adapter),
+    deleteRecoveryCopy: async () => {
+      try {
+        await adapter.clearPreserved?.();
+        return true;
+      } catch (err) {
+        void import('./ui/dom').then(({ toast }) => toast(`Could not delete the kept copy: ${(err as Error).message}`));
+        return false;
+      }
+    },
   });
+}
+
+/**
+ * Wallpaper blobs no document points at anymore, left by a reset, a restore or
+ * a save that failed after its upload, are removed once the page is idle. A key
+ * younger than ten minutes is skipped: it may be an upload still being saved.
+ */
+async function reclaimWallpaperBlobs(): Promise<void> {
+  if (!adapter.listBlobs) return;
+  const inUse = store.get().settings.wallpaper.imageKey;
+  const cutoff = Date.now() - 10 * 60 * 1000;
+  let keys: string[];
+  try {
+    keys = await adapter.listBlobs();
+  } catch {
+    return;
+  }
+  for (const key of keys) {
+    if (!key.startsWith('wallpaper-') || key === inUse) continue;
+    const stamp = Number(key.slice('wallpaper-'.length).split('-')[0]);
+    if (Number.isFinite(stamp) && stamp > cutoff) continue;
+    try {
+      await adapter.deleteBlob(key);
+    } catch {
+      // A blob that cannot be removed now is tried again on the next start.
+    }
+  }
 }
 
 /** Defers non-grid wiring until after the first frame, so it cannot delay paint. */
@@ -660,6 +707,7 @@ async function boot(): Promise<void> {
   // when a panel is first opened, and weather only when its panel is opened.
   afterPaint(() => {
     void migrateIconThumbs();
+    void reclaimWallpaperBlobs();
     rail = createRail(
       {
         getDoc: () => store.get(),

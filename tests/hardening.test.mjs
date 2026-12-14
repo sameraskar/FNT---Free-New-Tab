@@ -458,3 +458,58 @@ test('C16: top sites and every panel reader stays in optional_permissions', asyn
     }
   }
 });
+
+// ---------- D20: a restored backup keeps this device's id ----------
+
+test('D20: a restore keeps this device id instead of adopting the backup device id', async () => {
+  await withExtensionStorage({}, {}, async (env) => {
+    const doc = createDefaultDoc();
+    doc.deviceId = 'this-device-000000000000';
+    const store = new DocStore(createStorage(), doc);
+    const incoming = createDefaultDoc();
+    incoming.dials = [];
+    incoming.deviceId = 'other-device-111111111';
+    incoming.dials.push({ id: 'restored', title: 'Restored', url: 'https://example.com', position: 0, folderId: null, color: '#4F8DF7', createdAt: 1 });
+    const saved = await store.replace(incoming);
+    assert.equal(saved.deviceId, 'this-device-000000000000', 'the saved document keeps this device id');
+    assert.equal(env.values[STORAGE_KEY].deviceId, 'this-device-000000000000', 'storage holds this device id too');
+    assert.equal(env.values[STORAGE_KEY].dials.length, 1, 'the restored dials are still applied');
+  });
+});
+
+// ---------- D21: kept copies and unreferenced blobs are removable ----------
+
+test('D21: clearing kept recovery copies removes the record and every incident copy', async () => {
+  await withExtensionStorage({}, {}, async (env) => {
+    const adapter = createStorage();
+    const first = createDefaultDoc();
+    const raw = { ...first, schemaVersion: 99 };
+    await preserveUnreadableDocument(adapter, raw, 'newer schema version', 7);
+    await preserveUnreadableDocument(adapter, raw, 'newer schema version', 8);
+    const keptKeys = Object.keys(env.values).filter((key) => key.startsWith(RECOVERY_KEY));
+    assert.equal(keptKeys.length, 3, 'the record and one copy per incident are kept');
+    const before = await adapter.readPreserved();
+    assert.equal(before.revision, 8, 'the most recent copy is the one offered for download');
+
+    const removed = await adapter.clearPreserved();
+    assert.equal(removed, 3, 'every kept key is removed');
+    assert.deepEqual(Object.keys(env.values).filter((key) => key.startsWith(RECOVERY_KEY)), []);
+    assert.equal(await adapter.readPreserved(), null, 'no copy is left to read');
+    assert.equal(await adapter.clearPreserved(), 0, 'clearing again removes nothing');
+  });
+});
+
+test('D21: blob keys can be listed and deleted, so a blob no document points at is reclaimed', async () => {
+  const previous = globalThis.chrome;
+  delete globalThis.chrome;
+  try {
+    const adapter = createStorage();
+    await adapter.putBlob('wallpaper-old', new Blob(['a']));
+    const keys = await adapter.listBlobs();
+    assert.ok(keys.includes('wallpaper-old'), 'the stored key is listed');
+    await adapter.deleteBlob('wallpaper-old');
+    assert.equal((await adapter.listBlobs()).includes('wallpaper-old'), false, 'the deleted key is gone');
+  } finally {
+    globalThis.chrome = previous;
+  }
+});
