@@ -15,7 +15,7 @@ export function createSearch(
   const input = el('input', {
     type: 'text',
     name: 'q',
-    placeholder: 'Search the web — no suggestions leave this page',
+    placeholder: 'Search the web. Nothing you type leaves this page',
     autocomplete: 'off',
     spellcheck: 'false',
     'aria-label': 'Search query',

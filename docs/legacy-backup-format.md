@@ -23,10 +23,10 @@ Plain UTF-8 JSON, not compressed, not encrypted.
 
 `version` must be `"v2"`; anything else is rejected with a clear error.
 
-## `data.site.sites` — dials, grouped by grid page
+## `data.site.sites`: dials, grouped by grid page
 
 `sites` is an **array of pages**, each an array of dials. The sample has **2 pages** with
-**40** and **4** dials (**44 total**) — consistent with the reference layout of 5 rows ×
+**40** and **4** dials (**44 total**), consistent with the reference layout of 5 rows ×
 8 columns. The importer flattens pages in order into one growing grid.
 
 Dial fields, as present in every sampled dial:
@@ -89,8 +89,8 @@ imported as an “Untitled note” so the imported count matches the sample. Map
 ## `data.weather`
 
 `weather.list` items: `{ "cid": "D4540", "name": "…", "updateTime", "updateIntervalMills", "items" }`.
-The sample has **1 city**, keyed by the old page's own city id and a display name —
-there are **no latitude/longitude coordinates** and no forecast payload. It is therefore
+The sample has **1 city**, keyed by the old page's own city id and a display name.
+There are **no latitude/longitude coordinates** and no forecast payload. It is therefore
 **skipped** with a reason, because this project resolves cities through Open-Meteo
 coordinates and never calls a vendor weather service.
 

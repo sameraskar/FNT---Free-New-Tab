@@ -132,7 +132,7 @@ function openWeatherDialog(ctx: { getDoc: () => Doc; mutate: (fn: (doc: Doc) => 
     );
 
     if (cities.length === 0) {
-      body.append(el('p', { class: 'panel-empty', text: 'No cities saved yet. Search above to add one — no weather request is made until you do.' }));
+      body.append(el('p', { class: 'panel-empty', text: 'No cities saved yet. Search above to add one. No weather request is made until you do.' }));
       return;
     }
 

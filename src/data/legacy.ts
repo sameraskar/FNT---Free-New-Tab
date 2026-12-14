@@ -77,7 +77,7 @@ export function parseLegacyBackup(raw: string): LegacyParseResult {
   }
   const data = parsed.data;
   if (!isObj(data) || !isObj(data.site) || !Array.isArray(data.site.sites)) {
-    return { ok: false, error: 'Backup is missing data.site.sites — this does not look like a supported legacy backup.' };
+    return { ok: false, error: 'Backup is missing data.site.sites. This does not look like a supported legacy backup.' };
   }
 
   const dials: Dial[] = [];
