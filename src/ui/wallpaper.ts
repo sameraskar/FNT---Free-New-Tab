@@ -97,11 +97,6 @@ export async function applyWallpaper(settings: Settings, adapter: StorageAdapter
   dim.style.opacity = String(settings.wallpaper.dim / 100);
 }
 
-export function clearObjectUrls(): void {
-  objectUrlCache.forEach((url) => URL.revokeObjectURL(url));
-  objectUrlCache = new Map();
-}
-
 export async function compressImage(file: File): Promise<Blob> {
   const bitmap = await createImageBitmap(file);
   const maxW = 1920;

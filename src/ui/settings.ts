@@ -6,7 +6,6 @@ import type { SaveOptions } from '../data/store';
 import { applyLegacyImport, parseLegacyBackup } from '../data/legacy';
 import { EMPTY_SANITIZE_COUNTS, type SanitizeCounts } from '../data/doc';
 import { applyLegacyIconsInPlace, downloadIcons, pendingLegacyIconUrls, type IconDownload } from '../data/icon-import';
-import { deleteDial } from '../data/ops';
 import { downloadText } from '../platform/index';
 import { el, icon, openDialog, toast, confirmDialog } from './dom';
 import {
@@ -466,6 +465,26 @@ function recoveryCopyRow(ctx: SettingsCtx): HTMLElement {
   return row;
 }
 
+/** Imports are read as one string, so a huge file would stall the page. */
+export const MAX_IMPORT_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Reads an import file, refusing one over the limit with a message that names
+ * the size and the limit. Resolves null when the file was refused.
+ */
+export async function readImportFile(file: File): Promise<string | null> {
+  if (file.size > MAX_IMPORT_BYTES) {
+    const mb = (file.size / (1024 * 1024)).toFixed(1);
+    openDialog({
+      title: 'File too large',
+      lede: `That file is ${mb} MB. Imports are limited to 8 MB, which is far more than a full page of dials needs. If it came from this extension, export a fresh backup instead.`,
+      actions: [{ label: 'Close', kind: 'ghost', onClick: () => undefined }],
+    });
+    return null;
+  }
+  return file.text();
+}
+
 function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
   const s = ctx.getDoc().settings;
   const input = el('input', { type: 'file', accept: '.json,application/json', hidden: true });
@@ -474,16 +493,18 @@ function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
   input.addEventListener('change', async () => {
     const file = input.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    await runOwnImport(ctx, text, redraw);
+    const text = await readImportFile(file);
     input.value = '';
+    if (text === null) return;
+    await runOwnImport(ctx, text, redraw);
   });
   legacyInput.addEventListener('change', async () => {
     const file = legacyInput.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    await runLegacyImport(ctx, text, redraw);
+    const text = await readImportFile(file);
     legacyInput.value = '';
+    if (text === null) return;
+    await runLegacyImport(ctx, text, redraw);
   });
 
   const last = s.lastExportAt ? new Date(s.lastExportAt).toLocaleString() : 'Never';

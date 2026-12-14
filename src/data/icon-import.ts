@@ -212,26 +212,14 @@ export function applyLegacyIconsInPlace(
   }
 }
 
-/** Same as `applyLegacyIconsInPlace`, but returns a new document rather than mutating. */
-export function applyLegacyIcons(
-  doc: Doc,
-  parsed: ParsedLegacy,
-  downloads: Map<string, IconDownload>,
-  report: ImportReport,
-): Doc {
-  const next: Doc = structuredClone(doc);
-  applyLegacyIconsInPlace(next, parsed, downloads, report);
-  return next;
-}
-
 export interface AttachIconsOptions extends DownloadManyOptions {}
 
 /**
  * Downloads the icons referenced by a legacy backup for `doc` as it stands right
  * now, and attaches them to the matching dials, returning a new document. A
  * convenience wrapper over `pendingLegacyIconUrls` + `downloadIcons` +
- * `applyLegacyIcons` for callers that don't need to defer the attach step to a
- * later, fresher document (see `applyLegacyIconsInPlace` for that case).
+ * `applyLegacyIconsInPlace` for callers that don't need to defer the attach step
+ * to a later, fresher document.
  */
 export async function attachLegacyIcons(
   doc: Doc,
@@ -241,7 +229,9 @@ export async function attachLegacyIcons(
 ): Promise<Doc> {
   const urls = pendingLegacyIconUrls(doc, parsed);
   const downloads = urls.length > 0 ? await downloadIcons(urls, options) : new Map<string, IconDownload>();
-  return applyLegacyIcons(doc, parsed, downloads, report);
+  const next: Doc = structuredClone(doc);
+  applyLegacyIconsInPlace(next, parsed, downloads, report);
+  return next;
 }
 
 export function describeIconFailure(reason: IconFailureReason): string {

@@ -1,5 +1,5 @@
 import type { Doc } from '../types';
-import { DB_NAME, DOC_STORE, SCHEMA_VERSION } from '../config';
+import { DB_NAME, SCHEMA_VERSION } from '../config';
 import { createDefaultDoc } from './defaults';
 import { validateDoc, normalizeForCompare, type SanitizeCounts } from './doc';
 

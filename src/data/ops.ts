@@ -129,18 +129,6 @@ export function deleteFolder(doc: Doc, folderId: string, keepDials: boolean): vo
   resequence(doc, null);
 }
 
-export function moveFolder(doc: Doc, folderId: string, beforeFolderId: string | null): void {
-  const list = doc.folders.sort((a, b) => a.position - b.position).filter((f) => f.id !== folderId);
-  const folder = doc.folders.find((f) => f.id === folderId);
-  if (!folder) return;
-  const index = beforeFolderId ? list.findIndex((f) => f.id === beforeFolderId) : -1;
-  if (index >= 0) list.splice(index, 0, folder);
-  else list.push(folder);
-  list.forEach((f, i) => {
-    f.position = i;
-  });
-}
-
 export function addTodo(doc: Doc, text: string): Todo | null {
   const clean = text.trim();
   if (!clean) return null;
@@ -163,8 +151,4 @@ export function addNote(doc: Doc): Note {
 
 export function openTodoCount(doc: Doc): number {
   return doc.todos.filter((t) => !t.done).length;
-}
-
-export function sortNotes(notes: Note[]): Note[] {
-  return [...notes].sort((a, b) => b.updatedAt - a.updatedAt);
 }

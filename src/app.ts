@@ -486,7 +486,7 @@ async function handleUnavailableData(err: unknown, gridEl: HTMLElement): Promise
     // The snapshot already painted a usable page; keep it and put the pause on a
     // bar the user can act on, instead of a dead end.
     showLoadFailedBanner({
-      message: `Could not read your saved page: ${message}. Changes are paused so nothing overwrites it.`,
+      message: `Could not read your saved page: ${message}.`,
       onRetry: () => void boot(),
     });
     return;

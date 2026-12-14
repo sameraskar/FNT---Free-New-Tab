@@ -456,6 +456,31 @@ test('C16: top sites and every panel reader stays in optional_permissions', asyn
     for (const perm of ['bookmarks', 'history', 'management']) {
       assert.ok(manifest.optional_permissions.includes(perm), `${target}: ${perm} stays optional`);
     }
+    assert.equal(manifest.offline_enabled, undefined, `${target}: offline_enabled is not claimed`);
+    assert.equal(
+      manifest.content_security_policy.extension_pages,
+      "script-src 'self'; object-src 'self'",
+      `${target}: the page policy is pinned, not left to the browser default`,
+    );
+  }
+});
+
+// ---------- E27: weather requests cannot hang ----------
+
+test('E27: weather requests carry an abort signal so a hung host cannot stall the panel', async () => {
+  const { fetchWithTimeout } = await import('../.test-build/ui/weather.js');
+  const saved = globalThis.fetch;
+  let seen;
+  globalThis.fetch = async (_url, init) => {
+    seen = init;
+    return { ok: true };
+  };
+  try {
+    await fetchWithTimeout('https://api.open-meteo.com/v1/forecast');
+    assert.ok(seen.signal instanceof AbortSignal, 'the request carries a timeout signal');
+    assert.equal(typeof seen.signal.aborted, 'boolean');
+  } finally {
+    globalThis.fetch = saved;
   }
 });
 

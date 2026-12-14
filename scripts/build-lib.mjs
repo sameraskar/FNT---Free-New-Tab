@@ -28,7 +28,11 @@ function manifestFor(browser) {
     short_name: SHORT_NAME,
     version: APP_VERSION,
     description: 'A quiet, fully local new tab page: speed dials, folders, search and panels.',
-    offline_enabled: true,
+    // The default policy is pinned here instead of relying on the browser's
+    // default, so a future change cannot widen what the page may load.
+    content_security_policy: {
+      extension_pages: "script-src 'self'; object-src 'self'",
+    },
     chrome_url_overrides: { newtab: 'newtab.html' },
     action: { default_title: APP_NAME },
     icons: {

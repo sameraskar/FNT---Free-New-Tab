@@ -214,6 +214,42 @@ test('H2: the load-failed banner offers retry, replaces itself and can be cleare
   assert.equal(document.querySelectorAll('.load-failed').length, 0);
 });
 
+test('E26: the banner says the page is paused once, not twice', async () => {
+  reset();
+  const { showLoadFailedBanner } = await import('../.test-build/ui/recovery.js');
+  showLoadFailedBanner({ message: 'Could not read your saved page: storage read failed.', onRetry: () => undefined });
+  const text = document.querySelector('.load-failed').textContent;
+  const paused = text.match(/paused/g) ?? [];
+  assert.equal(paused.length, 1, `the banner states the pause once: ${text}`);
+  assert.match(text, /Could not read your saved page: storage read failed\./);
+});
+
+test('E24: an oversized import file is refused before it is read', async () => {
+  reset();
+  const { readImportFile, MAX_IMPORT_BYTES } = await import('../.test-build/ui/settings.js');
+  let read = false;
+  const refused = await readImportFile({
+    size: MAX_IMPORT_BYTES + 1,
+    text: async () => {
+      read = true;
+      return '{}';
+    },
+  });
+  assert.equal(refused, null, 'nothing is handed to the parser');
+  assert.equal(read, false, 'the file is never read into memory');
+  const dialog = document.querySelector('.dialog');
+  assert.ok(dialog, 'a dialog explains the refusal');
+  assert.match(dialog.textContent, /Imports are limited to 8 MB/);
+  dialog.querySelector('button').click();
+  for (let i = 0; i < 50 && document.querySelector('.dialog'); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(document.querySelector('.dialog'), null, 'the dialog closes');
+
+  const atLimit = await readImportFile({ size: MAX_IMPORT_BYTES, text: async () => '{"a":1}' });
+  assert.equal(atLimit, '{"a":1}', 'a file at the limit is still read');
+});
+
 test('H4: the import report shows the safety counts of a sanitised document', () => {
   reset();
   const safety = { dialsDropped: 3, iconsDropped: 1, colorsSanitised: 1 };

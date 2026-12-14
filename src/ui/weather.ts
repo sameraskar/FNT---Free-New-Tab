@@ -3,6 +3,12 @@ import { el, icon, openDialog, toast } from './dom';
 
 const GEO_URL = 'https://geocoding-api.open-meteo.com/v1/search';
 const FORECAST_URL = 'https://api.open-meteo.com/v1/forecast';
+/** A request that hangs would leave the panel on its skeleton forever. */
+const REQUEST_TIMEOUT_MS = 15000;
+
+export function fetchWithTimeout(url: string): Promise<Response> {
+  return fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+}
 const CACHE_TTL = 30 * 60 * 1000;
 
 const WEATHER_TEXT: Record<number, string> = {
@@ -78,7 +84,7 @@ function openWeatherDialog(ctx: { getDoc: () => Doc; mutate: (fn: (doc: Doc) => 
       if (!q) return;
       results.replaceChildren(el('p', { class: 'panel-empty', text: 'Searching Open-Meteo…' }));
       try {
-        const res = await fetch(`${GEO_URL}?name=${encodeURIComponent(q)}&count=6&language=en&format=json`);
+        const res = await fetchWithTimeout(`${GEO_URL}?name=${encodeURIComponent(q)}&count=6&language=en&format=json`);
         if (!res.ok) throw new Error(`Weather service answered ${res.status}`);
         const data = await res.json();
         results.replaceChildren();
@@ -217,7 +223,7 @@ async function renderForecast(
 
   try {
     const url = `${FORECAST_URL}?latitude=${city.latitude}&longitude=${city.longitude}&current=temperature_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=5&timezone=auto&temperature_unit=${unit === 'c' ? 'celsius' : 'fahrenheit'}`;
-    const res = await fetch(url);
+    const res = await fetchWithTimeout(url);
     if (!res.ok) throw new Error(`Open-Meteo answered ${res.status}`);
     const data = await res.json();
     writeCache(city.id, unit, data);
@@ -225,7 +231,7 @@ async function renderForecast(
   } catch (err) {
     if (cached) {
       paint(cached.data, true);
-      toast('Offline — showing cached weather');
+      toast('Offline. Showing cached weather');
       return;
     }
     container.replaceChildren(
