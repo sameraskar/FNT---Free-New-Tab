@@ -4,6 +4,29 @@ All notable changes to Free New Tab are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.7] - 2026-12-14
+
+This release works through the backlog from a full code audit. Most of it is about keeping your data safe when several tabs are open, and about dials inside folders finally behaving like the rest of the grid. Nothing changes about how your page looks.
+
+### Fixed
+
+- Restoring a backup or resetting the page can no longer be undone by another tab you have open. Both now move the saved page on to a new version, so other tabs notice the change instead of quietly writing their older copy back over it.
+- Export always works, including while saving is failing or paused. Before, it refused to run in exactly the situation where you would reach for it.
+- Recovery copies are kept once per incident rather than piling up, and the recovery screen now describes the copies that actually exist. Start fresh also waits until a copy of your data is safely stored before it clears anything.
+- Saving stays paused until your saved page has loaded, so an edit made too early can no longer replace newer data with an older copy.
+- Search engines inside an imported backup are validated the same way as everything else in the file, so a tampered file cannot slip in an engine with an unsafe address.
+- Dials inside a folder can now be edited, deleted and moved back out to the main grid. Deleting a dial asks for confirmation first, wherever it sits.
+- Escape closes one dialog at a time instead of closing several at once.
+- Firefox is detected correctly again, so its favicon handling and the Apps panel work as intended.
+- The privacy text now matches exactly what the extension contacts, with nothing claimed that does not happen.
+- Import files larger than 8 MB are refused with a clear message instead of being read.
+- Weather requests now time out instead of leaving the panel waiting.
+
+### Changed
+
+- The top sites permission is optional. It is asked for only when you open the top sites panel, not when the extension is installed.
+- Faster new tabs: the startup snapshot is written less often, the to-do badge updates only when your to-dos actually change, and the colour picker saves once when you settle on a colour instead of repeatedly while you drag.
+
 ## [1.0.6] - 2026-12-11
 
 This release is about not losing data that is already saved. Nothing new was added to the page.
