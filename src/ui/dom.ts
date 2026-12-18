@@ -142,6 +142,11 @@ export interface DialogOptions {
   onClose?: () => void;
 }
 
+/** True while any modal dialog is open: layers under a dialog must ignore Escape. */
+export function isDialogOpen(): boolean {
+  return dialogStack().length > 0;
+}
+
 export function openDialog(opts: DialogOptions): { close: () => void; root: HTMLElement } {
   const previous = document.activeElement as HTMLElement | null;
   const scrim = el('div', { class: 'scrim', role: 'presentation' });

@@ -538,3 +538,23 @@ test('D21: blob keys can be listed and deleted, so a blob no document points at 
     globalThis.chrome = previous;
   }
 });
+
+test('N1: two boots over the same unreadable raw value keep one incident copy', async () => {
+  const raw = { schemaVersion: 99, dials: [{ id: 'x', title: 'Broken' }] };
+  await withExtensionStorage({ [STORAGE_KEY]: raw }, {}, async ({ values }) => {
+    const firstBoot = createStorage();
+    await preserveUnreadableDocument(firstBoot, structuredClone(values[STORAGE_KEY]), 'Unsupported schema version: 99');
+    const afterFirst = Object.keys(values).filter((key) => key.startsWith(`${RECOVERY_KEY}.`));
+    assert.equal(afterFirst.length, 1, 'the first boot keeps one copy');
+
+    const secondBoot = createStorage();
+    await preserveUnreadableDocument(secondBoot, structuredClone(values[STORAGE_KEY]), 'Unsupported schema version: 99');
+    const afterSecond = Object.keys(values).filter((key) => key.startsWith(`${RECOVERY_KEY}.`));
+    assert.equal(afterSecond.length, 1, 'the second boot over the same raw value adds no copy');
+
+    const different = { schemaVersion: 99, dials: [{ id: 'y', title: 'Other' }] };
+    await preserveUnreadableDocument(secondBoot, different, 'Unsupported schema version: 99');
+    const afterDifferent = Object.keys(values).filter((key) => key.startsWith(`${RECOVERY_KEY}.`));
+    assert.equal(afterDifferent.length, 2, 'a different raw value still gets its own copy');
+  });
+});

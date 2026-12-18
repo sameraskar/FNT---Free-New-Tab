@@ -189,3 +189,137 @@ test('acceptNoChange does not change behaviour on the normal path (no newer docu
 // against a newer document is still a genuine, reported conflict. See
 // 'a save that cannot be reapplied cleanly against a newer document is
 // reported as a conflict, not silently dropped' earlier in this file.
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+function plainAdapter(handlers) {
+  return {
+    get: handlers.get,
+    set: handlers.set,
+    async clear() { await handlers.clear?.(); },
+    async getBlob() { return null; },
+    async putBlob() {},
+    async deleteBlob() {},
+    onExternalChange() { return () => undefined; },
+  };
+}
+
+test('N3: two tabs writing the same revision: the loser detects the overwrite and reports a conflict', async () => {
+  const base = createDefaultDoc();
+  let stored = structuredClone(base);
+  const aWrote = deferred();
+  const bWrote = deferred();
+  let aGets = 0;
+  let bGets = 0;
+  const adapter = (which) => plainAdapter({
+    async get() {
+      if (which === 'a') {
+        aGets += 1;
+        if (aGets === 1) return structuredClone(base);
+        // Read-back waits for B's same-revision overwrite to land.
+        await bWrote.promise;
+        return structuredClone(stored);
+      }
+      bGets += 1;
+      if (bGets === 1) return structuredClone(base);
+      return structuredClone(stored);
+    },
+    async set(next) {
+      stored = structuredClone(next);
+      if (which === 'a') aWrote.resolve();
+      else bWrote.resolve();
+    },
+  });
+  const storeA = new DocStore(adapter('a'), structuredClone(base));
+  const storeB = new DocStore(adapter('b'), structuredClone(base));
+
+  const saveA = storeA.save((d) => { addDial(d, 'https://a.example/', 'A'); });
+  await aWrote.promise;
+  await new Promise((r) => setTimeout(r, 5));
+  const savedB = await storeB.save((d) => { addDial(d, 'https://b.example/', 'B'); });
+
+  assert.equal(savedB.revision, base.revision + 1, 'B wrote the same revision A wrote');
+  await assert.rejects(
+    () => saveA,
+    (err) => {
+      assert.ok(err instanceof SaveConflictError, 'the loser reports a conflict, not a save');
+      return true;
+    },
+  );
+  assert.ok(storeA.get().dials.some((d) => d.title === 'B'), 'A adopted what is actually stored');
+  assert.ok(stored.dials.some((d) => d.title === 'B'), 'B is the document in storage');
+});
+
+test('N3: a third tab that built on top of this write is adopted without a false conflict', async () => {
+  const base = createDefaultDoc();
+  let stored = structuredClone(base);
+  let gets = 0;
+  const storeA = new DocStore(plainAdapter({
+    async get() {
+      gets += 1;
+      if (gets === 1) return structuredClone(base);
+      // Read-back: another tab read revision 1 (with A's dial) and wrote
+      // revision 2 with its own dial added on top.
+      const topped = structuredClone(stored);
+      addDial(topped, 'https://c.example/', 'C');
+      topped.revision += 1;
+      topped.updatedAt = new Date(Date.parse(topped.updatedAt) + 1000).toISOString();
+      stored = structuredClone(topped);
+      return structuredClone(stored);
+    },
+    async set(next) { stored = structuredClone(next); },
+  }), structuredClone(base));
+
+  const saved = await storeA.save((d) => { addDial(d, 'https://a.example/', 'A'); });
+  assert.equal(saved.revision, base.revision + 2);
+  assert.deepEqual(saved.dials.filter((d) => d.title === 'A' || d.title === 'C').map((d) => d.title).sort(), ['A', 'C']);
+  assert.equal(storeA.get().revision, base.revision + 2);
+});
+
+test('N3: a replace that another tab overwrote at the same revision is reported, and the stored document is adopted', async () => {
+  const base = createDefaultDoc();
+  let stored = structuredClone(base);
+  const rWrote = deferred();
+  const aWrote = deferred();
+  let rGets = 0;
+  let aGets = 0;
+  const restored = createDefaultDoc();
+  restored.dials = [{ ...restored.dials[0], id: 'restored-1', title: 'Restored', url: 'https://restored.example/' }];
+
+  const storeR = new DocStore(plainAdapter({
+    async get() {
+      rGets += 1;
+      if (rGets === 1) return structuredClone(base);
+      await aWrote.promise;
+      return structuredClone(stored);
+    },
+    async set(next) { stored = structuredClone(next); rWrote.resolve(); },
+  }), structuredClone(base));
+  const storeA = new DocStore(plainAdapter({
+    async get() {
+      aGets += 1;
+      if (aGets === 1) return structuredClone(base);
+      return structuredClone(stored);
+    },
+    async set(next) { stored = structuredClone(next); aWrote.resolve(); },
+  }), structuredClone(base));
+
+  const replacePromise = storeR.replace(restored);
+  await rWrote.promise;
+  await new Promise((r) => setTimeout(r, 5));
+  const savedA = await storeA.save((d) => { d.settings.showLabels = false; });
+  assert.equal(savedA.revision, base.revision + 1, 'the save landed on the same revision the replace wrote');
+  await assert.rejects(
+    () => replacePromise,
+    (err) => {
+      assert.ok(err instanceof SaveConflictError, 'the lost replace is reported');
+      return true;
+    },
+  );
+  assert.equal(storeR.get().settings.showLabels, false, 'the replace adopted the document actually stored');
+  assert.ok(stored.dials.some((d) => d.title !== 'Restored'), 'storage holds the save, not the replaced restore');
+});

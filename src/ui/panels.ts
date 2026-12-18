@@ -1,7 +1,7 @@
 import type { Doc, Note, Settings, Todo } from '../types';
 import { addNote, addTodo, openTodoCount } from '../data/ops';
 import { api, faviconUrl, hasPermission, isFirefox, notifyBackground, openUrl, requestPermission, type PermName } from '../platform/index';
-import { el, formatRelative, icon, openDialog, toast } from './dom';
+import { el, formatRelative, icon, isDialogOpen, openDialog, toast } from './dom';
 
 export interface PanelContext {
   getDoc: () => Doc;
@@ -559,6 +559,9 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    // A dialog above the rail owns Escape until it is closed: one press must
+    // not close the dialog and the panel together.
+    if (isDialogOpen()) return;
     if (active) close();
     else if (mode === 'auto' && railed) {
       setRaised(false);

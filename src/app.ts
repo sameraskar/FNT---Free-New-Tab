@@ -20,7 +20,7 @@ import { createWeatherPanel } from './ui/weather';
 import { applyWallpaper, compressImage, iconThumbFrom } from './ui/wallpaper';
 import { applyThumbs, missingThumbs } from './data/icon-thumb';
 import { downloadText, notifyBackground, openUrl } from './platform/index';
-import { confirmDialog, el, icon, openDialog } from './ui/dom';
+import { confirmDialog, el, icon, isDialogOpen, openDialog } from './ui/dom';
 import { showLoadFailedBanner, showRecoveryScreen } from './ui/recovery';
 
 let store: DocStore;
@@ -147,9 +147,9 @@ function openFolderOverlay(folder: Folder): void {
 
   const openMenu = (x: number, y: number, dial: Dial) => {
     closeMenu();
-    const box = el('div', { class: 'context-menu', role: 'menu', 'aria-label': `Actions for ${dial.title}` });
+    const box = el('div', { class: 'ctx-menu', role: 'menu', 'aria-label': `Actions for ${dial.title}` });
     const item = (label: string, run: () => void, cls = '') => {
-      const b = el('button', { class: cls ? `context-item ${cls}` : 'context-item', type: 'button', role: 'menuitem', text: label });
+      const b = el('button', { class: cls, type: 'button', role: 'menuitem', text: label });
       b.addEventListener('click', () => { closeMenu(); run(); });
       box.append(b);
     };
@@ -264,6 +264,9 @@ function openFolderOverlay(folder: Folder): void {
 
   const onKey = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
+      // A dialog above this overlay owns Escape until it is closed: one press
+      // must not tear the dialog and the overlay down together.
+      if (isDialogOpen()) return;
       if (menu) { closeMenu(); return; }
       e.stopPropagation();
       close();

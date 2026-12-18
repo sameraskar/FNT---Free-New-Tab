@@ -115,6 +115,50 @@ function toStorageWriteError(err: unknown): StorageWriteError {
   return new StorageWriteError(message, err);
 }
 
+function isObj(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null;
+}
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!isObj(a) || !isObj(b)) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  return ka.every((k) => k in b && deepEqual(a[k], b[k]));
+}
+
+/** Keys that differ on every write by design, never part of a content change. */
+const META_KEYS = new Set(['revision', 'updatedAt']);
+
+/**
+ * True when every change between `before` and `after` is present in `actual`:
+ * a third tab that built on top of this write carries the change forward, so
+ * the write is not lost even though the stored revision moved past it. Never
+ * compares serialised content, only field by field.
+ */
+function changePreserved(before: unknown, after: unknown, actual: unknown): boolean {
+  if (deepEqual(before, after)) return true;
+  if (deepEqual(actual, after)) return true;
+  if (Array.isArray(before) && Array.isArray(after) && Array.isArray(actual)) {
+    return after.every((item, i) => {
+      const prev = before[i];
+      if (deepEqual(prev, item)) return true;
+      if (isObj(item) && isObj(prev) && typeof item.id === 'string' && prev.id === item.id) {
+        const kept = actual.find((a) => isObj(a) && a.id === item.id);
+        return kept !== undefined && changePreserved(prev, item, kept);
+      }
+      return actual.some((a) => deepEqual(a, item));
+    });
+  }
+  if (isObj(before) && isObj(after) && isObj(actual)) {
+    if (Array.isArray(before) || Array.isArray(after) || Array.isArray(actual)) return false;
+    return Object.keys(after).every((k) =>
+      META_KEYS.has(k) || deepEqual(before[k], after[k]) || changePreserved(before[k], after[k], actual[k]));
+  }
+  return false;
+}
+
 /**
  * Options for `DocStore.save()`.
  *
@@ -194,23 +238,30 @@ export function createStorage(): StorageAdapter {
       };
       if (api) {
         // Every incident keeps its own copy, so a second one never replaces the
-        // first. RECOVERY_KEY keeps the earliest copy for older readers. A load
-        // that only trimmed fields is recorded once per revision, not per boot.
-        if (revision !== undefined) {
-          const all = (await api.storage.local.get(null)) ?? {};
-          const seen = Object.entries(all).some(
-            ([key, value]) =>
-              key.startsWith(RECOVERY_INCIDENT_PREFIX) && isRecoveryRecord(value) && value.revision === revision,
-          );
-          if (seen) return;
+        // first. RECOVERY_KEY keeps the earliest copy for older readers.
+        const all = (await api.storage.local.get(null)) ?? {};
+        const incidents = Object.entries(all)
+          .filter(([key]) => key.startsWith(RECOVERY_INCIDENT_PREFIX))
+          .map(([, value]) => value as RecoveryRecord)
+          .filter(isRecoveryRecord)
+          .sort((a, b) => a.preservedAt.localeCompare(b.preservedAt));
+        // An unreadable document has no revision: keep one copy per distinct
+        // raw value, not one per boot. When the newest kept copy serialises to
+        // exactly this raw, the data is already on disk.
+        if (revision === undefined) {
+          const serialised = JSON.stringify(raw ?? null);
+          const newest = incidents[incidents.length - 1];
+          if (newest && JSON.stringify(newest.raw ?? null) === serialised) return;
         }
+        // A load that only trimmed fields is recorded once per revision as well.
+        if (revision !== undefined && incidents.some((value) => value.revision === revision)) return;
         let incidentKey = `${RECOVERY_INCIDENT_PREFIX}${record.preservedAt}`;
         const clash = await api.storage.local.get(incidentKey);
         if (clash?.[incidentKey]) {
           incidentKey = `${incidentKey}.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
         }
-        const first = await api.storage.local.get(RECOVERY_KEY);
-        if (!first?.[RECOVERY_KEY]) await api.storage.local.set({ [RECOVERY_KEY]: record });
+        const first = all[RECOVERY_KEY];
+        if (!isRecoveryRecord(first)) await api.storage.local.set({ [RECOVERY_KEY]: record });
         await api.storage.local.set({ [incidentKey]: record });
         return;
       }
@@ -328,8 +379,6 @@ export class DocStore {
   /** True while a save/replace of this tab's own is being written. */
   private saving = false;
   private externalUnsubscribe: (() => void) | null = null;
-  /** Highest revision another tab wrote while a save of ours was in flight. */
-  private pendingExternalRevision = 0;
   /** When set, every write is refused with SaveBlockedError carrying this reason. */
   private saveBlockedReason: string | null = null;
 
@@ -394,13 +443,10 @@ export class DocStore {
     this.externalUnsubscribe?.();
     this.externalUnsubscribe = null;
     this.externalUnsubscribe = this.adapter.onExternalChange((incoming) => {
-      // A save in flight re-reads storage before committing and verifies what it
-      // wrote afterwards, so record the event instead of acting on it here: a
-      // write that lost the race is then reported as a conflict, not as saved.
-      if (this.saving) {
-        this.pendingExternalRevision = Math.max(this.pendingExternalRevision, incoming.revision);
-        return;
-      }
+      // A save in flight verifies what it wrote by reading storage back when it
+      // finishes, so this event is skipped here: acting on it mid-save would
+      // race the save's own read-back.
+      if (this.saving) return;
       // Ignore a stale event and this tab's own write echoed back to it.
       if (incoming.revision <= this.doc.revision) return;
       this.doc = structuredClone(incoming);
@@ -431,6 +477,7 @@ export class DocStore {
     this.saving = true;
     try {
       const baselineRevision = this.doc.revision;
+      const beforeApply = structuredClone(this.doc);
 
       let stored: Doc | null = null;
       try {
@@ -493,17 +540,30 @@ export class DocStore {
 
       // Post-write verify. A write that another tab has already landed on top of
       // or replaced must not be reported as saved: read the document back and
-      // require the revision this save wrote. When a change from elsewhere
-      // arrived during the save, the content must match too. A losing write is
-      // reported as a conflict, with the newer document adopted so the page
-      // continues from the truth rather than a snapshot that is already gone.
+      // require the revision this save wrote, or a newer document that still
+      // carries this save's change. An equal-revision overwrite (same revision,
+      // different updatedAt) is a lost write too: the storage engine replaced
+      // this document without bumping the revision. A losing write is reported
+      // as a conflict, with the newer document adopted so the page continues
+      // from the truth rather than a snapshot that is already gone.
       try {
         const readBack = await this.adapter.get();
-        const lost =
-          readBack !== null &&
-          (readBack.revision > writeRevision ||
-            (this.pendingExternalRevision > writeRevision &&
-              normalizeForCompare(readBack) !== normalizeForCompare(working)));
+        let lost = false;
+        if (readBack !== null) {
+          if (readBack.revision === writeRevision) {
+            // Same revision with a different updatedAt: another tab overwrote
+            // this write on the same revision slot, so this save lost.
+            lost = readBack.updatedAt !== working.updatedAt;
+          } else if (readBack.revision > writeRevision) {
+            // A newer document: a conflict only when it no longer carries this
+            // save's change. A third tab that built on top of this write keeps
+            // it, and the newer document is adopted without a false conflict.
+            lost = !changePreserved(beforeApply, working, readBack);
+          } else {
+            // The stored document went backwards: this write is gone.
+            lost = true;
+          }
+        }
         if (lost && readBack) {
           this.doc = structuredClone(readBack);
           this.persisted();
@@ -514,12 +574,18 @@ export class DocStore {
             this.doc,
           );
         }
+        if (readBack !== null && readBack.revision > writeRevision) {
+          // Built on top of this write: adopt the newer document as the saved
+          // state, there is nothing to report as a conflict.
+          this.doc = structuredClone(readBack);
+          this.persisted();
+          this.listeners.forEach((l) => l(this.doc));
+          return this.doc;
+        }
       } catch (err) {
         // A failed read-back cannot disprove the write that just landed; the
         // conflict thrown above is the one error that must surface.
         if (err instanceof SaveConflictError) throw err;
-      } finally {
-        this.pendingExternalRevision = 0;
       }
 
       this.doc = working;
@@ -568,10 +634,48 @@ export class DocStore {
       next.revision = Math.max(this.doc.revision, storedRevision, next.revision ?? 0) + 1;
       next.schemaVersion = SCHEMA_VERSION;
       next.updatedAt = new Date().toISOString();
+      const beforeReplace = structuredClone(this.doc);
       try {
         await this.adapter.set(next);
       } catch (err) {
         throw toStorageWriteError(err);
+      }
+      // Same read-back verify as a save: a restore that another tab overwrote
+      // at the same revision (caught by updatedAt, never by content) must not be
+      // reported as restored, and a newer document that still carries the
+      // restore is adopted quietly.
+      try {
+        const readBack = await this.adapter.get();
+        if (readBack) {
+          let lost = false;
+          if (readBack.revision === next.revision) {
+            lost = readBack.updatedAt !== next.updatedAt;
+          } else if (readBack.revision > next.revision) {
+            lost = !changePreserved(beforeReplace, next, readBack);
+            if (!lost) {
+              this.doc = structuredClone(readBack);
+              this.persisted();
+              this.listeners.forEach((l) => l(this.doc));
+              return this.doc;
+            }
+          } else {
+            lost = true;
+          }
+          if (lost) {
+            this.doc = structuredClone(readBack);
+            this.persisted();
+            this.listeners.forEach((l) => l(this.doc));
+            this.onExternalUpdate?.(this.doc, 'conflict');
+            throw new SaveConflictError(
+              'The restore was replaced by another change before it finished saving. This page now shows the version that is actually stored.',
+              this.doc,
+            );
+          }
+        }
+      } catch (err) {
+        // A failed read-back cannot disprove the write that just landed; the
+        // conflict thrown above is the one error that must surface.
+        if (err instanceof SaveConflictError) throw err;
       }
       this.doc = next;
       this.persisted();

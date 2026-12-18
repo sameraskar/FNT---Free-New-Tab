@@ -575,7 +575,7 @@ test('B8: the folder overlay follows a rename, moves a dial out, and closes on E
   const open = await waitFor(() => doc.querySelector('.folder-panel'), 2000, 'folder overlay with a dial');
   const inside = await waitFor(() => open.querySelector('.dial[data-dial-id]'), 2000, 'dial inside the folder');
   inside.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, clientX: 40, clientY: 40 }));
-  const menu = await waitFor(() => doc.querySelector('.context-menu'), 2000, 'folder dial menu');
+  const menu = await waitFor(() => doc.querySelector('.ctx-menu[aria-label]'), 2000, 'folder dial menu');
   assert.deepEqual([...menu.querySelectorAll('button')].map((b) => b.textContent), ['Edit', 'Move out of folder', 'Delete']);
   [...menu.querySelectorAll('button')].find((b) => b.textContent === 'Move out of folder').click();
   await waitFor(() => open.textContent.includes('This folder is empty'), 2000, 'dial moved out');
@@ -754,6 +754,13 @@ test('when every icon download fails, the import report shows zero downloaded an
     [...report.querySelectorAll('button')].find((b) => b.textContent === 'Done').click();
     await waitFor(() => (lastDialog()?.getAttribute('aria-label') ?? '') !== 'Legacy import report', 3000, 'report closed');
     assert.equal(doc.querySelector('.dialog[aria-label="Your edit was not applied"]'), null, 'no conflict dialog ever opened');
+    // One Escape closes one layer: close the Settings dialog opened for the
+    // import, then lower the rail that opening it raised.
+    for (let i = 0; i < 5 && doc.querySelector('.dialog'); i += 1) {
+      pressKey('Escape');
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    if (doc.querySelector('.rail')?.classList.contains('open')) pressKey('Escape');
   } finally {
     globalThis.fetch = original;
   }
@@ -1027,6 +1034,56 @@ test('A2: Export downloads the file even when the save that records it fails', a
   assert.equal(doc.querySelector('.dialog'), null, 'every dialog is closed');
 });
 
+test('N2: the folder overlay menu uses the positioned ctx-menu class', () => {
+  const rule = css.match(/\.ctx-menu\s*\{([^}]*)\}/);
+  assert.ok(rule, '.ctx-menu has a rule in styles.css');
+  assert.match(rule[1], /position:\s*fixed/, '.ctx-menu is positioned fixed');
+  const z = Number((rule[1].match(/z-index:\s*(\d+)/) || [])[1]);
+  const panel = css.match(/\.folder-panel\s*\{([^}]*)\}/);
+  const panelZ = Number((panel?.[1].match(/z-index:\s*(\d+)/) || [])[1]);
+  assert.ok(Number.isFinite(z) && Number.isFinite(panelZ) && z > panelZ, `menu z-index ${z} above overlay z-index ${panelZ}`);
+  const source = readFileSync(new URL('../src/app.ts', import.meta.url), 'utf8');
+  assert.ok(source.includes("class: 'ctx-menu'"), 'the folder overlay menu uses the ctx-menu class');
+  assert.equal(source.includes("'context-menu'"), false, 'no element uses the old unstyled class');
+});
+
+test('N6: Escape over a dialog opened from the folder overlay closes only the dialog', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  const grid = doc.getElementById('grid');
+  grid.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, clientX: 20, clientY: 20 }));
+  const menu = await waitFor(() => doc.querySelector('.ctx-menu'), 2000, 'grid menu');
+  [...menu.querySelectorAll('button')].find((b) => b.textContent === 'New folder').click();
+  await waitFor(() => doc.querySelector('.dialog'), 2000, 'new folder dialog');
+  doc.querySelector('.dialog input').value = 'Escape check';
+  [...doc.querySelectorAll('.dialog button')].find((b) => b.textContent === 'Create').click();
+  const overlay = await waitFor(() => doc.querySelector('.folder-panel'), 2000, 'overlay');
+  [...overlay.querySelectorAll('button')].find((b) => b.textContent === 'Rename').click();
+  await waitFor(() => doc.querySelector('.dialog'), 2000, 'rename dialog over the overlay');
+  pressKey('Escape');
+  await waitFor(() => !doc.querySelector('.dialog'), 2000, 'Escape closes the dialog');
+  assert.ok(doc.querySelector('.folder-panel'), 'the folder overlay stays open');
+  pressKey('Escape');
+  await waitFor(() => !doc.querySelector('.folder-panel'), 2000, 'second Escape closes the overlay');
+});
+
+test('N6: Escape over a dialog on a rail panel closes only the dialog', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  doc.querySelector('.rail [aria-label="To-dos"]').click();
+  const panel = await waitFor(() => doc.querySelector('.panel.open'), 2000, 'rail panel opens');
+  const { openDialog } = await import('../.test-build/ui/dom.js');
+  openDialog({ title: 'Dialog over the panel', lede: 'Escape closes this first', actions: [{ label: 'Close', kind: 'primary' }] });
+  await waitFor(() => doc.querySelector('.dialog'), 2000, 'dialog opens over the panel');
+  pressKey('Escape');
+  await waitFor(() => !doc.querySelector('.dialog'), 2000, 'Escape closes the dialog');
+  assert.ok(panel.classList.contains('open'), 'the rail panel stays open');
+  pressKey('Escape');
+  await waitFor(() => !doc.querySelector('.panel.open'), 2000, 'second Escape closes the panel');
+});
+
 test('A3: the recovery screen reports a failed copy and holds Start fresh until a download succeeds', async () => {
   bindAppGlobals();
   const { showRecoveryScreen } = await import('../.test-build/ui/recovery.js');
@@ -1065,3 +1122,4 @@ test('A3: the recovery screen reports a failed copy and holds Start fresh until 
   appGrid?.setAttribute('id', 'grid');
   assert.ok(screen, 'the screen was rendered for the test');
 });
+
