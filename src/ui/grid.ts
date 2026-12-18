@@ -1,5 +1,7 @@
 import type { Dial, DialStyle, Doc, Folder } from '../types';
 import { addDial as addDialOp, deleteDial, deleteFolder, moveDial, normalizeUrl, reorderFolder, reorderRootDial } from '../data/ops';
+import { SaveBlockedError, SaveConflictError, StorageWriteError } from '../data/store';
+import { dropTargetIndex } from './reorder';
 import { attachGridDrag } from './drag';
 import { faviconUrl, openUrl } from '../platform/index';
 import { confirmDialog, el, hostnameOf, icon, openDialog, toast } from './dom';
@@ -179,11 +181,15 @@ function folderTile(folder: Folder, children: Dial[]): HTMLElement {
     const child = children[i];
     const mini = el('div', { class: 'mini' });
     if (child) {
-      const src = child.iconType === 'favicon' ? initialIconSrc(child.url) ?? faviconUrl(child.url, 32) : null;
+      // Stored icons paint first, exactly like the dial's own tile; favicon dials
+      // use a session hint before asking the browser's favicon cache.
+      const uploadSrc = child.iconType === 'upload' ? child.iconData ?? child.iconThumb ?? null : null;
+      const cached = faviconCache.get(child.url);
+      const src = uploadSrc ?? (child.iconType === 'favicon' && cached !== null ? cached ?? initialIconSrc(child.url) ?? faviconUrl(child.url, 32) : null);
       if (src) {
         const img = el('img', { src, alt: '', draggable: 'false' });
         img.addEventListener('error', () => {
-          const browserSrc = child.iconType === 'favicon' ? faviconUrl(child.url, 32) : null;
+          const browserSrc = !uploadSrc && child.iconType === 'favicon' ? faviconUrl(child.url, 32) : null;
           if (browserSrc && img.src !== browserSrc) {
             img.src = browserSrc;
             return;
@@ -313,7 +319,11 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
               }
             }, isNew ? 'Dial added' : 'Dial saved');
           } catch (err) {
-            error.textContent = (err as Error).message;
+            // U9: storage errors were already shown by mutate (toast or dialog);
+            // repeat only validation messages inline.
+            if (!(err instanceof StorageWriteError) && !(err instanceof SaveBlockedError) && !(err instanceof SaveConflictError)) {
+              error.textContent = (err as Error).message;
+            }
             return false;
           }
           return true;
@@ -340,8 +350,8 @@ function contextMenu(x: number, y: number, items: Array<{ label: string; onClick
   }
   document.body.append(menu);
   const rect = menu.getBoundingClientRect();
-  menu.style.left = `${Math.min(x, window.innerWidth - rect.width - 8)}px`;
-  menu.style.top = `${Math.min(y, window.innerHeight - rect.height - 8)}px`;
+  menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
   menu.querySelector<HTMLButtonElement>('button')?.focus();
 }
 
@@ -490,12 +500,7 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
         ...root.map((d) => ({ kind: 'dial' as const, id: d.id })),
         ...folderList.map((f) => ({ kind: 'folder' as const, id: f.id })),
       ];
-      const isDragged = (item: { kind: string; id: string }) => item.kind === move.kind && item.id === move.id;
-      const filtered = items.filter((item) => !isDragged(item));
-      const pageStart = move.page * size;
-      const before = items.slice(0, pageStart).filter((item) => !isDragged(item)).length;
-      const slot = Math.max(0, Math.min(before + move.slot, filtered.length));
-      const targetIndex = filtered.slice(0, slot).filter((item) => item.kind === move.kind).length;
+      const targetIndex = dropTargetIndex(items, move.kind, move.id, move.slot, move.page, size);
       void ctx.mutate((d) => {
         if (move.kind === 'dial') reorderRootDial(d, move.id, Math.min(targetIndex, root.length - 1));
         else reorderFolder(d, move.id, Math.min(targetIndex, folderList.length - 1));
@@ -519,11 +524,18 @@ function attachGridContextMenu(container: HTMLElement, initial: GridContext): vo
     if (!ctx) return;
     const dialEl = (e.target as HTMLElement).closest<HTMLElement>('[data-dial-id]');
     const folderEl = (e.target as HTMLElement).closest<HTMLElement>('[data-folder-id]');
+    // U11: a keyboard-opened menu reports (0, 0); anchor it under the focused tile.
+    const fromKeyboard = e.clientX === 0 && e.clientY === 0;
+    const pointFor = (host: HTMLElement | null): [number, number] => {
+      if (!fromKeyboard) return [e.clientX, e.clientY];
+      const rect = host?.getBoundingClientRect() ?? container.getBoundingClientRect();
+      return [rect.left + 8, rect.bottom];
+    };
     if (folderEl?.dataset.folderId) {
       e.preventDefault();
       const folder = ctx.getDoc().folders.find((f) => f.id === folderEl.dataset.folderId);
       if (!folder) return;
-      contextMenu(e.clientX, e.clientY, [
+      contextMenu(...pointFor(folderEl), [
         { label: 'Open folder', onClick: () => ctx.openFolder(folder) },
         {
           label: 'Rename folder',
@@ -575,12 +587,9 @@ function attachGridContextMenu(container: HTMLElement, initial: GridContext): vo
       e.preventDefault();
       const dial = ctx.getDoc().dials.find((d) => d.id === dialEl.dataset.dialId);
       if (!dial) return;
-      contextMenu(e.clientX, e.clientY, [
+      contextMenu(...pointFor(dialEl), [
         { label: 'Open in new tab', onClick: () => openUrl(dial.url) },
         { label: 'Edit dial', onClick: () => ctx.editDial(dial) },
-        ...(dial.folderId
-          ? [{ label: 'Move out of folder', onClick: () => void ctx.mutate((d) => moveDial(d, dial.id, null, null), 'Dial moved out') }]
-          : []),
         {
           label: 'Delete dial',
           danger: true,
@@ -599,7 +608,7 @@ function attachGridContextMenu(container: HTMLElement, initial: GridContext): vo
       return;
     }
     e.preventDefault();
-    contextMenu(e.clientX, e.clientY, [
+    contextMenu(...pointFor(null), [
       { label: 'Add dial', onClick: () => ctx.addDial() },
       { label: 'New folder', onClick: () => ctx.newFolder() },
     ]);

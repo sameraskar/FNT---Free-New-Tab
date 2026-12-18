@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseLegacyBackup, applyLegacyImport } from '../.test-build/data/legacy.js';
 import {
-  attachLegacyIcons,
   applyLegacyIconsInPlace,
   pendingLegacyIconUrls,
   downloadIcon,
@@ -13,6 +12,14 @@ import {
   ICON_TIMEOUT_MS,
 } from '../.test-build/data/icon-import.js';
 import { createDefaultDoc } from '../.test-build/data/defaults.js';
+
+async function attachLegacyIcons(doc, parsed, report, options = {}) {
+  const urls = pendingLegacyIconUrls(doc, parsed);
+  const downloads = urls.length > 0 ? await downloadIcons(urls, options) : new Map();
+  const next = structuredClone(doc);
+  applyLegacyIconsInPlace(next, parsed, downloads, report);
+  return next;
+}
 import { exportDoc, importDoc } from '../.test-build/data/backup.js';
 
 const fixture = readFileSync(new URL('./fixtures/legacy-backup-anonymised.json', import.meta.url), 'utf8');

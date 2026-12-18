@@ -1454,3 +1454,211 @@ test('item 11: a to-do message is sent only when to-dos change', async () => {
     globalThis.chrome.runtime.sendMessage = origSend;
   }
 });
+
+test('U5: page shortcuts ignore keys while a dialog or the folder overlay is open', async () => {
+  bindAppGlobals();
+  const domDoc = dom.window.document;
+  const { boot } = await import('../.test-build/app.js');
+  for (const k of Object.keys(store)) delete store[k];
+  dom.window.localStorage.clear();
+  await boot();
+  const dialogs = () => [...domDoc.querySelectorAll('.dialog')].filter((d) => d.isConnected);
+  const searchInput = domDoc.querySelector('.search input');
+  domDoc.querySelector('.topbar [aria-label="Settings"]').click();
+  const settings = await waitFor(() => domDoc.querySelector('.dialog.wide'), 2000, 'settings dialog');
+  const openDialogs = dialogs().length;
+  pressKey('/');
+  pressKey('n');
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(dialogs().length, openDialogs, 'no shortcut opens a second dialog');
+  assert.notEqual(domDoc.activeElement, searchInput, 'slash does not steal focus from the dialog');
+  assert.ok(settings.isConnected, 'the dialog stays open');
+  pressKey('Escape');
+  await waitFor(() => !domDoc.querySelector('.scrim'), 2000, 'settings closed');
+
+  domDoc.querySelector('#grid').dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 12, clientY: 12 }));
+  const menu = await waitFor(() => domDoc.querySelector('.ctx-menu'), 1000, 'grid context menu');
+  [...menu.querySelectorAll('button')].find((b) => b.textContent === 'New folder').click();
+  const folderDialog = await waitFor(() => domDoc.querySelector('.dialog'), 2000, 'folder dialog');
+  folderDialog.querySelector('input').value = 'Shortcut check';
+  [...folderDialog.querySelectorAll('button')].find((b) => b.textContent === 'Create').click();
+  const overlay = await waitFor(() => domDoc.querySelector('.folder-panel'), 2000, 'folder overlay');
+  pressKey('/');
+  pressKey('n');
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(dialogs().length, 0, 'no shortcut opens a dialog under the overlay');
+  assert.notEqual(domDoc.activeElement, searchInput, 'slash does not steal focus from the overlay');
+  assert.ok(overlay.isConnected, 'the overlay stays open');
+  pressKey('Escape');
+  await waitFor(() => !domDoc.querySelector('.folder-panel'), 2000, 'overlay closed');
+});
+
+test('U8: the load-failed banner sits above the narrow bottom rail', () => {
+  const start = css.lastIndexOf('@media', css.indexOf('height: 58px'));
+  const block = css.slice(start, css.indexOf('.rail-spacer', start));
+  assert.match(block, /height:\s*58px/, 'the narrow layout docks a 58px rail at the bottom');
+  const match = block.match(/\.load-failed\s*\{[^}]*bottom:\s*(\d+)px/);
+  assert.ok(match, '.load-failed overrides its bottom offset for the bottom rail');
+  assert.ok(Number(match[1]) >= 58, 'the banner clears the rail instead of covering it');
+});
+
+test('U9: the dial editor stays quiet when the storage error was already shown', async () => {
+  const domDoc = dom.window.document;
+  const gridMod = await import('../.test-build/ui/grid.js');
+  const { StorageWriteError } = await import('../.test-build/data/store.js');
+  const doc = { schemaVersion: 1, revision: 1, dials: [], folders: [], todos: [], weatherCities: [], searchEngines: [], settings: {} };
+  let failure = new StorageWriteError('Storage is full');
+  const ctx = {
+    getDoc: () => doc,
+    mutate: async () => { throw failure; },
+    addDial() {}, newFolder() {}, editDial() {}, openFolder() {},
+  };
+  gridMod.openDialEditor(null, ctx);
+  const dialog = await waitFor(() => domDoc.querySelector('.dialog'), 1000, 'dial editor');
+  dialog.querySelector('#dial-url').value = 'https://example.org/';
+  const add = [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Add dial');
+  add.click();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(dialog.querySelector('.error').textContent, '', 'a storage error is not repeated inline');
+  assert.ok(dialog.isConnected, 'the editor stays open for another try');
+  failure = new Error('That address cannot be used.');
+  add.click();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(dialog.querySelector('.error').textContent, 'That address cannot be used.', 'other errors still show inline');
+  pressKey('Escape');
+  await waitFor(() => !domDoc.querySelector('.scrim'), 1000, 'dial editor closed');
+});
+
+test('U11: a keyboard-opened context menu anchors to the focused tile instead of the corner', async () => {
+  const domDoc = dom.window.document;
+  const gridMod = await import('../.test-build/ui/grid.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const doc = createDefaultDoc();
+  const container = domDoc.createElement('div');
+  domDoc.body.append(container);
+  gridMod.renderGrid(container, { getDoc: () => doc, mutate: async () => {}, addDial() {}, newFolder() {}, editDial() {}, openFolder() {} });
+  const dial = container.querySelector('[data-dial-id]');
+  assert.ok(dial, 'a dial tile rendered');
+  dial.getBoundingClientRect = () => ({ left: 120, top: 40, right: 208, bottom: 128, width: 88, height: 88, x: 120, y: 40 });
+  dial.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 0, clientY: 0 }));
+  const menu = domDoc.querySelector('.ctx-menu');
+  assert.ok(menu, 'menu opened from the keyboard event');
+  assert.equal(menu.style.left, '128px', 'anchored to the tile left edge');
+  assert.equal(menu.style.top, '128px', 'anchored under the tile');
+  pressKey('Escape');
+  container.remove();
+});
+
+test('N13: cancelling the colour picker restores the saved swatch and value', async () => {
+  bindAppGlobals();
+  const domDoc = dom.window.document;
+  const { boot } = await import('../.test-build/app.js');
+  for (const k of Object.keys(store)) delete store[k];
+  dom.window.localStorage.clear();
+  await boot();
+  const settings = await openSettingsDialog();
+  const picker = settings.querySelector('input[type="color"]');
+  const preview = settings.querySelector('[data-role="color-preview"]');
+  const savedValue = picker.value;
+  const savedBackground = preview.style.background;
+  picker.value = '#abcdef';
+  picker.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  assert.match(preview.style.background, /(#abcdef|rgb\(171,\s*205,\s*239\))/i, 'input previews the pick');
+  picker.dispatchEvent(new dom.window.Event('blur', { bubbles: true }));
+  assert.equal(preview.style.background, savedBackground, 'blur without change restores the saved swatch');
+  assert.equal(picker.value, savedValue, 'blur without change restores the saved value');
+  picker.value = '#fedcba';
+  picker.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  picker.dispatchEvent(new dom.window.Event('cancel', { bubbles: true }));
+  assert.equal(preview.style.background, savedBackground, 'cancel restores the saved swatch');
+  assert.equal(picker.value, savedValue, 'cancel restores the saved value');
+  pressKey('Escape');
+  await waitFor(() => !domDoc.querySelector('.scrim'), 2000, 'settings closed');
+});
+
+test('N14: folder previews paint stored icon data and primed favicon hints', async () => {
+  const domDoc = dom.window.document;
+  const gridMod = await import('../.test-build/ui/grid.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  gridMod.clearFaviconCache();
+  gridMod.primeFaviconHints({ 'https://hint.example/': 'data:image/png;base64,HINT' });
+  const doc = createDefaultDoc();
+  doc.folders = [{ id: 'fold-up', title: 'Up', position: 0, createdAt: 1 }];
+  doc.dials = [
+    { id: 'up-dial', title: 'Uploaded', url: 'https://up.example/', folderId: 'fold-up', position: 0, iconType: 'upload', color: '#4F8DF7', iconData: 'data:image/png;base64,UPLOADICON', iconThumb: 'data:image/png;base64,UPLOADTHUMB', createdAt: 1 },
+    { id: 'hint-dial', title: 'Hinted', url: 'https://hint.example/', folderId: 'fold-up', position: 1, iconType: 'favicon', color: '#4F8DF7', createdAt: 2 },
+  ];
+  const container = domDoc.createElement('div');
+  domDoc.body.append(container);
+  gridMod.renderGrid(container, { getDoc: () => doc, mutate: async () => {}, addDial() {}, newFolder() {}, editDial() {}, openFolder() {} });
+  const folderEl = container.querySelector('[data-folder-id="fold-up"]');
+  assert.ok(folderEl, 'folder tile rendered');
+  const previews = [...folderEl.querySelectorAll('.mini img')];
+  assert.ok(previews.some((img) => img.getAttribute('src') === 'data:image/png;base64,UPLOADICON'), 'stored icon painted in the folder preview');
+  assert.ok(previews.some((img) => img.getAttribute('src') === 'data:image/png;base64,HINT'), 'primed favicon hint painted in the folder preview');
+  gridMod.clearFaviconCache();
+  container.remove();
+});
+
+test('N15: README privacy text matches what Firefox actually contacts', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  assert.match(readme, /Firefox has no such endpoint and skips that step/, 'README says Firefox skips the favicon cache step');
+  assert.equal(/then the browser's favicon service/.test(readme), false, 'the old unconditional favicon service wording is gone');
+});
+
+test('N16: internal audit notes are ignored by git', () => {
+  const ignore = readFileSync(new URL('../.gitignore', import.meta.url), 'utf8');
+  assert.match(ignore, /^REVIEW\*\.md$/m, 'REVIEW notes are ignored');
+  assert.match(ignore, /^REAUDIT\*\.md$/m, 're-audit notes are ignored');
+});
+
+test('U6: restoring a backup while saves are paused succeeds and saves resume', async () => {
+  bindAppGlobals();
+  const domDoc = dom.window.document;
+  const { boot } = await import('../.test-build/app.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { SNAPSHOT_KEY } = await import('../.test-build/data/snapshot.js');
+  const { exportDoc } = await import('../.test-build/data/backup.js');
+  const local = globalThis.chrome.storage.local;
+  const origGet = local.get;
+  for (const k of Object.keys(store)) delete store[k];
+  dom.window.localStorage.clear();
+  dom.window.localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({
+    appVersion: '__APP_VERSION__',
+    schemaVersion: 1,
+    savedAt: 1,
+    doc: createDefaultDoc(),
+    iconHints: {},
+  }));
+  local.get = async (key) => {
+    if (key === 'doc.v1') throw new Error('storage read failed');
+    return origGet(key);
+  };
+  try {
+    await boot();
+    const banner = await waitFor(() => domDoc.querySelector('.load-failed'), 2000, 'paused banner');
+    assert.match(banner.textContent, /Could not read your saved page/);
+    assert.equal(store['doc.v1'], undefined, 'nothing overwrote the unreadable document');
+    domDoc.querySelector('.topbar [aria-label="Settings"]').click();
+    const settings = await waitFor(() => domDoc.querySelector('.dialog.wide'), 2000, 'settings dialog');
+    const restored = createDefaultDoc();
+    restored.dials.push({ ...restored.dials[0], id: 'd-restored', title: 'Restored', url: 'https://restored.example/' });
+    const backing = exportDoc(restored);
+    const input = settings.querySelector('input[type="file"][accept=".json,application/json"]')
+      ?? domDoc.querySelector('input[type="file"][accept=".json,application/json"]');
+    assert.ok(input, 'restore file input present');
+    Object.defineProperty(input, 'files', { configurable: true, value: [{ size: backing.length, text: async () => backing }] });
+    input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    const replace = await waitFor(
+      () => [...domDoc.querySelectorAll('.dialog button')].find((b) => b.isConnected && b.textContent === 'Replace'),
+      2000,
+      'replace confirmation',
+    );
+    replace.click();
+    await waitFor(() => (store['doc.v1']?.dials ?? []).some((d) => d.id === 'd-restored'), 2000, 'restored document saved while paused');
+    assert.equal(domDoc.querySelector('.load-failed'), null, 'the paused banner is gone once saves resume');
+    assert.ok(domDoc.querySelector('.toast')?.textContent.includes('Backup restored'), 'the restore is confirmed');
+  } finally {
+    local.get = origGet;
+  }
+});

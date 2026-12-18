@@ -35,13 +35,7 @@ export interface AuthoritativeLoad {
 /**
  * The authoritative load. Returns a document only when storage is empty or the
  * stored document is valid; an unreadable document is surfaced, never replaced.
- */
-export async function loadAuthoritativeDoc(adapter: StorageAdapter): Promise<Doc> {
-  return (await loadAuthoritative(adapter)).doc;
-}
-
-/**
- * The same read, reporting what the strict validator had to remove. A load that
+ * It reports what the strict validator had to remove: a load that
  * trims a stored value must never do so silently: the caller preserves the raw
  * document and tells the user which values were replaced.
  */

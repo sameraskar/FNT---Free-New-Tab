@@ -1,4 +1,4 @@
-import { insertionIndex, type CellRect } from './reorder';
+import { clampSlotForKind, insertionIndex, type CellRect } from './reorder';
 
 export type DragKind = 'dial' | 'folder';
 
@@ -128,7 +128,7 @@ function beginDrag(s: Session): void {
   s.width = rect.width || 88;
   s.height = rect.height || 88;
   s.cells = collectCells(s.container, s.node);
-  s.slot = insertionIndex(s.cells.map((c) => c.rect), s.startX, s.startY);
+  s.slot = clampSlotForKind(s.cells, insertionIndex(s.cells.map((c) => c.rect), s.startX, s.startY), s.kind);
   s.placeholder = makePlaceholder(s.width, s.height);
   s.node.parentElement?.insertBefore(s.placeholder, s.node);
   s.node.addEventListener('click', swallowClick, true);
@@ -216,7 +216,7 @@ function afterPageSwitch(s: Session): void {
   );
   duplicate?.remove();
   s.cells = collectCells(s.container, s.node);
-  s.slot = insertionIndex(s.cells.map((c) => c.rect), s.lastX, s.lastY);
+  s.slot = clampSlotForKind(s.cells, insertionIndex(s.cells.map((c) => c.rect), s.lastX, s.lastY), s.kind);
   s.placeholder = makePlaceholder(s.width, s.height);
   const before = s.cells[Math.min(s.slot, s.cells.length)]?.el ?? addTile(s.container);
   s.container.insertBefore(s.placeholder, before);
@@ -224,7 +224,7 @@ function afterPageSwitch(s: Session): void {
 }
 
 function updateSlot(s: Session): void {
-  const slot = insertionIndex(s.cells.map((c) => c.rect), s.lastX, s.lastY);
+  const slot = clampSlotForKind(s.cells, insertionIndex(s.cells.map((c) => c.rect), s.lastX, s.lastY), s.kind);
   if (slot !== s.slot) {
     s.slot = slot;
     movePlaceholder(s, slot);

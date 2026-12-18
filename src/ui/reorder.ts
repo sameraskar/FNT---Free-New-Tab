@@ -50,3 +50,40 @@ export function insertionIndex(cells: CellRect[], x: number, y: number): number 
   }
   return row[row.length - 1] + 1;
 }
+
+export type RootItemKind = 'dial' | 'folder';
+
+/**
+ * Keeps a drop preview in the range a same-kind reorder can actually reach.
+ * Root dials always render before folders, so a dial can never pass the first
+ * folder and a folder can never land among the dials. Without this clamp the
+ * preview shows a slot the committed position can never reproduce (B17, U10).
+ */
+export function clampSlotForKind(
+  cells: ReadonlyArray<{ kind: RootItemKind }>,
+  slot: number,
+  kind: RootItemKind,
+): number {
+  const firstFolder = cells.findIndex((cell) => cell.kind === 'folder');
+  if (firstFolder === -1) return slot;
+  return kind === 'dial' ? Math.min(slot, firstFolder) : Math.max(slot, firstFolder);
+}
+
+/**
+ * Maps a drop on `page` to the same-kind insertion index the reorder operations
+ * take, using the same clamping the preview uses so what is shown is what lands.
+ */
+export function dropTargetIndex(
+  items: ReadonlyArray<{ kind: RootItemKind; id: string }>,
+  kind: RootItemKind,
+  id: string,
+  slot: number,
+  page: number,
+  pageSize: number,
+): number {
+  const isDragged = (item: { kind: RootItemKind; id: string }) => item.kind === kind && item.id === id;
+  const filtered = items.filter((item) => !isDragged(item));
+  const before = items.slice(0, page * pageSize).filter((item) => !isDragged(item)).length;
+  const globalSlot = clampSlotForKind(filtered, Math.max(0, Math.min(before + slot, filtered.length)), kind);
+  return filtered.slice(0, globalSlot).filter((item) => item.kind === kind).length;
+}

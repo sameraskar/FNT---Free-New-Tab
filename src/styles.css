@@ -918,6 +918,8 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
     padding: 6px 8px;
     gap: 0;
   }
+  /* U8: with the rail docked at the bottom, the banner sits above its 58px bar. */
+  .load-failed { bottom: 70px; }
   .rail-spacer { display: none; }
   .rail-tip { display: none; }
   body[data-sidebar="auto"] .rail:not(.open) { transform: translateY(100%); }

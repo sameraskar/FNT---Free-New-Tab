@@ -186,16 +186,38 @@ const ext = () => {
   return g.chrome?.storage?.local ? g.chrome : g.browser ?? null;
 };
 
+let dbConnection: Promise<IDBDatabase> | null = null;
+
+/** One shared IndexedDB connection per page; reopened only after it closes. */
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (dbConnection) return dbConnection;
+  dbConnection = new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, 1);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains('blobs')) db.createObjectStore('blobs');
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      const forget = () => {
+        if (dbConnection === opened) dbConnection = null;
+      };
+      // Another context upgrading the schema needs this connection gone, and a
+      // closed connection must not be reused for the next blob call.
+      db.onversionchange = () => {
+        db.close();
+        forget();
+      };
+      db.onclose = forget;
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbConnection = null;
+      reject(req.error);
+    };
   });
+  const opened = dbConnection;
+  return dbConnection;
 }
 
 async function blobTx<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
@@ -410,11 +432,6 @@ export class DocStore {
     this.doc = initial ?? createDefaultDoc();
   }
 
-  static async load(adapter: StorageAdapter): Promise<DocStore> {
-    const existing = await adapter.get();
-    return new DocStore(adapter, existing ?? createDefaultDoc());
-  }
-
   get(): Doc {
     return this.doc;
   }
@@ -502,10 +519,11 @@ export class DocStore {
       let stored: Doc | null = null;
       try {
         stored = await this.adapter.get();
-      } catch {
-        // A failed read should not block an otherwise-good save; fall back to
-        // writing optimistically from what this tab already has in memory.
-        stored = null;
+      } catch (err) {
+        // R3: without the pre-read this tab cannot know whether another tab
+        // wrote a higher revision, so an optimistic write could silently
+        // discard that change. Refuse the save and leave the document as it was.
+        throw toStorageWriteError(err);
       }
 
       let working: Doc;
@@ -617,12 +635,12 @@ export class DocStore {
     }
   }
 
-  async replace(doc: Doc): Promise<Doc> {
+  async replace(doc: Doc, options: { allowWhileBlocked?: boolean } = {}): Promise<Doc> {
     const previousTail = this.saveQueue;
     const task = previousTail
       .catch(() => undefined)
       .then(() => {
-        this.assertWritable();
+        if (!options.allowWhileBlocked) this.assertWritable();
         return this.performReplace(doc);
       });
     this.saveQueue = task.then(

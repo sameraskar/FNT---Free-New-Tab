@@ -49,13 +49,13 @@ test('default document has exactly the four starter dials and no other data', ()
 
 test('store saves, bumps revision and reloads the same document', async () => {
   const adapter = memoryAdapter();
-  const store = await DocStore.load(adapter);
+  const store = new DocStore(adapter, (await adapter.get()) ?? createDefaultDoc());
   const before = store.get().revision;
   await store.save((d) => addDial(d, 'example.org', 'Example'));
   assert.equal(store.get().revision, before + 1);
   assert.equal(store.get().dials.length, 5);
 
-  const reloaded = await DocStore.load(adapter);
+  const reloaded = new DocStore(adapter, (await adapter.get()) ?? createDefaultDoc());
   assert.equal(reloaded.get().dials.length, 5);
   assert.equal(reloaded.get().dials[4].title, 'Example');
   assert.equal(normalizeForCompare(reloaded.get()), normalizeForCompare(store.get()));
@@ -101,9 +101,9 @@ test('sidebar mode defaults to auto and round-trips through the document', async
 
   for (const mode of ['always', 'hidden', 'auto']) {
     const adapter = memoryAdapter();
-    const store = await DocStore.load(adapter);
+    const store = new DocStore(adapter, (await adapter.get()) ?? createDefaultDoc());
     await store.save((d) => { d.settings.sidebarMode = mode; });
-    const reloaded = await DocStore.load(adapter);
+    const reloaded = new DocStore(adapter, (await adapter.get()) ?? createDefaultDoc());
     assert.equal(reloaded.get().settings.sidebarMode, mode);
   }
 

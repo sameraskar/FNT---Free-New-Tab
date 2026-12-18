@@ -147,6 +147,11 @@ export function isDialogOpen(): boolean {
   return dialogStack().length > 0;
 }
 
+/** True while the folder overlay is open: page shortcuts wait until it closes. */
+export function isOverlayOpen(): boolean {
+  return document.querySelector('.folder-panel') !== null;
+}
+
 export function openDialog(opts: DialogOptions): { close: () => void; root: HTMLElement } {
   const previous = document.activeElement as HTMLElement | null;
   const scrim = el('div', { class: 'scrim', role: 'presentation' });

@@ -71,7 +71,7 @@ function docWithThumbs() {
   return doc;
 }
 
-const { missingThumbs, applyThumbs } = await import('../.test-build/data/icon-thumb.js');
+const { missingThumbs, applyThumbs, nextThumbSkips, thumbSkipKey } = await import('../.test-build/data/icon-thumb.js');
 
 test('a dial whose full icon is trimmed still paints its thumbnail on the snapshot paint', () => {
   useThisDom();
@@ -147,7 +147,7 @@ test('stored icons without a thumbnail get one generated and saved exactly once'
   };
   const generate = async (iconData) => `data:image/png;base64,thumb-${iconData.length}`;
 
-  const first = await missingThumbs(stored.dials, generate);
+  const first = (await missingThumbs(stored.dials, generate)).thumbs;
   assert.equal(first.size, 3, 'every icon without a thumbnail is queued');
   await save((d) => { applyThumbs(d, first); });
   assert.equal(writes, 1, 'one migration write');
@@ -156,7 +156,7 @@ test('stored icons without a thumbnail get one generated and saved exactly once'
     assert.equal(dial.iconData.length, doc.dials[0].iconData.length, 'the full icon is untouched');
   }
 
-  const second = await missingThumbs(stored.dials, generate);
+  const second = (await missingThumbs(stored.dials, generate)).thumbs;
   assert.equal(second.size, 0, 'a second load has nothing to migrate');
   assert.equal(writes, 1, 'and performs no further write');
 });
@@ -164,12 +164,13 @@ test('stored icons without a thumbnail get one generated and saved exactly once'
 test('a dial whose thumbnail cannot be generated is left as it is today', async () => {
   const doc = docWithBigIcons();
   let call = 0;
-  const thumbs = await missingThumbs(doc.dials, async () => {
+  const { thumbs, failed } = await missingThumbs(doc.dials, async () => {
     call += 1;
     if (call === 2) throw new Error('corrupt icon');
     return 'data:image/png;base64,thumb';
   });
   assert.equal(thumbs.size, 2, 'the readable icons still get thumbnails');
+  assert.equal(failed.length, 1, 'the failing dial is reported for skip memory');
   assert.ok(!thumbs.has('d1'), 'the failing dial is skipped, not fatal');
   const changed = applyThumbs(doc, thumbs);
   assert.equal(changed, true);
@@ -183,4 +184,44 @@ test('a failed probe (null hint) is not persisted into the next boot', () => {
   const hints = faviconHints();
   assert.equal(hints['https://a.example/'], undefined, 'failed probe is not written into the snapshot');
   assert.equal(hints['https://b.example/'], 'data:image/png;base64,B', 'successful probe hint is kept');
+});
+
+test('P6: a thumbnail that failed once is skipped on later boots until its icon changes', async () => {
+  useThisDom();
+  const doc = createDefaultDoc();
+  const data = (label) => `data:image/png;base64,${label}`;
+  doc.dials.forEach((dial, i) => { dial.iconData = data(`icon-${i}`); dial.iconThumb = undefined; });
+  let calls = 0;
+  const first = await missingThumbs(doc.dials, async () => {
+    calls += 1;
+    if (calls === 2) throw new Error('corrupt icon');
+    return data('thumb');
+  });
+  assert.equal(first.thumbs.size, 3, 'the readable icons still get thumbnails');
+  const failedId = doc.dials[1].id;
+  assert.deepEqual(first.failed, [failedId], 'the failing dial id is reported');
+
+  applyThumbs(doc, first.thumbs);
+  const failedKey = thumbSkipKey(doc.dials[1]);
+  let secondCalls = 0;
+  const second = await missingThumbs(doc.dials, async () => {
+    secondCalls += 1;
+    return data('thumb');
+  }, new Set(first.failed.map(() => failedKey)));
+  assert.equal(secondCalls, 0, 'the remembered failure is not retried on the next boot');
+  assert.equal(second.thumbs.size, 0);
+
+  assert.deepEqual(
+    nextThumbSkips(new Set([failedKey]), doc.dials, first.failed.map(() => failedKey)),
+    [failedKey],
+    'the skip key stays while the same dial still needs a thumbnail',
+  );
+  assert.deepEqual(nextThumbSkips(new Set([failedKey]), doc.dials, []), [failedKey], 'a skipped dial stays skipped while it still needs a thumbnail');
+  doc.dials[1].iconThumb = data('later-thumb');
+  assert.deepEqual(nextThumbSkips(new Set([failedKey]), doc.dials, []), [], 'a skip key is dropped once the dial has a thumbnail');
+  doc.dials[1].iconThumb = undefined;
+  doc.dials[1].iconData = data('new-icon');
+  assert.notEqual(thumbSkipKey(doc.dials[1]), failedKey, 'a different icon data yields a different skip key');
+  const retried = await missingThumbs(doc.dials, async () => data('fresh-thumb'), new Set([failedKey]));
+  assert.ok(retried.thumbs.has(failedId), 'the changed icon is retried despite the old skip key');
 });

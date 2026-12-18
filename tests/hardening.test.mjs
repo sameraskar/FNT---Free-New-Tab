@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createStorage, DocStore, SaveBlockedError, SaveConflictError, RECOVERY_KEY } from '../.test-build/data/store.js';
 import {
-  loadAuthoritativeDoc,
+  loadAuthoritative,
   preserveUnreadableDocument,
   readPreservedDocument,
   readStoredDocument,
@@ -82,7 +82,7 @@ test('H1: a schemaVersion 2 document reads as unreadable, is preserved byte-iden
     assert.match(read.error, /schema version/i);
 
     await assert.rejects(
-      () => loadAuthoritativeDoc(adapter),
+      () => loadAuthoritative(adapter),
       (err) => {
         assert.ok(err instanceof UnreadableDocumentError, 'boot must see the unreadable state as an error');
         assert.deepEqual(err.raw, future, 'the raw value travels with the error');

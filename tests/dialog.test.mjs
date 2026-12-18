@@ -195,10 +195,10 @@ test('H1: the recovery screen offers download, retry and a start fresh that need
   assert.equal(calls.fresh, 1, 'confirming is what starts fresh');
 });
 
-test('H2: the load-failed banner offers retry, replaces itself and can be cleared', async () => {
+test('H2: the load-failed banner offers retry and replaces itself', async () => {
   reset();
   let retries = 0;
-  const { showLoadFailedBanner, clearLoadFailedBanner } = await import('../.test-build/ui/recovery.js');
+  const { showLoadFailedBanner } = await import('../.test-build/ui/recovery.js');
   showLoadFailedBanner({ message: 'Could not read your saved page: storage read failed.', onRetry: () => { retries += 1; } });
   showLoadFailedBanner({ message: 'Could not read your saved page: still blocked.', onRetry: () => { retries += 1; } });
 
@@ -209,9 +209,6 @@ test('H2: the load-failed banner offers retry, replaces itself and can be cleare
   assert.match(banner.textContent, /Changes are paused/);
   banner.querySelector('button').click();
   assert.equal(retries, 1);
-
-  clearLoadFailedBanner();
-  assert.equal(document.querySelectorAll('.load-failed').length, 0);
 });
 
 test('E26: the banner says the page is paused once, not twice', async () => {

@@ -309,6 +309,23 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
       }
     }
   });
+  // N13: dismissing the native picker (cancel or blur without a change event)
+  // must not leave the swatch or the page showing a colour that was never saved.
+  const resetColorPreview = () => {
+    if (!color.isConnected) return;
+    color.value = wp.color;
+    colorPreview.style.background = wp.color;
+    const root = document.documentElement;
+    if (ctx.getDoc().settings.wallpaper.mode === 'color') {
+      const layer = root.querySelector<HTMLElement>('.wp-layer');
+      if (layer) {
+        layer.style.backgroundColor = wp.color;
+        layer.style.backgroundImage = 'none';
+      }
+    }
+  };
+  color.addEventListener('cancel', resetColorPreview);
+  color.addEventListener('blur', resetColorPreview);
   color.addEventListener('change', async () => {
     await setWallpaper(ctx, { mode: 'color', color: color.value });
     ctx.rerenderAll();

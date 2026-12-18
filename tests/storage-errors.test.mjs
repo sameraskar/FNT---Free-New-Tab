@@ -93,3 +93,102 @@ test('a QuotaExceededError gets a friendlier, specific message', async () => {
     (err) => err instanceof StorageWriteError && /storage is full/i.test(err.message),
   );
 });
+
+test('R3: when the pre-read fails the save is refused and nothing is written', async () => {
+  let stored = createDefaultDoc();
+  let writes = 0;
+  const adapter = {
+    async get() { throw new Error('read failed'); },
+    async set(next) { writes += 1; stored = structuredClone(next); },
+    async clear() {},
+    async getBlob() { return null; },
+    async putBlob() {},
+    async deleteBlob() {},
+  };
+  const store = new DocStore(adapter, createDefaultDoc());
+  const before = structuredClone(store.get());
+  await assert.rejects(
+    () => store.save((d) => addDial(d, 'https://example.org/', 'Example')),
+    (err) => err instanceof StorageWriteError,
+  );
+  assert.equal(writes, 0, 'no optimistic write reaches storage');
+  assert.deepEqual(store.get(), before, 'the in-memory document is unchanged');
+});
+
+test('U6: restore is allowed while saves are paused and resumes ordinary saves', async () => {
+  const { SaveBlockedError } = await import('../.test-build/data/store.js');
+  let stored = createDefaultDoc();
+  const adapter = {
+    async get() { return structuredClone(stored); },
+    async set(next) { stored = structuredClone(next); },
+    async clear() {},
+    async getBlob() { return null; },
+    async putBlob() {},
+    async deleteBlob() {},
+  };
+  const store = new DocStore(adapter, createDefaultDoc());
+  store.blockSaves('Changes are paused while the saved page loads.');
+  await assert.rejects(() => store.save((d) => addDial(d, 'https://paused.example/', 'Paused')), (err) => err instanceof SaveBlockedError);
+
+  const restored = createDefaultDoc();
+  restored.dials.push({ ...createDefaultDoc().dials[0], id: 'd-restored', title: 'Restored', url: 'https://restored.example/' });
+  await assert.rejects(() => store.replace(restored), (err) => err instanceof SaveBlockedError);
+  await store.replace(restored, { allowWhileBlocked: true });
+  assert.equal(store.get().dials.length, 5, 'the restored document is current');
+  assert.equal(stored.dials.length, 5, 'the restore was written while paused');
+
+  store.allowSaves();
+  await store.save((d) => addDial(d, 'https://after.example/', 'After'));
+  assert.equal(stored.dials.length, 6, 'ordinary saves resume from the restored document');
+});
+
+test('R4: blob reads share one IndexedDB connection until it closes', async () => {
+  const { createStorage } = await import('../.test-build/data/store.js');
+  const g = globalThis;
+  const hadChrome = 'chrome' in g;
+  const savedChrome = g.chrome;
+  const savedIndexedDB = g.indexedDB;
+  let opens = 0;
+  let lastDb = null;
+  const makeDb = () => ({
+    objectStoreNames: { contains: () => true },
+    createObjectStore() {},
+    close() {},
+    transaction() {
+      return {
+        objectStore() {
+          return {
+            getAllKeys() {
+              const req = {};
+              queueMicrotask(() => { req.result = []; req.onsuccess?.(); });
+              return req;
+            },
+          };
+        },
+      };
+    },
+  });
+  g.chrome = { storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} } } };
+  g.indexedDB = {
+    open() {
+      opens += 1;
+      const req = {};
+      const db = makeDb();
+      lastDb = db;
+      queueMicrotask(() => { req.result = db; req.onsuccess?.(); });
+      return req;
+    },
+  };
+  try {
+    const storage = createStorage();
+    assert.deepEqual(await storage.listBlobs(), []);
+    assert.deepEqual(await storage.listBlobs(), []);
+    assert.equal(opens, 1, 'two blob reads reuse one connection');
+    lastDb.onclose?.();
+    assert.deepEqual(await storage.listBlobs(), []);
+    assert.equal(opens, 2, 'a closed connection is reopened');
+  } finally {
+    g.indexedDB = savedIndexedDB;
+    if (hadChrome) g.chrome = savedChrome; else delete g.chrome;
+  }
+});

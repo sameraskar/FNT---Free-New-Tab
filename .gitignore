@@ -6,4 +6,6 @@ dist/
 *.log
 # Internal review/audit notes generated during development; not product docs.
 reports/
+REVIEW*.md
+REAUDIT*.md
 .DS_Store

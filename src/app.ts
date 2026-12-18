@@ -18,12 +18,12 @@ import { openSettings } from './ui/settings';
 import { createRail } from './ui/panels';
 import { createWeatherPanel } from './ui/weather';
 import { applyWallpaper, compressImage, iconThumbFrom } from './ui/wallpaper';
-import { applyThumbs, missingThumbs } from './data/icon-thumb';
+import { applyThumbs, missingThumbs, nextThumbSkips } from './data/icon-thumb';
 import { exportDoc } from './data/backup';
 import { validateDoc } from './data/doc';
 import { reclaimableWallpaperKeys, referencedWallpaperKeys } from './data/reclaim';
 import { downloadText, notifyBackground, openUrl } from './platform/index';
-import { confirmDialog, el, icon, isDialogOpen, openDialog } from './ui/dom';
+import { confirmDialog, el, icon, isDialogOpen, isOverlayOpen, openDialog } from './ui/dom';
 import { showLoadFailedBanner, showRecoveryScreen } from './ui/recovery';
 
 let store: DocStore;
@@ -334,7 +334,11 @@ function openSettingsPanel(): void {
     mutate,
     replaceDoc: async (doc) => {
       try {
-        await store.replace(doc);
+        // U6: a restore is an explicit user action, so it goes through even
+        // while ordinary saves are paused, and saves resume from the restored doc.
+        await store.replace(doc, { allowWhileBlocked: true });
+        store.allowSaves();
+        document.querySelector('.load-failed')?.remove();
       } catch (err) {
         if (err instanceof StorageWriteError) void import('./ui/dom').then(({ showStorageError }) => showStorageError(err));
         if (err instanceof SaveBlockedError) void import('./ui/dom').then(({ toast }) => toast(err.reason));
@@ -446,16 +450,44 @@ function afterPaint(fn: () => void): void {
  * save path, so the next cold start paints it instantly. A failure here is an
  * optimisation missed, never a boot failure.
  */
+const THUMB_SKIPS_STORAGE = 'fnt.iconThumbSkips';
+
+function readThumbSkips(): Set<string> {
+  try {
+    const raw = localStorage.getItem(THUMB_SKIPS_STORAGE);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function writeThumbSkips(skips: string[]): void {
+  try {
+    if (skips.length === 0) localStorage.removeItem(THUMB_SKIPS_STORAGE);
+    else localStorage.setItem(THUMB_SKIPS_STORAGE, JSON.stringify(skips));
+  } catch {
+    // Without local storage a failed thumbnail is retried on the next boot.
+  }
+}
+
 async function migrateIconThumbs(): Promise<void> {
   const dials = store.get().dials;
   if (!dials.some((d) => d.iconData && !d.iconThumb)) return;
-  const thumbs = await missingThumbs(dials, iconThumbFrom);
-  if (thumbs.size === 0) return;
-  try {
-    await store.save((doc) => { applyThumbs(doc, thumbs); }, { acceptNoChange: true });
-  } catch (err) {
-    bootLog(`icon thumbnails not saved: ${(err as Error).message}`);
+  const previous = readThumbSkips();
+  const { thumbs, failed } = await missingThumbs(dials, iconThumbFrom, previous);
+  let settled = dials;
+  if (thumbs.size > 0) {
+    try {
+      await store.save((doc) => { applyThumbs(doc, thumbs); }, { acceptNoChange: true });
+      settled = dials.map((d) => (thumbs.has(d.id) ? { ...d, iconThumb: thumbs.get(d.id) } : d));
+    } catch (err) {
+      bootLog(`icon thumbnails not saved: ${(err as Error).message}`);
+    }
   }
+  const next = nextThumbSkips(previous, settled, failed);
+  if (next.length !== previous.size || next.some((k) => !previous.has(k))) writeThumbSkips(next);
 }
 
 /**
@@ -804,6 +836,8 @@ function bindGlobalShortcuts(): void {
     const target = e.target as HTMLElement;
     const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable;
     if (typing) return;
+    // U5: shortcuts belong to the page, never to a dialog or overlay on top.
+    if (isDialogOpen() || isOverlayOpen()) return;
     if (e.key === '/') {
       e.preventDefault();
       search?.focus();

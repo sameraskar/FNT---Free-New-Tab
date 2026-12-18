@@ -112,7 +112,3 @@ export function showLoadFailedBanner(opts: LoadFailedOptions): void {
   );
   document.body.append(banner);
 }
-
-export function clearLoadFailedBanner(): void {
-  document.querySelector('.load-failed')?.remove();
-}
