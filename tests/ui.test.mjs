@@ -44,6 +44,7 @@ function bindAppGlobals() {
 
 // Minimal extension API so permission gating and storage follow the real code path.
 const store = {};
+const storageListeners = new Set();
 globalThis.chrome = {
   runtime: {
     id: 'test-extension',
@@ -51,6 +52,10 @@ globalThis.chrome = {
     getURL: (path) => `https://newtab.test/${path}`,
   },
   storage: {
+    onChanged: {
+      addListener: (fn) => { storageListeners.add(fn); },
+      removeListener: (fn) => { storageListeners.delete(fn); },
+    },
     local: {
       get: async (key) => (typeof key === 'string' ? { [key]: store[key] } : { ...store }),
       set: async (obj) => { Object.assign(store, obj); },
@@ -1123,3 +1128,182 @@ test('A3: the recovery screen reports a failed copy and holds Start fresh until 
   assert.ok(screen, 'the screen was rendered for the test');
 });
 
+
+test('B10: rendering the grid repeatedly keeps one context-menu listener', async () => {
+  bindAppGlobals();
+  const doc = dom.window.document;
+  const { renderGrid } = await import('../.test-build/ui/grid.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const container = doc.createElement('div');
+  doc.body.append(container);
+  let adds = 0;
+  const origAdd = container.addEventListener.bind(container);
+  container.addEventListener = (type, fn, opts) => {
+    if (type === 'contextmenu') adds += 1;
+    return origAdd(type, fn, opts);
+  };
+  const ctx = {
+    getDoc: () => createDefaultDoc(),
+    mutate: async () => undefined,
+    addDial: () => undefined,
+    newFolder: () => undefined,
+    editDial: () => undefined,
+    openFolder: () => undefined,
+  };
+  for (let i = 0; i < 3; i += 1) renderGrid(container, ctx);
+  assert.equal(adds, 1, 'one contextmenu listener per container across three renders');
+  const event = new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 });
+  container.dispatchEvent(event);
+  const menus = doc.querySelectorAll('.ctx-menu');
+  assert.equal(menus.length, 1, `one menu opens from one right-click: ${menus.length}`);
+  menus.forEach((m) => m.remove());
+  container.remove();
+});
+
+test('B11: retried boots add no duplicate document listeners and keep one external-change subscription', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const doc = dom.window.document;
+  const { boot } = await import('../.test-build/app.js');
+  const origAdd = doc.addEventListener.bind(doc);
+  const addedTypes = [];
+  doc.addEventListener = (type, fn, opts) => {
+    addedTypes.push(type);
+    return origAdd(type, fn, opts);
+  };
+  try {
+    await boot();
+    await boot();
+  } finally {
+    doc.addEventListener = origAdd;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const dup = addedTypes.filter((t) => t === 'keydown' || t === 'click');
+  assert.deepEqual(dup, [], `a retried boot adds no document keydown or click listener: ${dup.join(',')}`);
+  assert.equal(storageListeners.size, 1, `one live store subscription after three boots: ${storageListeners.size}`);
+});
+
+function dirtyLoadDoc(revision) {
+  return {
+    schemaVersion: 1,
+    revision,
+    dials: [
+      { id: 'good-1', title: 'Example', url: 'https://example.com/', color: '#4F8DF7', iconType: 'letter', folderId: null, position: 0 },
+      { id: 'bad-1', title: 'Script', url: 'javascript:alert(1)', color: '#4F8DF7', iconType: 'letter', folderId: null, position: 1 },
+    ],
+    folders: [],
+    settings: {},
+  };
+}
+
+test('N5: a load that replaced values keeps the raw copy once, stores the cleaned document, and reports once', async () => {
+  bindAppGlobals();
+  const doc = dom.window.document;
+  const { boot } = await import('../.test-build/app.js');
+  const local = globalThis.chrome.storage.local;
+  for (const k of Object.keys(store)) delete store[k];
+  dom.window.localStorage.clear();
+  store['doc.v1'] = dirtyLoadDoc(40);
+
+  await boot();
+  await waitFor(() => doc.querySelector('.toast')?.textContent.includes('A copy of what was stored was kept'), 3000, 'kept notice');
+  const text = doc.querySelector('.toast').textContent;
+  assert.match(text, /could not be used and were replaced/, 'the notice names the replaced values');
+  const incidentKeys = () => Object.keys(store).filter((k) => k.startsWith('doc.v1.unreadable.incident.'));
+  assert.equal(incidentKeys().length, 1, 'the raw document is kept as one incident copy');
+  assert.ok(store['doc.v1.unreadable'], 'the legacy recovery key holds a copy too');
+  await waitFor(() => store['doc.v1'].revision === 41, 3000, 'cleaned document persisted');
+  assert.equal(store['doc.v1'].dials.some((d) => d.id === 'bad-1'), false, 'the stored document no longer holds the bad dial');
+  assert.equal(store['doc.v1'].dials.some((d) => d.id === 'good-1'), true, 'the valid dial is kept');
+
+  // The next boot reads the cleaned document: no notice and no second copy.
+  await boot();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(doc.querySelector('.toast'), null, 'no second notice after the cleaned document was stored');
+  assert.equal(incidentKeys().length, 1, 'still one kept raw copy');
+});
+
+test('N5: when keeping the raw copy fails the notice says so and is not repeated for the same revision', async () => {
+  bindAppGlobals();
+  const doc = dom.window.document;
+  const { boot } = await import('../.test-build/app.js');
+  const local = globalThis.chrome.storage.local;
+  for (const k of Object.keys(store)) delete store[k];
+  dom.window.localStorage.clear();
+  const dirty = dirtyLoadDoc(50);
+  store['doc.v1'] = structuredClone(dirty);
+  const origSet = local.set;
+  local.set = async (obj) => {
+    if (Object.keys(obj).some((k) => k.startsWith('doc.v1.unreadable'))) throw new Error('quota exceeded');
+    return origSet(obj);
+  };
+  try {
+    await boot();
+    await waitFor(() => doc.querySelector('.toast')?.textContent.includes('could not be kept'), 3000, 'honest notice');
+    const text = doc.querySelector('.toast').textContent;
+    assert.match(text, /could not be kept: quota exceeded/, 'the failure is named');
+    assert.equal(/was kept/.test(text), false, 'it never claims a copy was kept');
+    assert.equal(store['doc.v1'].revision, 50, 'nothing was written over the stored document');
+    assert.equal(store['doc.v1'].dials.some((d) => d.id === 'bad-1'), true, 'the raw stored document still holds the bad dial');
+
+    await boot();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(doc.querySelector('.toast'), null, 'the notice is not repeated for the same revision');
+  } finally {
+    local.set = origSet;
+  }
+});
+
+test('boot: a save before the authoritative load is refused and a failed copy reaches the recovery screen', async () => {
+  bindAppGlobals();
+  const doc = dom.window.document;
+  const { boot } = await import('../.test-build/app.js');
+  const local = globalThis.chrome.storage.local;
+  const origGet = local.get;
+  const origSet = local.set;
+  for (const k of Object.keys(store)) delete store[k];
+  dom.window.localStorage.clear();
+  const raw = { schemaVersion: 1, nonsense: 'not a document' };
+  store['doc.v1'] = structuredClone(raw);
+  const { SNAPSHOT_KEY } = await import('../.test-build/data/snapshot.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  dom.window.localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({
+    appVersion: '__APP_VERSION__',
+    schemaVersion: 1,
+    doc: createDefaultDoc(),
+    iconHints: {},
+  }));
+  let releaseRead;
+  const readGate = new Promise((resolve) => { releaseRead = resolve; });
+  let released = false;
+  local.get = async (key) => {
+    if (key === 'doc.v1' && !released) {
+      await readGate;
+      released = true;
+    }
+    return origGet(key);
+  };
+  local.set = async (obj) => {
+    if (Object.keys(obj).some((k) => k.startsWith('doc.v1.unreadable'))) throw new Error('quota exceeded');
+    return origSet(obj);
+  };
+  try {
+    const bootPromise = boot();
+    await waitFor(() => doc.querySelector('#grid .dial-add'), 2000, 'shell while the load is pending');
+    doc.querySelector('#grid .dial-add').click();
+    const dialog = await waitFor(() => doc.querySelector('.dialog'), 2000, 'dial editor');
+    dialog.querySelector('#dial-url').value = 'https://example.org/';
+    dialog.querySelector('#dial-title').value = 'Before load';
+    [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Add dial').click();
+    releaseRead();
+    await bootPromise;
+    const screen = await waitFor(() => doc.querySelector('.recovery-screen'), 3000, 'recovery screen');
+    assert.match(screen.textContent, /could not be kept: quota exceeded/, 'preserveError reaches the screen');
+    await waitFor(() => doc.querySelector('.toast')?.textContent.includes('changes are paused'), 3000, 'refused save reported');
+    assert.match(doc.querySelector('.toast').textContent, /changes are paused/, 'the early save was refused, not written');
+    assert.deepEqual(store['doc.v1'], raw, 'the stored document was not overwritten by the early save');
+  } finally {
+    local.get = origGet;
+    local.set = origSet;
+  }
+});

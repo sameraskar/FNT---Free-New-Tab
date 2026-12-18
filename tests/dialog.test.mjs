@@ -239,7 +239,7 @@ test('E24: an oversized import file is refused before it is read', async () => {
   assert.equal(read, false, 'the file is never read into memory');
   const dialog = document.querySelector('.dialog');
   assert.ok(dialog, 'a dialog explains the refusal');
-  assert.match(dialog.textContent, /Imports are limited to 8 MB/);
+  assert.match(dialog.textContent, new RegExp(`Imports are limited to ${MAX_IMPORT_BYTES / (1024 * 1024)} MB`));
   dialog.querySelector('button').click();
   for (let i = 0; i < 50 && document.querySelector('.dialog'); i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -248,6 +248,31 @@ test('E24: an oversized import file is refused before it is read', async () => {
 
   const atLimit = await readImportFile({ size: MAX_IMPORT_BYTES, text: async () => '{"a":1}' });
   assert.equal(atLimit, '{"a":1}', 'a file at the limit is still read');
+});
+
+test('N4: import limit covers a full exported backup, the advice is honest, and an oversize export warns', async () => {
+  reset();
+  const { readImportFile, exportOversizeWarning, MAX_IMPORT_BYTES } = await import('../.test-build/ui/settings.js');
+  assert.ok(MAX_IMPORT_BYTES >= 24 * 1024 * 1024, 'the limit covers a full stored document exported and encrypted');
+  const nineMb = 9 * 1024 * 1024;
+  const accepted = await readImportFile({ size: nineMb, text: async () => '{"ok":true}' });
+  assert.equal(accepted, '{"ok":true}', 'a 9 MB backup from this extension is imported, not refused');
+
+  const refused = await readImportFile({ size: MAX_IMPORT_BYTES + 1, text: async () => '{}' });
+  assert.equal(refused, null);
+  const dialog = document.querySelector('.dialog');
+  assert.ok(dialog, 'refusal dialog shown');
+  assert.equal(/fresh backup/.test(dialog.textContent), false, 'the misleading export-a-fresh-backup advice is gone');
+  dialog.querySelector('button').click();
+  for (let i = 0; i < 50 && document.querySelector('.dialog'); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  assert.equal(exportOversizeWarning(MAX_IMPORT_BYTES), null, 'a file at the limit needs no warning');
+  const warning = exportOversizeWarning(MAX_IMPORT_BYTES + 1);
+  assert.ok(warning, 'an export over the import limit warns');
+  assert.match(warning, /larger than the 32 MB import limit/);
+  assert.match(warning, /refuse to import/);
 });
 
 test('H4: the import report shows the safety counts of a sanitised document', () => {

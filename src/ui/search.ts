@@ -8,6 +8,20 @@ export interface SearchHandle {
   focus: () => void;
 }
 
+// Document listeners are bound once per document. A retried boot replaces the
+// active menu hooks instead of stacking another pair of listeners.
+let searchDocBound: Document | null = null;
+let searchDocClose: ((target: Node) => void) | null = null;
+let searchDocEscape: (() => void) | null = null;
+function bindSearchDoc(): void {
+  if (searchDocBound === document) return;
+  searchDocBound = document;
+  document.addEventListener('click', (e) => { searchDocClose?.(e.target as Node); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') searchDocEscape?.();
+  });
+}
+
 export function createSearch(
   getSettings: () => Settings,
   onEngineChange: (id: string) => void,
@@ -86,15 +100,16 @@ export function createSearch(
     menu.querySelector<HTMLButtonElement>('button')?.focus();
   });
 
-  document.addEventListener('click', (e) => {
-    if (menuOpen && !menu.contains(e.target as Node) && !engineBtn.contains(e.target as Node)) closeMenu();
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && menuOpen) {
+  searchDocClose = (target) => {
+    if (menuOpen && !menu.contains(target) && !engineBtn.contains(target)) closeMenu();
+  };
+  searchDocEscape = () => {
+    if (menuOpen) {
       closeMenu();
       engineBtn.focus();
     }
-  });
+  };
+  bindSearchDoc();
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();

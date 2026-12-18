@@ -458,6 +458,13 @@ export class DocStore {
     };
   }
 
+  /** Releases this store's subscriptions when a boot retry replaces it. */
+  dispose(): void {
+    this.externalUnsubscribe?.();
+    this.externalUnsubscribe = null;
+    this.listeners.clear();
+  }
+
   async save(mutator: (doc: Doc) => void, options?: SaveOptions): Promise<Doc> {
     const previousTail = this.saveQueue;
     const task = previousTail

@@ -503,8 +503,20 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
     },
   });
 
-  // context menu
+  attachGridContextMenu(container, ctx);
+}
+
+// The context menu listener is attached once per container; each render only
+// updates which context that single listener reads from.
+const ctxMenuContainers = new WeakSet<HTMLElement>();
+const ctxMenuContext = new WeakMap<HTMLElement, GridContext>();
+function attachGridContextMenu(container: HTMLElement, initial: GridContext): void {
+  ctxMenuContext.set(container, initial);
+  if (ctxMenuContainers.has(container)) return;
+  ctxMenuContainers.add(container);
   container.addEventListener('contextmenu', (e) => {
+    const ctx = ctxMenuContext.get(container);
+    if (!ctx) return;
     const dialEl = (e.target as HTMLElement).closest<HTMLElement>('[data-dial-id]');
     const folderEl = (e.target as HTMLElement).closest<HTMLElement>('[data-folder-id]');
     if (folderEl?.dataset.folderId) {

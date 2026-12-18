@@ -465,8 +465,14 @@ function recoveryCopyRow(ctx: SettingsCtx): HTMLElement {
   return row;
 }
 
-/** Imports are read as one string, so a huge file would stall the page. */
-export const MAX_IMPORT_BYTES = 8 * 1024 * 1024;
+/**
+ * Largest import accepted, read as one string. A document stored in chromium's
+ * 10 MB local quota, exported pretty-printed and encrypted (base64 adds a
+ * third), stays well under 24 MB, so 32 MB covers any backup this extension
+ * can produce. Anything over this is warned about at export time too.
+ */
+export const MAX_IMPORT_BYTES = 32 * 1024 * 1024;
+const MAX_IMPORT_MB = MAX_IMPORT_BYTES / (1024 * 1024);
 
 /**
  * Reads an import file, refusing one over the limit with a message that names
@@ -477,12 +483,22 @@ export async function readImportFile(file: File): Promise<string | null> {
     const mb = (file.size / (1024 * 1024)).toFixed(1);
     openDialog({
       title: 'File too large',
-      lede: `That file is ${mb} MB. Imports are limited to 8 MB, which is far more than a full page of dials needs. If it came from this extension, export a fresh backup instead.`,
+      lede: `That file is ${mb} MB. Imports are limited to ${MAX_IMPORT_MB} MB, more than any backup this extension can produce. Check that you picked the right file.`,
       actions: [{ label: 'Close', kind: 'ghost', onClick: () => undefined }],
     });
     return null;
   }
   return file.text();
+}
+
+/**
+ * Warns after an export when the file is larger than the import limit: the
+ * download still happens, but the user is told it cannot be imported back.
+ */
+export function exportOversizeWarning(bytes: number): string | null {
+  if (bytes <= MAX_IMPORT_BYTES) return null;
+  const mb = (bytes / (1024 * 1024)).toFixed(1);
+  return `The backup was downloaded, but it is ${mb} MB, larger than the ${MAX_IMPORT_MB} MB import limit, so this page would refuse to import it. Keep the file, and reduce large custom icons before relying on it to restore.`;
 }
 
 function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
@@ -606,12 +622,20 @@ async function runExport(ctx: SettingsCtx, encrypted: boolean, redraw: () => voi
   // never cost the user their backup: recording the export time is a convenience
   // that may fail quietly, after the file is already in their hands.
   downloadText(name, text);
+  const oversize = exportOversizeWarning(new TextEncoder().encode(text).length);
   try {
     await ctx.mutate((d) => { d.settings.lastExportAt = exportedAt; });
   } catch {
     // mutate has already reported why the time could not be saved.
   }
   toast(encrypted ? 'Encrypted backup downloaded' : 'Backup downloaded');
+  if (oversize) {
+    openDialog({
+      title: 'Backup larger than the import limit',
+      lede: oversize,
+      actions: [{ label: 'Close', kind: 'primary', onClick: () => undefined }],
+    });
+  }
   redraw();
 }
 

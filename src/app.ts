@@ -537,7 +537,28 @@ function scheduleBootSnapshot(): void {
  * document under a recovery key first, so a strict validator can never quietly
  * rewrite something the user saved.
  */
+const LOAD_NOTICE_KEY = 'fnt.loadNoticeRevision';
+
+function noticeReported(revision: number): boolean {
+  try {
+    return localStorage.getItem(LOAD_NOTICE_KEY) === String(revision);
+  } catch {
+    return false;
+  }
+}
+
+function markNoticeReported(revision: number): void {
+  try {
+    localStorage.setItem(LOAD_NOTICE_KEY, String(revision));
+  } catch {
+    // Without local storage the notice may show again on the next boot.
+  }
+}
+
 function reportLoadNotice(notice: SanitizeNotice): void {
+  const revision = store.get().revision;
+  if (noticeReported(revision)) return;
+  markNoticeReported(revision);
   void (async () => {
     const [{ sanitizeSummary }, { toast }] = await Promise.all([
       import('./ui/settings'),
@@ -549,10 +570,20 @@ function reportLoadNotice(notice: SanitizeNotice): void {
         adapter,
         notice.raw,
         `Values replaced on load: ${summary}`,
-        store.get().revision,
+        revision,
       );
     } catch (err) {
-      bootLog(`copy of the untrimmed document not kept: ${(err as Error).message}`);
+      const reason = (err as Error).message;
+      bootLog(`copy of the untrimmed document not kept: ${reason}`);
+      toast(`Some saved values could not be used and were replaced: ${summary}. A copy of what was stored could not be kept: ${reason}`);
+      return;
+    }
+    // Only once the original is kept: store the cleaned document so the next
+    // boot does not remove and report the same values again.
+    try {
+      await store.save(() => undefined);
+    } catch (err) {
+      bootLog(`cleaned document not saved after load: ${(err as Error).message}`);
     }
     toast(`Some saved values could not be used and were replaced: ${summary}. A copy of what was stored was kept.`);
   })();
@@ -602,7 +633,10 @@ async function startFresh(): Promise<void> {
   await boot();
 }
 
-async function boot(): Promise<void> {
+export async function boot(): Promise<void> {
+  // A retry replaces the previous store; release its storage subscription so
+  // one external write never reaches two stores.
+  store?.dispose();
   buildShell();
   const gridEl = document.getElementById('grid')!;
   const snapshot = readBootSnapshot();  store = new DocStore(adapter, snapshot?.doc ?? createDefaultDoc(), (doc) => {
@@ -723,18 +757,7 @@ async function boot(): Promise<void> {
     rail.refresh();
     rail.applyMode();
 
-    document.addEventListener('keydown', (e) => {
-      const target = e.target as HTMLElement;
-      const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable;
-      if (typing) return;
-      if (e.key === '/') {
-        e.preventDefault();
-        search?.focus();
-      } else if (e.key.toLowerCase() === 'n' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        e.preventDefault();
-        gridCtx.addDial();
-      }
-    });
+    bindGlobalShortcuts();
 
     recordBootTimings(outcome);
     logBootSummary(outcome);
@@ -742,6 +765,25 @@ async function boot(): Promise<void> {
     if (document.documentElement.dataset.readyFlag !== '1') {
       document.documentElement.dataset.readyFlag = '1';
       document.documentElement.dataset.appReady = 'true';
+    }
+  });
+}
+
+// The shortcut listener is bound once per document; a retried boot reuses it.
+let shortcutsBoundOn: Document | null = null;
+function bindGlobalShortcuts(): void {
+  if (shortcutsBoundOn === document) return;
+  shortcutsBoundOn = document;
+  document.addEventListener('keydown', (e) => {
+    const target = e.target as HTMLElement;
+    const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable;
+    if (typing) return;
+    if (e.key === '/') {
+      e.preventDefault();
+      search?.focus();
+    } else if (e.key.toLowerCase() === 'n' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      gridCtx.addDial();
     }
   });
 }

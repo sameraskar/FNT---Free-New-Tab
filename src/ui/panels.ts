@@ -32,6 +32,18 @@ const PANEL_META: Record<Exclude<PanelKind, 'weather'>, { title: string; icon: s
   notes: { title: 'Notes', icon: 'notes' },
 };
 
+// The rail's Escape handler is bound once per document. A retried boot swaps
+// the active handler instead of stacking another document listener.
+let railDocBound: Document | null = null;
+let railDocEscape: (() => void) | null = null;
+function bindRailDoc(): void {
+  if (railDocBound === document) return;
+  railDocBound = document;
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') railDocEscape?.();
+  });
+}
+
 export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOpen: () => void): RailHandle {
   const rail = el('nav', { class: 'rail', 'aria-label': 'Quick panels' });
   const order: PanelKind[] = ['bookmarks', 'history', 'topsites', 'apps', 'todos', 'notes', 'weather'];
@@ -557,8 +569,7 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
     setRaised(!railed);
   });
 
-  document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
+  railDocEscape = () => {
     // A dialog above the rail owns Escape until it is closed: one press must
     // not close the dialog and the panel together.
     if (isDialogOpen()) return;
@@ -567,7 +578,8 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
       setRaised(false);
       summon.focus({ preventScroll: true });
     }
-  });
+  };
+  bindRailDoc();
 
   renderRail();
   applyMode();
