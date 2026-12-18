@@ -4,6 +4,32 @@ All notable changes to Free New Tab are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.8] - 2026-12-18
+
+This release works through the follow-up audit of 1.0.7. It makes saving safer when two tabs are open, makes recovery copies behave as described, and closes a batch of smaller issues in the grid, the shortcuts and the settings panel.
+
+### Fixed
+
+- Two tabs saving at the same moment can no longer overwrite each other silently. A save that lands on the same version as a change made elsewhere is now detected and shown as a conflict instead of being treated as saved.
+- A third tab that already built on your last save no longer causes a false conflict.
+- An unreadable saved page is now preserved only once per distinct copy. Opening the browser twice on the same broken data no longer fills recovery with duplicates.
+- The folder overlay menu now matches the rest of the page's menus and is positioned above the overlay.
+- Escape in the folder overlay and the side panels now ignores the key while a dialog is on top, so Escape always closes just one dialog.
+- Restoring a backup while saving is paused now works, and saving resumes from the restored page. The paused notice disappears once the restore succeeds.
+- Keyboard shortcuts such as / and N now wait while a dialog or the folder overlay is open.
+- A context menu opened from the keyboard is anchored to the focused tile instead of the corner of the page.
+- Dragging a dial above a folder now shows the same placement it will actually get, and a folder cannot be dropped above the main dials.
+- The dial editor no longer repeats a save error that the page already showed.
+- The load-failed banner now sits above the narrow bottom rail instead of covering it.
+- The colour picker preview goes back to the saved colour when you cancel or leave the field without picking one.
+- Dials inside a folder preview now show their uploaded or imported icon, and use remembered favicon hints.
+- The privacy text in the README now states that Firefox has no favicon cache step and skips it.
+
+### Changed
+
+- Icon thumbnail conversion remembers dials whose icon failed once, so a broken icon is not retried on every new tab until its icon changes.
+- The page now keeps a single database connection for stored images instead of opening a new one for each read.
+
 ## [1.0.7] - 2026-12-14
 
 This release works through the backlog from a full code audit. Most of it is about keeping your data safe when several tabs are open, and about dials inside folders finally behaving like the rest of the grid. Nothing changes about how your page looks.
