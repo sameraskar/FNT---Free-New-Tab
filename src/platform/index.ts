@@ -30,18 +30,12 @@ export const isFirefox = (): boolean => {
   return /firefox/i.test(g.navigator?.userAgent ?? '');
 };
 
-// Granted permissions are remembered for this page: every panel open asks, and
-// the answer only changes when this page requests a permission itself.
-const granted = new Map<PermName, boolean>();
-
+// No cache: a permission revoked in the browser's extension page must be seen
+// on the next check, not remembered for the life of this tab.
 export async function hasPermission(name: PermName): Promise<boolean> {
-  const cached = granted.get(name);
-  if (cached !== undefined) return cached;
   if (!api?.permissions?.contains) return false;
   try {
-    const result = Boolean(await api.permissions.contains({ permissions: [name] }));
-    granted.set(name, result);
-    return result;
+    return Boolean(await api.permissions.contains({ permissions: [name] }));
   } catch {
     return false;
   }
@@ -50,9 +44,7 @@ export async function hasPermission(name: PermName): Promise<boolean> {
 export async function requestPermission(name: PermName): Promise<boolean> {
   if (!api?.permissions?.request) return false;
   try {
-    const result = Boolean(await api.permissions.request({ permissions: [name] }));
-    granted.set(name, result);
-    return result;
+    return Boolean(await api.permissions.request({ permissions: [name] }));
   } catch {
     return false;
   }

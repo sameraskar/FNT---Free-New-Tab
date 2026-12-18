@@ -558,3 +558,44 @@ test('N1: two boots over the same unreadable raw value keep one incident copy', 
     assert.equal(afterDifferent.length, 2, 'a different raw value still gets its own copy');
   });
 });
+
+// ---------- N7: reclaim rules protect kept recovery copies ----------
+
+test('N7: reclaim keeps wallpaper blobs referenced by the live document or a kept recovery copy', async () => {
+  const { reclaimableWallpaperKeys, referencedWallpaperKeys } = await import('../.test-build/data/reclaim.js');
+  const now = 1_000_000_000;
+  const live = { settings: { wallpaper: { imageKey: 'wallpaper-100-live' } } };
+  const kept = [
+    { schemaVersion: 1, settings: { wallpaper: { imageKey: 'wallpaper-200-kept' } }, dials: [], folders: [] },
+    { nonsense: true },
+    null,
+  ];
+  const inUse = referencedWallpaperKeys(live, kept);
+  assert.deepEqual([...inUse].sort(), ['wallpaper-100-live', 'wallpaper-200-kept'], 'kept copies count as references');
+  const keys = ['wallpaper-100-live', 'wallpaper-200-kept', 'wallpaper-300-orphan', 'wallpaper-999999999-new', 'not-a-wallpaper'];
+  const out = reclaimableWallpaperKeys(keys, inUse, now, 600_000);
+  assert.deepEqual(out, ['wallpaper-300-orphan'], 'only an old, unreferenced wallpaper blob is reclaimed');
+});
+
+// ---------- N9: permission answers are read live ----------
+
+test('N9: a revoked permission is seen on the next check, not cached for the page', async () => {
+  const { hasPermission } = await import('../.test-build/platform/index.js');
+  const g = globalThis;
+  const hadChrome = 'chrome' in g;
+  const savedChrome = g.chrome;
+  let allowed = true;
+  let calls = 0;
+  try {
+    g.chrome = {
+      runtime: { id: 'x' },
+      permissions: { contains: async () => { calls += 1; return allowed; } },
+    };
+    assert.equal(await hasPermission('bookmarks'), true);
+    allowed = false;
+    assert.equal(await hasPermission('bookmarks'), false, 'the revoked answer is read live');
+    assert.equal(calls, 2, 'each check asks the browser');
+  } finally {
+    if (hadChrome) g.chrome = savedChrome; else delete g.chrome;
+  }
+});

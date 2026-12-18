@@ -32,6 +32,7 @@ interface SettingsCtx {
   newFolder: () => void;
   /** The copy of an unreadable document kept in storage, when there is one. */
   readRecoveryCopy?: () => Promise<{ preservedAt: string; raw: unknown } | null>;
+  readRecoveryCopies?: () => Promise<Array<{ preservedAt: string; raw: unknown }>>;
   /** Removes every kept copy. Resolves false when it could not be removed. */
   deleteRecoveryCopy?: () => Promise<boolean>;
 }
@@ -453,13 +454,23 @@ function recoveryCopyRow(ctx: SettingsCtx): HTMLElement {
         },
       })));
   void (async () => {
-    const copy = await ctx.readRecoveryCopy?.().catch(() => null);
-    if (!copy) {
-      hint.textContent = 'No copy is kept.';
-      return;
+    const listed = ctx.readRecoveryCopies ? await ctx.readRecoveryCopies().catch(() => null) : null;
+    let copies = listed && listed.length ? listed : null;
+    if (!copies) {
+      const copy = await ctx.readRecoveryCopy?.().catch(() => null);
+      if (!copy) {
+        hint.textContent = 'No copy is kept.';
+        return;
+      }
+      copies = [copy];
     }
-    const kb = Math.max(1, Math.round(JSON.stringify(copy.raw ?? null).length / 1024));
-    hint.textContent = `Kept ${new Date(copy.preservedAt).toLocaleString()}, about ${kb} KB. It is offered when a saved page cannot be read.`;
+    const newest = copies.reduce((a, b) => (a.preservedAt > b.preservedAt ? a : b));
+    const kb = Math.max(1, Math.round(
+      copies.reduce((sum, c) => sum + JSON.stringify(c.raw ?? null).length, 0) / 1024,
+    ));
+    hint.textContent = copies.length === 1
+      ? `Kept ${new Date(newest.preservedAt).toLocaleString()}, about ${kb} KB. It is offered when a saved page cannot be read.`
+      : `Kept ${copies.length} copies, about ${kb} KB in total. Newest kept ${new Date(newest.preservedAt).toLocaleString()}. The newest is offered when a saved page cannot be read.`;
     row.style.display = '';
   })();
   return row;

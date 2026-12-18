@@ -1307,3 +1307,150 @@ test('boot: a save before the authoritative load is refused and a failed copy re
     local.set = origSet;
   }
 });
+
+test('N8: a recovery download of a valid document is written in the backup envelope', async () => {
+  bindAppGlobals();
+  await bootApp();
+  const { recoveryFileText } = await import('../.test-build/app.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const wrapped = JSON.parse(await recoveryFileText(createDefaultDoc()));
+  assert.equal(wrapped.kind, 'backup', 'the recovery file is a backup envelope');
+  assert.equal(wrapped.app, 'Free New Tab');
+  assert.equal(wrapped.schemaVersion, 1);
+  assert.ok(wrapped.doc && Array.isArray(wrapped.doc.dials), 'the envelope carries the document');
+  const bare = await recoveryFileText({ nonsense: true });
+  assert.equal(bare, JSON.stringify({ nonsense: true }, null, 2), 'a non-document raw value is written as-is');
+});
+
+test('N10: the Settings recovery row counts every kept copy and its total size', async () => {
+  bindAppGlobals();
+  const { boot } = await import('../.test-build/app.js');
+  for (const k of Object.keys(store)) delete store[k];
+  dom.window.localStorage.clear();
+  await boot();
+  for (const key of Object.keys(store)) if (key.startsWith('doc.v1.unreadable')) delete store[key];
+  const rawA = { schemaVersion: 1, padding: 'a'.repeat(4096) };
+  const rawB = { schemaVersion: 1, padding: 'b'.repeat(2048) };
+  store['doc.v1.unreadable'] = { preservedAt: '2026-12-17T10:00:00.000Z', error: 'first', raw: rawA };
+  store['doc.v1.unreadable.incident.2026-12-18T10:00:00.000Z'] = { preservedAt: '2026-12-18T10:00:00.000Z', error: 'second', raw: rawB };
+  const settings = await openSettingsDialog();
+  const hint = await waitFor(() => {
+    const node = [...settings.querySelectorAll('.setting-row')].find((r) => r.textContent.includes('Kept recovery copy'));
+    const text = node?.querySelector('.hint')?.textContent ?? '';
+    return text.includes('Kept 2 copies') ? text : null;
+  }, 2000, 'recovery row shows count');
+  assert.match(hint, /about \d+ KB in total/, 'the row shows the total size of every kept copy');
+  pressKey('Escape');
+  await waitFor(() => !dom.window.document.querySelector('.scrim'), 2000, 'settings closed');
+});
+
+test('N12: a clean boot adopts the snapshot without rewriting or re-reading it', async () => {
+  bindAppGlobals();
+  const doc = dom.window.document;
+  const { boot } = await import('../.test-build/app.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { SNAPSHOT_KEY } = await import('../.test-build/data/snapshot.js');
+  const { faviconHints } = await import('../.test-build/ui/grid.js');
+  for (const k of Object.keys(store)) delete store[k];
+  dom.window.localStorage.clear();
+  // Flush idle callbacks left by earlier boots before measuring this one.
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  const clean = createDefaultDoc();
+  clean.revision = 3;
+  const snapText = JSON.stringify({ appVersion: '__APP_VERSION__', schemaVersion: 1, savedAt: 1, doc: clean, iconHints: faviconHints() });
+  dom.window.localStorage.setItem(SNAPSHOT_KEY, snapText);
+  store['doc.v1'] = structuredClone(clean);
+  const storage = globalThis.localStorage;
+  let reads = 0;
+  let writes = 0;
+  const spy = {
+    getItem: (key) => { if (key === SNAPSHOT_KEY) reads += 1; return storage.getItem(key); },
+    setItem: (key, value) => { if (key === SNAPSHOT_KEY) writes += 1; return storage.setItem(key, value); },
+    removeItem: (key) => storage.removeItem(key),
+    clear: () => storage.clear(),
+    key: (i) => storage.key(i),
+    get length() { return storage.length; },
+  };
+  globalThis.localStorage = spy;
+  try {
+    await boot();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(writes, 0, 'no snapshot write on a clean boot');
+    assert.equal(reads, 1, 'the snapshot is parsed once at boot and never read again');
+  } finally {
+    globalThis.localStorage = storage;
+  }
+  assert.equal(storage.getItem(SNAPSHOT_KEY), snapText, 'the snapshot is untouched');
+  assert.ok(doc.querySelector('#grid'), 'the page rendered');
+});
+
+test('item 12: the colour picker previews on input and saves only on change', async () => {
+  bindAppGlobals();
+  const domDoc = dom.window.document;
+  const { boot } = await import('../.test-build/app.js');
+  for (const k of Object.keys(store)) delete store[k];
+  dom.window.localStorage.clear();
+  await boot();
+  const doc = domDoc;
+  const settings = await openSettingsDialog();
+  const picker = settings.querySelector('input[type="color"]');
+  assert.ok(picker, 'colour picker present');
+  const preview = settings.querySelector('[data-role="color-preview"]');
+  const before = store['doc.v1']?.settings?.wallpaper?.color ?? null;
+  const writesBefore = Object.keys(store).length;
+  picker.value = '#123456';
+  picker.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  assert.match(preview.style.background, /(#123456|rgb\(18,\s*52,\s*86\))/i, 'the swatch previews the picked colour');
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(store['doc.v1']?.settings?.wallpaper?.color ?? null, before, 'input alone does not save');
+  picker.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  await waitFor(() => store['doc.v1']?.settings?.wallpaper?.color === '#123456', 2000, 'change saves the colour');
+  assert.ok(Object.keys(store).length >= writesBefore, 'storage still holds the document');
+  pressKey('Escape');
+  await waitFor(() => !dom.window.document.querySelector('.scrim'), 2000, 'settings closed');
+});
+
+test('item 11: a to-do message is sent only when to-dos change', async () => {
+  bindAppGlobals();
+  const doc = dom.window.document;
+  const { boot } = await import('../.test-build/app.js');
+  for (const k of Object.keys(store)) delete store[k];
+  dom.window.localStorage.clear();
+  const calls = [];
+  const origSend = globalThis.chrome.runtime.sendMessage;
+  globalThis.chrome.runtime.sendMessage = async (msg) => { calls.push(msg?.type); return undefined; };
+  try {
+    await boot();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const todoCalls = () => calls.filter((t) => t === 'todos:changed').length;
+    assert.equal(todoCalls(), 0, 'boot sends no to-do message');
+    // A save that leaves to-dos alone sends nothing.
+    doc.querySelector('.topbar [aria-label="Settings"]').click();
+    const settings = await waitFor(() => doc.querySelector('.dialog.wide'), 2000, 'settings dialog');
+    const picker = settings.querySelector('input[type="color"]');
+    picker.value = '#654321';
+    picker.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    await waitFor(() => store['doc.v1']?.settings?.wallpaper?.color === '#654321', 2000, 'colour saved');
+    pressKey('Escape');
+    await waitFor(() => !doc.querySelector('.scrim'), 2000, 'settings closed');
+    assert.equal(todoCalls(), 0, 'a non-to-do save sends no to-do message');
+    // Adding a to-do sends exactly one.
+    const rails = [...doc.querySelectorAll('.rail')];
+    const todoBtn = rails[rails.length - 1].querySelector('[aria-label="To-dos"]');
+    todoBtn.click();
+    const panel = await waitFor(() => {
+      const open = [...doc.querySelectorAll('.panel.open')];
+      return open[open.length - 1] ?? null;
+    }, 2000, 'to-do panel');
+    const input = panel.querySelector('input[type="text"]');
+    input.value = 'Message filter check';
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    input.form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await waitFor(() => todoCalls() >= 1, 3000, 'to-do message sent');
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(todoCalls(), 1, 'one message per to-do change');
+    pressKey('Escape');
+  } finally {
+    globalThis.chrome.runtime.sendMessage = origSend;
+  }
+});

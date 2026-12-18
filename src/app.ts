@@ -19,6 +19,9 @@ import { createRail } from './ui/panels';
 import { createWeatherPanel } from './ui/weather';
 import { applyWallpaper, compressImage, iconThumbFrom } from './ui/wallpaper';
 import { applyThumbs, missingThumbs } from './data/icon-thumb';
+import { exportDoc } from './data/backup';
+import { validateDoc } from './data/doc';
+import { reclaimableWallpaperKeys, referencedWallpaperKeys } from './data/reclaim';
 import { downloadText, notifyBackground, openUrl } from './platform/index';
 import { confirmDialog, el, icon, isDialogOpen, openDialog } from './ui/dom';
 import { showLoadFailedBanner, showRecoveryScreen } from './ui/recovery';
@@ -382,6 +385,7 @@ function openSettingsPanel(): void {
     addDial: () => openDialEditor(null, gridCtx),
     newFolder: () => gridCtx.newFolder(),
     readRecoveryCopy: () => readPreservedDocument(adapter),
+    readRecoveryCopies: async () => (adapter.readAllPreserved ? adapter.readAllPreserved() : []),
     deleteRecoveryCopy: async () => {
       try {
         await adapter.clearPreserved?.();
@@ -398,21 +402,27 @@ function openSettingsPanel(): void {
  * Wallpaper blobs no document points at anymore, left by a reset, a restore or
  * a save that failed after its upload, are removed once the page is idle. A key
  * younger than ten minutes is skipped: it may be an upload still being saved.
+ * Any key a kept recovery copy still references stays, because that copy can
+ * be downloaded and restored later.
  */
 async function reclaimWallpaperBlobs(): Promise<void> {
   if (!adapter.listBlobs) return;
-  const inUse = store.get().settings.wallpaper.imageKey;
-  const cutoff = Date.now() - 10 * 60 * 1000;
+  let keptRaw: unknown[] = [];
+  try {
+    const kept = adapter.readAllPreserved ? await adapter.readAllPreserved() : [];
+    keptRaw = kept.map((record) => record.raw);
+  } catch {
+    // Without the list of kept copies nothing can be proven unreferenced.
+    return;
+  }
+  const inUse = referencedWallpaperKeys(store.get(), keptRaw);
   let keys: string[];
   try {
     keys = await adapter.listBlobs();
   } catch {
     return;
   }
-  for (const key of keys) {
-    if (!key.startsWith('wallpaper-') || key === inUse) continue;
-    const stamp = Number(key.slice('wallpaper-'.length).split('-')[0]);
-    if (Number.isFinite(stamp) && stamp > cutoff) continue;
+  for (const key of reclaimableWallpaperKeys(keys, inUse, Date.now())) {
     try {
       await adapter.deleteBlob(key);
     } catch {
@@ -507,11 +517,13 @@ async function handleUnavailableData(err: unknown, gridEl: HTMLElement): Promise
 }
 
 let snapshotQueued = false;
+let bootSnapshot: { doc: Doc; iconHints: Record<string, string | null> } | null = null;
 /**
  * The startup snapshot only serves the next cold start. Write it once the page
  * is idle, and only when it would differ: adopting the snapshot's own document
  * (the common case) writes nothing, so a cold start no longer performs a second
  * identical storage write on every load.
+ * The comparison uses the snapshot parsed during boot, never a second read.
  */
 function scheduleBootSnapshot(): void {
   if (snapshotQueued) return;
@@ -520,7 +532,7 @@ function scheduleBootSnapshot(): void {
     snapshotQueued = false;
     const doc = store.get();
     const hints = faviconHints();
-    const existing = readBootSnapshot();
+    const existing = bootSnapshot;
     if (
       existing &&
       existing.doc.revision === doc.revision &&
@@ -529,6 +541,7 @@ function scheduleBootSnapshot(): void {
       return;
     }
     writeBootSnapshot(doc, hints);
+    bootSnapshot = { doc, iconHints: hints };
   });
 }
 
@@ -589,6 +602,17 @@ function reportLoadNotice(notice: SanitizeNotice): void {
   })();
 }
 
+/**
+ * A kept copy that is still a schema 1 document (for example the snapshot
+ * fallback) is wrapped in the usual backup envelope, so Settings > Import can
+ * restore it. Anything else is written as plain JSON. Exported for tests.
+ */
+export async function recoveryFileText(raw: unknown): Promise<string> {
+  const checked = validateDoc(raw);
+  if (checked.ok && checked.doc) return exportDoc(checked.doc);
+  return JSON.stringify(raw, null, 2);
+}
+
 /** Hands the user a copy of the saved data as a JSON file: the kept copy when
  * there is one, the last boot snapshot when preservation failed. Resolves true
  * only when a file was written, because Start fresh waits for that.
@@ -598,13 +622,13 @@ async function downloadPreservedData(): Promise<boolean> {
     const kept = await readPreservedDocument(adapter);
     if (kept) {
       const stamp = kept.preservedAt.replace(/[:.]/g, '-').slice(0, 19);
-      downloadText(`free-new-tab-saved-data-${stamp}.json`, JSON.stringify(kept.raw, null, 2));
+      downloadText(`free-new-tab-saved-data-${stamp}.json`, await recoveryFileText(kept.raw));
       return true;
     }
     const snapshot = readBootSnapshot();
     if (snapshot) {
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      downloadText(`free-new-tab-last-saved-copy-${stamp}.json`, JSON.stringify(snapshot.doc, null, 2));
+      downloadText(`free-new-tab-last-saved-copy-${stamp}.json`, await recoveryFileText(snapshot.doc));
       void import('./ui/dom').then(({ toast }) =>
         toast('Downloaded the copy kept for the last start. It may be one change behind the saved page.'),
       );
@@ -639,7 +663,9 @@ export async function boot(): Promise<void> {
   store?.dispose();
   buildShell();
   const gridEl = document.getElementById('grid')!;
-  const snapshot = readBootSnapshot();  store = new DocStore(adapter, snapshot?.doc ?? createDefaultDoc(), (doc) => {
+  const snapshot = readBootSnapshot();
+  bootSnapshot = snapshot;
+  store = new DocStore(adapter, snapshot?.doc ?? createDefaultDoc(), (doc) => {
     // Derived cache, refreshed on every save, import (replace) and reset.
     writeBootSnapshot(doc, faviconHints());
   }, (doc, reason) => {

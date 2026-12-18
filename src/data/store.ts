@@ -45,6 +45,8 @@ export interface StorageAdapter {
   preserveUnreadable?(raw: unknown, error: string, revision?: number): Promise<void>;
   /** Reads back the copy kept under RECOVERY_KEY, so the user can download it. */
   readPreserved?(): Promise<RecoveryRecord | null>;
+  /** Reads every kept copy (one entry per stored recovery key). */
+  readAllPreserved?(): Promise<RecoveryRecord[]>;
   /** Removes every kept copy and resolves with how many were removed. */
   clearPreserved?(): Promise<number>;
   /** Lists stored blob keys, so blobs no document points at can be reclaimed. */
@@ -285,6 +287,17 @@ export function createStorage(): StorageAdapter {
         return isRecoveryRecord(first) ? first : null;
       }
       return mem.recovery;
+    },
+    async readAllPreserved(): Promise<RecoveryRecord[]> {
+      if (api) {
+        const all = (await api.storage.local.get(null)) ?? {};
+        return Object.entries(all)
+          .filter(([key]) => key === RECOVERY_KEY || key.startsWith(RECOVERY_INCIDENT_PREFIX))
+          .map(([, value]) => value as RecoveryRecord)
+          .filter(isRecoveryRecord)
+          .sort((a, b) => a.preservedAt.localeCompare(b.preservedAt));
+      }
+      return mem.recovery ? [mem.recovery] : [];
     },
     async clearPreserved(): Promise<number> {
       if (api) {
