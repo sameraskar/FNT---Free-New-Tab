@@ -351,7 +351,7 @@ test('todo panel opens from the rail, adds an item and shows the badge', async (
   assert.equal(panel.getAttribute('aria-hidden'), 'false');
   assert.ok(panel.querySelector('h2').textContent.includes('To-dos'));
 
-  const input = panel.querySelector('input[type="text"]');
+  const input = await waitFor(() => panel.querySelector('input[type="text"]'), 2000, 'todo input loads');
   input.value = 'Write the final report';
   input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   input.form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
@@ -1442,7 +1442,7 @@ test('item 11: a to-do message is sent only when to-dos change', async () => {
       const open = [...doc.querySelectorAll('.panel.open')];
       return open[open.length - 1] ?? null;
     }, 2000, 'to-do panel');
-    const input = panel.querySelector('input[type="text"]');
+    const input = await waitFor(() => panel.querySelector('input[type="text"]'), 2000, 'todo input loads');
     input.value = 'Message filter check';
     input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     input.form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));

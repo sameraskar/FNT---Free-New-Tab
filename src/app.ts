@@ -32,12 +32,9 @@ import {
 } from './boot-timing';
 import { createSearch } from './ui/search';
 import { clearSkeleton, faviconHints, openDialEditor, primeFaviconHints, refreshDialTiles, renderGrid, renderSkeleton, dialTile } from './ui/grid';
-import { openSettings } from './ui/settings';
-import { createRail } from './ui/panels';
-import { createWeatherPanel } from './ui/weather';
+import type { RailHandle } from './ui/panels';
 import { applyWallpaper, compressImage, computeAverageColor, iconThumbFrom } from './ui/wallpaper';
 import { applyThumbs, missingThumbs, nextThumbSkips } from './data/icon-thumb';
-import { exportDoc } from './data/backup';
 import { validateDoc } from './data/doc';
 import { reclaimableWallpaperKeys, referencedWallpaperKeys } from './data/reclaim';
 import { downloadText, notifyBackground, openUrl } from './platform/index';
@@ -94,7 +91,7 @@ function rerender(): void {
 const adapter = createStorage();
 
 let search: ReturnType<typeof createSearch> | null = null;
-let rail: ReturnType<typeof createRail> | null = null;
+let rail: RailHandle | null = null;
 /** Held until the authoritative document is in memory, so a save can never overwrite it. */
 let bootGate: Promise<void> = Promise.resolve();
 let releaseBoot: () => void = () => undefined;
@@ -353,8 +350,14 @@ function buildShell(): void {
   document.body.replaceChildren(wallpaper, shell);
 }
 
+let settingsLoading = false;
 function openSettingsPanel(): void {
-  openSettings({
+  if (settingsLoading || document.querySelector('.dialog[aria-label="Settings"]')) return;
+  settingsLoading = true;
+  void import('./ui/settings').then(({ openSettings }) => {
+    settingsLoading = false;
+    if (document.querySelector('.dialog[aria-label="Settings"]')) return;
+    openSettings({
     getDoc: () => store.get(),
     mutate,
     replaceDoc: async (doc) => {
@@ -435,6 +438,7 @@ function openSettingsPanel(): void {
       }
     },
   });
+  }, () => { settingsLoading = false; });
 }
 
 /**
@@ -676,7 +680,10 @@ function reportLoadNotice(notice: SanitizeNotice): void {
  */
 export async function recoveryFileText(raw: unknown): Promise<string> {
   const checked = validateDoc(raw);
-  if (checked.ok && checked.doc) return exportDoc(checked.doc);
+  if (checked.ok && checked.doc) {
+    const { exportDoc } = await import('./data/backup');
+    return exportDoc(checked.doc);
+  }
   return JSON.stringify(raw, null, 2);
 }
 
@@ -830,10 +837,22 @@ export async function boot(): Promise<void> {
     return;
   }
 
-  const weatherPanel = createWeatherPanel({
-    getDoc: () => store.get(),
-    mutate,
-  });
+  let weatherOpen: (() => void) | null = null;
+  let weatherLoading = false;
+  const openWeatherLazy = () => {
+    if (document.querySelector('.dialog[aria-label="Weather"]')) return;
+    if (weatherOpen) {
+      weatherOpen();
+      return;
+    }
+    if (weatherLoading) return;
+    weatherLoading = true;
+    void import('./ui/weather').then(({ createWeatherPanel }) => {
+      weatherLoading = false;
+      weatherOpen = createWeatherPanel({ getDoc: () => store.get(), mutate });
+      if (!document.querySelector('.dialog[aria-label="Weather"]')) weatherOpen();
+    }, () => { weatherLoading = false; });
+  };
   releaseBoot();
   if (loadNotice) reportLoadNotice(loadNotice);
 
@@ -848,17 +867,19 @@ export async function boot(): Promise<void> {
     }
     void migrateIconThumbs();
     void reclaimWallpaperBlobs();
-    rail = createRail(
-      {
-        getDoc: () => store.get(),
-        mutate,
-        openWeather: () => weatherPanel(),
-      },
-      document.body,
-      () => openSettingsPanel(),
-    );
-    rail.refresh();
-    rail.applyMode();
+    void import('./ui/panels').then(({ createRail }) => {
+      rail = createRail(
+        {
+          getDoc: () => store.get(),
+          mutate,
+          openWeather: openWeatherLazy,
+        },
+        document.body,
+        () => openSettingsPanel(),
+      );
+      rail.refresh();
+      rail.applyMode();
+    });
 
     bindGlobalShortcuts();
 

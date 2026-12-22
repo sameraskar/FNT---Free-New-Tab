@@ -89,12 +89,9 @@ export function randomPreset(): Preset {
 
 let objectUrlCache: Map<string, string> = new Map();
 
-export async function resolveWallpaperBackground(
-  settings: Settings,
-  adapter: StorageAdapter,
-): Promise<{ image?: string; color?: string }> {
+export function resolveSyncWallpaper(settings: Settings): { image?: string; color?: string } | null {
   const wp = settings.wallpaper;
-  let mode = wp.mode;
+  const mode = wp.mode;
   let presetId = wp.presetId;
 
   if (mode === 'preset' && settings.dailyWallpaper) {
@@ -112,9 +109,25 @@ export async function resolveWallpaperBackground(
     const g = GRADIENTS.find((x) => x.id === wp.gradientId) ?? GRADIENTS[0];
     return { image: g.css };
   }
+  if (mode === 'color') {
+    return { color: wp.color || '#121417' };
+  }
   if (mode === 'image' && wp.imageKey) {
     const cached = objectUrlCache.get(wp.imageKey);
     if (cached) return { image: `url("${cached}")` };
+    return null;
+  }
+  return { color: wp.color || '#121417' };
+}
+
+export async function resolveWallpaperBackground(
+  settings: Settings,
+  adapter: StorageAdapter,
+): Promise<{ image?: string; color?: string }> {
+  const sync = resolveSyncWallpaper(settings);
+  if (sync) return sync;
+  const wp = settings.wallpaper;
+  if (wp.mode === 'image' && wp.imageKey) {
     const blob = await adapter.getBlob(wp.imageKey);
     if (blob) {
       const url = URL.createObjectURL(blob);
@@ -138,6 +151,17 @@ export async function applyWallpaper(settings: Settings, adapter: StorageAdapter
   layer.style.backgroundColor = avgColor;
   layer.style.filter = settings.wallpaper.blur > 0 ? `blur(${settings.wallpaper.blur}px)` : 'none';
   dim.style.opacity = String(settings.wallpaper.dim / 100);
+
+  // Solid, gradient, preset, and cached image wallpapers paint synchronously with zero IndexedDB hit.
+  const sync = resolveSyncWallpaper(settings);
+  if (sync) {
+    const flatColor = !sync.image;
+    root.dataset.wallpaperFlat = String(flatColor);
+    layer.style.backgroundImage = flatColor ? 'none' : (sync.image as string);
+    layer.style.backgroundColor = sync.color ?? avgColor;
+    markWallpaperReady();
+    return;
+  }
 
   const resolved = await resolveWallpaperBackground(settings, adapter);
   const flatColor = !resolved.image;

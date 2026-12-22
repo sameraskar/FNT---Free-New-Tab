@@ -199,13 +199,13 @@ function folderTile(folder: Folder, children: Dial[]): HTMLElement {
     const child = children[i];
     const mini = el('div', { class: 'mini' });
     if (child) {
-      // Stored icons paint first, exactly like the dial's own tile; favicon dials
-      // use a session hint before asking the browser's favicon cache.
+      // Stored icons and primed favicon hints paint immediately (zero I/O).
+      // Uncached favicon dials in hidden folder previews defer until idle or hover/open.
       const uploadSrc = child.iconType === 'upload' ? child.iconData ?? child.iconThumb ?? null : null;
       const cached = faviconCache.get(child.url);
-      const src = uploadSrc ?? (child.iconType === 'favicon' && cached !== null ? cached ?? initialIconSrc(child.url) ?? faviconUrl(child.url, 32) : null);
-      if (src) {
-        const img = el('img', { src, alt: '', draggable: 'false' });
+      const immediateSrc = uploadSrc ?? (child.iconType === 'favicon' && typeof cached === 'string' ? cached : null);
+      if (immediateSrc) {
+        const img = el('img', { src: immediateSrc, alt: '', draggable: 'false', decoding: 'async' });
         img.addEventListener('error', () => {
           const browserSrc = !uploadSrc && child.iconType === 'favicon' ? faviconUrl(child.url, 32) : null;
           if (browserSrc && img.src !== browserSrc) {
@@ -215,12 +215,56 @@ function folderTile(folder: Folder, children: Dial[]): HTMLElement {
           mini.textContent = child.title.charAt(0).toUpperCase();
         });
         mini.append(img);
-      } else mini.textContent = child.title.charAt(0).toUpperCase();
+      } else {
+        mini.textContent = child.title.charAt(0).toUpperCase();
+        if (child.iconType === 'favicon' && cached !== null) {
+          mini.dataset.deferIconUrl = child.url;
+          mini.dataset.deferIconTitle = child.title;
+        }
+      }
     }
     inner.append(mini);
   }
   tile.append(inner);
   return tile;
+}
+
+/** Hydrates deferred folder preview favicons on idle time or when hovered/opened. */
+export function hydrateFolderPreviews(root: ParentNode): number {
+  let hydrated = 0;
+  for (const mini of root.querySelectorAll<HTMLElement>('.mini[data-defer-icon-url]')) {
+    const url = mini.dataset.deferIconUrl;
+    const title = mini.dataset.deferIconTitle ?? '?';
+    delete mini.dataset.deferIconUrl;
+    delete mini.dataset.deferIconTitle;
+    if (!url) continue;
+    const cached = faviconCache.get(url);
+    if (cached === null) continue;
+    const src = cached ?? initialIconSrc(url) ?? faviconUrl(url, 32);
+    if (!src) continue;
+    const img = el('img', { src, alt: '', draggable: 'false', decoding: 'async' });
+    img.addEventListener('error', () => {
+      const browserSrc = faviconUrl(url, 32);
+      if (browserSrc && img.src !== browserSrc) {
+        img.src = browserSrc;
+        return;
+      }
+      mini.textContent = title.charAt(0).toUpperCase();
+    });
+    mini.replaceChildren(img);
+    hydrated += 1;
+  }
+  return hydrated;
+}
+
+function scheduleFolderPreviewHydration(container: HTMLElement): void {
+  if (!container.querySelector('.mini[data-defer-icon-url]')) return;
+  const g = globalThis as {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  };
+  const run = () => hydrateFolderPreviews(container);
+  if (typeof g.requestIdleCallback === 'function') g.requestIdleCallback(run, { timeout: 500 });
+  else setTimeout(run, 120);
 }
 
 export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: string | null = null): void {
@@ -255,7 +299,7 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
       iconThumb = (await iconThumbFrom(iconData)) ?? undefined;
       iconType = 'upload';
       pickedIcon = true;
-      iconPreview.replaceChildren(el('img', { src: iconData, alt: '', style: 'width:70%;height:70%' }));
+      iconPreview.replaceChildren(el('img', { src: iconData, alt: '', decoding: 'async', style: 'width:70%;height:70%' }));
     } catch {
       error.textContent = 'Could not read that image.';
     }
@@ -479,7 +523,11 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
     });
     node.append(folderTile(folder, children));
     node.append(el('span', { class: 'dial-label', text: folder.title }));
-    node.addEventListener('click', () => ctx.openFolder(folder));
+    node.addEventListener('pointerenter', () => hydrateFolderPreviews(node), { once: true });
+    node.addEventListener('click', () => {
+      hydrateFolderPreviews(node);
+      ctx.openFolder(folder);
+    });
     return node;
   };
 
@@ -534,6 +582,7 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
   });
 
   attachGridContextMenu(container, ctx);
+  scheduleFolderPreviewHydration(container);
 }
 
 // The context menu listener is attached once per container; each render only
