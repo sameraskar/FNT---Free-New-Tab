@@ -33,7 +33,10 @@ import {
 import { createSearch } from './ui/search';
 import { clearSkeleton, faviconHints, openDialEditor, primeFaviconHints, refreshDialTiles, renderGrid, renderSkeleton, dialTile } from './ui/grid';
 import type { RailHandle } from './ui/panels';
-import { applyWallpaper, compressImage, computeAverageColor, iconThumbFrom } from './ui/wallpaper';
+import { applyWallpaper, compressImage, computeAverageColor, iconThumbFrom, selectRotatedWallpaperKey } from './ui/wallpaper';
+import { resolveTheme } from './data/theme';
+import { collectionSlug, exportCollection } from './data/collections';
+import { nextGridIndex, shouldIgnorePageShortcut } from './ui/shortcuts';
 import { applyThumbs, missingThumbs, nextThumbSkips } from './data/icon-thumb';
 import { validateDoc } from './data/doc';
 import { reclaimableWallpaperKeys, referencedWallpaperKeys } from './data/reclaim';
@@ -43,10 +46,41 @@ import { showLoadFailedBanner, showRecoveryScreen } from './ui/recovery';
 
 let store: DocStore;
 
+let themeListenerBound = false;
+function bindSystemThemeListener(): void {
+  if (themeListenerBound || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+  themeListenerBound = true;
+  try {
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    mq.addEventListener?.('change', () => {
+      if (store && (store.get().settings.theme ?? 'system') === 'system') applyTheme();
+    });
+  } catch {
+    /* ignore */
+  }
+}
+
 function applyTheme(): void {
   const doc = store.get();
   const s = doc.settings;
   const root = document.documentElement;
+  const prefersLight = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-color-scheme: light)').matches
+    : false;
+  const resolved = resolveTheme(s.theme ?? 'system', prefersLight);
+  root.dataset.theme = resolved;
+  const metaScheme = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+  if (metaScheme) metaScheme.content = resolved;
+
+  const focusMode = Boolean(s.focusMode);
+  if (document.body) document.body.dataset.focusMode = String(focusMode);
+  if (focusMode) rail?.close();
+  const focusBtn = document.querySelector<HTMLButtonElement>('[data-role="focus-toggle"]');
+  if (focusBtn) {
+    focusBtn.setAttribute('aria-pressed', String(focusMode));
+    focusBtn.title = focusMode ? 'Exit focus mode (F)' : 'Focus mode (F)';
+  }
+
   root.style.setProperty('--cols', String(s.columns));
   root.style.setProperty('--gap', `${s.spacing}px`);
   root.style.setProperty('--icon-size', `${s.iconSize}px`);
@@ -86,6 +120,7 @@ function rerender(): void {
   rail?.refresh();
   rail?.applyMode();
   void applyWallpaper(store.get().settings, adapter);
+  startRotationTimer();
 }
 
 const adapter = createStorage();
@@ -233,6 +268,13 @@ function openFolderOverlay(folder: Folder): void {
           },
         }),
         el('button', {
+          class: 'btn', type: 'button', text: 'Export',
+          onclick: () => {
+            const members = store.get().dials.filter((d) => d.folderId === folderId).sort((a, b) => a.position - b.position);
+            downloadText(`free-new-tab-collection-${collectionSlug(live.title)}.json`, exportCollection(live.title, members));
+          },
+        }),
+        el('button', {
           class: 'btn btn-danger', type: 'button', text: 'Delete',
           onclick: async () => {
             const snap = captureFolderUndo(store.get(), folderId, true);
@@ -334,11 +376,23 @@ function buildShell(): void {
   const addBtn = el('button', { class: 'btn btn-compact', type: 'button', 'aria-label': 'Add dial' },
     icon('plus'), el('span', { class: 'btn-label', text: 'Add dial' }));
   addBtn.addEventListener('click', () => gridCtx.addDial());
+  const focusBtn = el('button', {
+    class: 'icon-btn',
+    type: 'button',
+    'data-role': 'focus-toggle',
+    'aria-label': 'Toggle focus mode',
+    'aria-pressed': 'false',
+    title: 'Focus mode (F)',
+    onclick: () => {
+      void mutate((d) => { d.settings.focusMode = !d.settings.focusMode; });
+    },
+  }, icon('focus'));
   const topbar = el('header', { class: 'topbar' },
     brand,
     searchSlot,
     el('div', { class: 'topbar-actions' },
       addBtn,
+      focusBtn,
       el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Settings', title: 'Settings', onclick: () => openSettingsPanel() }, icon('settings'))));
 
   const grid = el('div', { class: 'grid', id: 'grid', 'aria-busy': 'true' });
@@ -400,16 +454,21 @@ function openSettingsPanel(): void {
         }
       }
       const key = `wallpaper-${Date.now()}`;
-      const previous = store.get().settings.wallpaper.imageKey;
       await adapter.putBlob(key, blob);
       try {
         // Through mutate, so a paused or failed save reports itself the way
         // every other change does, and a pick made before the authoritative
         // load resolves waits for it instead of writing over it.
         await mutate((d) => {
-          d.settings.wallpaper.mode = 'image';
-          d.settings.wallpaper.imageKey = key;
-          d.settings.wallpaper.avgColor = avgColor;
+          const wp = d.settings.wallpaper;
+          const pool = [...new Set([...(wp.storedKeys ?? []), key])].slice(-12);
+          const avgMap = { ...(wp.storedAvgColors ?? {}), [key]: avgColor };
+          wp.storedKeys = pool;
+          wp.storedAvgColors = avgMap;
+          wp.mode = 'image';
+          wp.imageKey = key;
+          wp.avgColor = avgColor;
+          wp.lastRotatedAt = Date.now();
           d.wallpaperMeta = { updatedAt: new Date().toISOString() };
         });
       } catch (err) {
@@ -419,9 +478,22 @@ function openSettingsPanel(): void {
         rerender();
         throw err;
       }
-      if (previous && previous !== key) await adapter.deleteBlob(previous);
       rerender();
       return key;
+    },
+    removeStoredWallpaper: async (key) => {
+      await mutate((d) => {
+        const wp = d.settings.wallpaper;
+        wp.storedKeys = (wp.storedKeys ?? []).filter((k) => k !== key);
+        if (wp.storedAvgColors) delete wp.storedAvgColors[key];
+        if (wp.imageKey === key) {
+          wp.imageKey = wp.storedKeys[0] ?? null;
+          wp.mode = wp.imageKey ? 'image' : 'preset';
+          wp.avgColor = wp.imageKey ? wp.storedAvgColors?.[wp.imageKey] ?? '#121417' : '#161c24';
+        }
+      });
+      await adapter.deleteBlob(key).catch(() => undefined);
+      rerender();
     },
     rerenderAll: rerender,
     addDial: () => openDialEditor(null, gridCtx),
@@ -905,7 +977,10 @@ export async function boot(): Promise<void> {
       rail.applyMode();
     });
 
+    bindSystemThemeListener();
     bindGlobalShortcuts();
+    checkWallpaperRotation();
+    startRotationTimer();
 
     recordBootTimings(outcome);
     finalizeBootTiming(outcome.fromSnapshot ? 'warm' : 'cold', outcome.fullLoadMs);
@@ -918,23 +993,58 @@ export async function boot(): Promise<void> {
   });
 }
 
+let rotationTimer: ReturnType<typeof setInterval> | null = null;
+function checkWallpaperRotation(): void {
+  const wp = store?.get().settings.wallpaper;
+  if (!wp) return;
+  const nextKey = selectRotatedWallpaperKey(wp, Date.now());
+  if (!nextKey) return;
+  void mutate((d) => {
+    d.settings.wallpaper.mode = 'image';
+    d.settings.wallpaper.imageKey = nextKey;
+    d.settings.wallpaper.avgColor = d.settings.wallpaper.storedAvgColors?.[nextKey] ?? '#121417';
+    d.settings.wallpaper.lastRotatedAt = Date.now();
+  }).catch(() => undefined);
+}
+
+function startRotationTimer(): void {
+  if (rotationTimer !== null) {
+    clearInterval(rotationTimer);
+    rotationTimer = null;
+  }
+  const wp = store?.get().settings.wallpaper;
+  if ((wp?.rotateIntervalMinutes ?? 0) <= 0 || (wp?.storedKeys?.length ?? 0) < 2) return;
+  rotationTimer = setInterval(checkWallpaperRotation, 60_000);
+  (rotationTimer as unknown as { unref?: () => void }).unref?.();
+}
+
 // The shortcut listener is bound once per document; a retried boot reuses it.
 let shortcutsBoundOn: Document | null = null;
 function bindGlobalShortcuts(): void {
   if (shortcutsBoundOn === document) return;
   shortcutsBoundOn = document;
   document.addEventListener('keydown', (e) => {
-    const target = e.target as HTMLElement;
-    const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable;
-    if (typing) return;
-    // U5: shortcuts belong to the page, never to a dialog or overlay on top.
-    if (isDialogOpen() || isOverlayOpen()) return;
+    // Shortcuts never fire while typing in inputs, notes, dialogs, overlays or open panels.
+    if (shouldIgnorePageShortcut(e.target, isDialogOpen(), isOverlayOpen())) return;
     if (e.key === '/') {
       e.preventDefault();
       search?.focus();
     } else if (e.key.toLowerCase() === 'n' && !e.metaKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault();
       gridCtx.addDial();
+    } else if (e.key.toLowerCase() === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      void mutate((d) => { d.settings.focusMode = !d.settings.focusMode; });
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      const tiles = Array.from(document.querySelectorAll<HTMLElement>('#grid .dial'));
+      if (tiles.length === 0) return;
+      const current = tiles.indexOf(document.activeElement as HTMLElement);
+      const cols = Math.max(1, store.get().settings.columns || 6);
+      const next = nextGridIndex(current, tiles.length, cols, e.key);
+      if (next >= 0 && tiles[next]) {
+        e.preventDefault();
+        tiles[next].focus();
+      }
     }
   });
 }

@@ -1,38 +1,116 @@
-import type { Doc, Todo } from '../../types';
+import type { Doc, Todo, TodoSortMode } from '../../types';
 import { addTodo, captureTodoUndo, deleteTodo, openTodoCount, restoreTodoUndo } from '../../data/ops';
+import { formatDueDateLabel, partitionTodos, reorderTodo } from '../../data/todos';
 import { el, icon, showUndoToast } from '../dom';
 import type { PanelRendererCtx } from './shared';
 
 export function renderTodosPanel(ctx: PanelRendererCtx): void {
   const { body } = ctx;
   const input = el('input', { class: 'input', type: 'text', placeholder: 'What needs doing?', 'aria-label': 'New to-do' });
-  const addBtn = el('button', { class: 'btn btn-primary', type: 'button', text: 'Add' });
+  const dueInput = el('input', { class: 'input todo-date-input', type: 'date', 'aria-label': 'Due date' });
+  const addBtn = el('button', { class: 'btn btn-primary', type: 'submit', text: 'Add' });
   const addForm = el('form', { class: 'todo-add' }, input, addBtn);
-  const list = el('div', {});
+  const addMeta = el('div', { class: 'todo-add-meta' }, el('label', { class: 'todo-date-label', text: 'Due' }), dueInput);
+
+  const sortSelect = el('select', { class: 'select todo-sort-select', 'aria-label': 'Sort to-dos' },
+    el('option', { value: 'manual', text: 'Manual order' }),
+    el('option', { value: 'dueDate', text: 'Due date' }),
+    el('option', { value: 'createdAt', text: 'Newest first' }));
+  sortSelect.value = ctx.getDoc().settings.todoSort ?? 'manual';
+
+  const toolbar = el('div', { class: 'todo-toolbar' },
+    el('span', { class: 'row-sub', text: 'Sort' }),
+    sortSelect);
+
+  const list = el('div', { class: 'todo-list' });
   const footer = el('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-top:14px' });
-  const bodyWrap = el('div', {}, addForm, list, footer);
+  const bodyWrap = el('div', {}, addForm, addMeta, toolbar, list, footer);
   body.replaceChildren(bodyWrap);
+
+  let draggedId: string | null = null;
 
   const commit = async (fn: (d: Doc) => void, msg?: string) => {
     await ctx.mutate(fn, msg);
     draw();
   };
 
+  sortSelect.addEventListener('change', () => {
+    const mode = sortSelect.value as TodoSortMode;
+    void commit((d) => { d.settings.todoSort = mode; });
+  });
+
   const draw = () => {
-    const todos = [...ctx.getDoc().todos].sort((a, b) => a.position - b.position);
+    const doc = ctx.getDoc();
+    const sortMode: TodoSortMode = doc.settings.todoSort ?? 'manual';
+    const weekStart = doc.settings.weekStart ?? 'monday';
+    const collapsed = Boolean(doc.settings.todoCompletedCollapsed);
+    sortSelect.value = sortMode;
+
+    const { open: openItems, completed } = partitionTodos(doc.todos, sortMode);
     list.replaceChildren();
-    if (todos.length === 0) {
+
+    if (doc.todos.length === 0) {
       list.append(el('p', { class: 'panel-empty', text: 'No to-dos yet. Add one above; the count shows on the rail badge.' }));
     }
-    for (const todo of todos) list.append(todoRow(ctx, todo, commit));
-    const open = openTodoCount(ctx.getDoc());
+
+    const bindReorder = (rowEl: HTMLElement, todo: Todo) => {
+      if (sortMode !== 'manual' || todo.done) return;
+      rowEl.draggable = true;
+      rowEl.addEventListener('dragstart', (e) => {
+        draggedId = todo.id;
+        e.dataTransfer?.setData('text/plain', todo.id);
+        rowEl.classList.add('dragging');
+      });
+      rowEl.addEventListener('dragend', () => {
+        draggedId = null;
+        rowEl.classList.remove('dragging');
+      });
+      rowEl.addEventListener('dragover', (e) => {
+        if (!draggedId || draggedId === todo.id) return;
+        e.preventDefault();
+        rowEl.classList.add('drop-target');
+      });
+      rowEl.addEventListener('dragleave', () => rowEl.classList.remove('drop-target'));
+      rowEl.addEventListener('drop', (e) => {
+        e.preventDefault();
+        rowEl.classList.remove('drop-target');
+        if (!draggedId || draggedId === todo.id) return;
+        const from = draggedId;
+        draggedId = null;
+        void commit((d) => reorderTodo(d, from, todo.id));
+      });
+    };
+
+    for (const todo of openItems) {
+      const r = todoRow(ctx, todo, weekStart, sortMode === 'manual', commit);
+      bindReorder(r, todo);
+      list.append(r);
+    }
+
+    if (completed.length > 0) {
+      const toggleBtn = el('button', {
+        class: 'todo-completed-toggle',
+        type: 'button',
+        'aria-expanded': String(!collapsed),
+        text: `${collapsed ? 'Show' : 'Hide'} completed (${completed.length})`,
+        onclick: () => void commit((d) => { d.settings.todoCompletedCollapsed = !collapsed; }),
+      });
+      list.append(toggleBtn);
+      if (!collapsed) {
+        for (const todo of completed) {
+          list.append(todoRow(ctx, todo, weekStart, false, commit));
+        }
+      }
+    }
+
+    const open = openTodoCount(doc);
     footer.replaceChildren(
-      el('span', { class: 'muted', style: 'font-size:12px;color:var(--faint)', text: `${open} open · ${todos.length - open} done` }),
+      el('span', { class: 'muted', style: 'font-size:12px;color:var(--faint)', text: `${open} open · ${doc.todos.length - open} done` }),
       el('button', {
         class: 'btn',
         type: 'button',
         text: 'Clear completed',
-        disabled: todos.every((t) => !t.done),
+        disabled: doc.todos.every((t) => !t.done),
         onclick: () => void commit((d) => { d.todos = d.todos.filter((t) => !t.done); }, 'Completed to-dos cleared'),
       }),
     );
@@ -41,8 +119,10 @@ export function renderTodosPanel(ctx: PanelRendererCtx): void {
   addForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!input.value.trim()) return;
-    await commit((d) => { addTodo(d, input.value); });
+    const due = dueInput.value || null;
+    await commit((d) => { addTodo(d, input.value, due); });
     input.value = '';
+    dueInput.value = '';
     input.focus();
   });
   draw();
@@ -51,9 +131,18 @@ export function renderTodosPanel(ctx: PanelRendererCtx): void {
 function todoRow(
   ctx: PanelRendererCtx,
   todo: Todo,
+  weekStart: 'monday' | 'sunday',
+  showGrip: boolean,
   commit: (fn: (d: Doc) => void, msg?: string) => Promise<void>,
 ): HTMLElement {
-  const cb = el('input', { class: 'cbx', type: 'checkbox', 'aria-label': `Mark "${todo.text}" ${todo.done ? 'not done' : 'done'}` });
+  const grip = showGrip
+    ? el('span', { class: 'todo-grip', 'aria-hidden': 'true', title: 'Drag to reorder' }, icon('grip'))
+    : null;
+  const cb = el('input', {
+    class: 'cbx',
+    type: 'checkbox',
+    'aria-label': `Mark "${todo.text}" ${todo.done ? 'not done' : 'done'}`,
+  });
   cb.checked = todo.done;
   cb.addEventListener('change', () => void commit((d) => {
     const t = d.todos.find((x) => x.id === todo.id);
@@ -62,6 +151,7 @@ function todoRow(
       t.updatedAt = Date.now();
     }
   }));
+
   const text = el('input', { class: 'todo-text', type: 'text', value: todo.text, 'aria-label': 'To-do text' });
   const save = () => void commit((d) => {
     const t = d.todos.find((x) => x.id === todo.id);
@@ -72,6 +162,31 @@ function todoRow(
   });
   text.addEventListener('change', save);
   text.addEventListener('keydown', (e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); });
+
+  const dueInfo = formatDueDateLabel(todo, new Date(), weekStart);
+  const badge = dueInfo.status !== 'none'
+    ? el('span', {
+        class: `todo-due todo-due-${dueInfo.status}`,
+        text: dueInfo.status === 'overdue' ? `! ${dueInfo.label}` : dueInfo.label,
+      })
+    : null;
+
+  const mainWrap = el('div', { class: 'todo-main' }, text, badge);
+
+  const dateEdit = el('input', {
+    class: 'todo-date-inline',
+    type: 'date',
+    value: todo.dueDate ?? '',
+    'aria-label': `Due date for "${todo.text}"`,
+  });
+  dateEdit.addEventListener('change', () => void commit((d) => {
+    const t = d.todos.find((x) => x.id === todo.id);
+    if (t) {
+      t.dueDate = dateEdit.value || null;
+      t.updatedAt = Date.now();
+    }
+  }));
+
   const del = el('button', {
     class: 'mini-btn',
     type: 'button',
@@ -83,5 +198,13 @@ function todoRow(
       }, () => undefined);
     },
   }, icon('trash'));
-  return el('div', { class: `todo-row${todo.done ? ' done' : ''}` }, cb, text, el('div', { class: 'todo-actions' }, del));
+
+  return el(
+    'div',
+    { class: `todo-row${todo.done ? ' done' : ''}${dueInfo.status === 'overdue' ? ' is-overdue' : ''}`, 'data-todo-id': todo.id },
+    grip,
+    cb,
+    mainWrap,
+    el('div', { class: 'todo-actions' }, dateEdit, del),
+  );
 }

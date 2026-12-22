@@ -1,7 +1,8 @@
 import type { Doc, ImportReport, Settings } from '../types';
 import { APP_NAME, APP_VERSION } from '../config';
 import { BUILTIN_ENGINES, validateTemplate } from '../data/engines';
-import { exportDoc, importDoc } from '../data/backup';
+import { exportDoc, importDoc, backupAgeNudge } from '../data/backup';
+import { collectionSlug, exportCollection, importCollectionAsFolder, parseCollectionFile } from '../data/collections';
 import type { SaveOptions } from '../data/store';
 import { applyLegacyImport, parseLegacyBackup } from '../data/legacy';
 import { EMPTY_SANITIZE_COUNTS, type SanitizeCounts } from '../data/doc';
@@ -31,6 +32,7 @@ interface SettingsCtx {
   /** Returns false (and has already shown an error) if the write failed. */
   reset: () => Promise<boolean>;
   pickWallpaper: (file: File) => Promise<string>;
+  removeStoredWallpaper?: (key: string) => Promise<void>;
   rerenderAll: () => void;
   addDial: () => void;
   newFolder: () => void;
@@ -50,6 +52,18 @@ export function openSettings(ctx: SettingsCtx): void {
 
     body.append(
       section('Appearance', [
+        themeRow(s.theme ?? 'system', async (v) => {
+          await ctx.mutate((d) => { d.settings.theme = v; });
+          ctx.rerenderAll();
+        }),
+        toggleRow('Focus mode', Boolean(s.focusMode), async (v) => {
+          await ctx.mutate((d) => { d.settings.focusMode = v; });
+          ctx.rerenderAll();
+        }, 'Hides panels and top chrome so only search and dials remain. Shortcut: F.'),
+        weekStartRow(s.weekStart ?? 'monday', async (v) => {
+          await ctx.mutate((d) => { d.settings.weekStart = v; });
+          ctx.rerenderAll();
+        }),
         styleRow(s.dialStyle, async (v) => {
           await ctx.mutate((d) => { d.settings.dialStyle = v; });
           ctx.rerenderAll();
@@ -245,10 +259,58 @@ function toggleRow(label: string, checked: boolean, onChange: (v: boolean) => Pr
     btn);
 }
 
-function rangeRow(label: string, value: number, min: number, max: number, step: number, fmt: (n: number) => string, onChange: (v: number) => Promise<void> | void, hint?: string): HTMLElement {
+function themeRow(
+  value: NonNullable<Settings['theme']>,
+  onChange: (v: NonNullable<Settings['theme']>) => Promise<void> | void,
+): HTMLElement {
+  const options: Array<{ id: NonNullable<Settings['theme']>; label: string; hint: string }> = [
+    { id: 'system', label: 'System', hint: 'Follow OS theme' },
+    { id: 'dark', label: 'Dark', hint: 'Always dark' },
+    { id: 'light', label: 'Light', hint: 'Always light' },
+  ];
+  const group = el('div', { class: 'style-choice seg-choice', role: 'radiogroup', 'aria-label': 'Theme' });
+  for (const option of options) {
+    const button = el('button', {
+      class: `style-option${option.id === value ? ' is-active' : ''}`,
+      type: 'button',
+      role: 'radio',
+      'aria-checked': String(option.id === value),
+      'aria-label': option.label,
+      onclick: async () => {
+        group.querySelectorAll('.style-option').forEach((b) => {
+          b.classList.toggle('is-active', b === button);
+          b.setAttribute('aria-checked', String(b === button));
+        });
+        await onChange(option.id);
+      },
+    }, el('span', {}, el('span', { style: 'display:block', text: option.label }), el('span', { class: 'hint', text: option.hint })));
+    group.append(button);
+  }
+  return el('div', { class: 'setting-row setting-row-stack' }, el('div', { text: 'Theme' }), group);
+}
+
+function weekStartRow(
+  value: NonNullable<Settings['weekStart']>,
+  onChange: (v: NonNullable<Settings['weekStart']>) => Promise<void> | void,
+): HTMLElement {
+  const select = el('select', { class: 'select', 'aria-label': 'Week starts on', style: 'max-width:140px' },
+    el('option', { value: 'monday', text: 'Monday' }),
+    el('option', { value: 'sunday', text: 'Sunday' }));
+  select.value = value;
+  select.addEventListener('change', () => void onChange(select.value as NonNullable<Settings['weekStart']>));
+  return el('div', { class: 'setting-row' },
+    el('div', {}, el('div', { text: 'Week starts on' }), el('div', { class: 'hint', text: 'Used when grouping upcoming to-dos.' })),
+    select);
+}
+
+function rangeRow(label: string, value: number, min: number, max: number, step: number, fmt: (n: number) => string, onChange: (v: number) => Promise<void> | void, hint?: string, onPreview?: (v: number) => void): HTMLElement {
   const input = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(value), 'aria-label': label });
   const valueEl = el('span', { class: 'row-sub', style: 'min-width:44px;text-align:right', text: fmt(value) });
-  input.addEventListener('input', () => { valueEl.textContent = fmt(Number(input.value)); });
+  input.addEventListener('input', () => {
+    const n = Number(input.value);
+    valueEl.textContent = fmt(n);
+    onPreview?.(n);
+  });
   input.addEventListener('change', () => void onChange(Number(input.value)));
   return el('div', { class: 'setting-row' },
     el('div', {}, el('div', { text: label }), hint ? el('div', { class: 'hint', text: hint }) : null),
@@ -350,6 +412,53 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
     }
   });
 
+  const storedKeys = wp.storedKeys ?? [];
+  const storedList = el('div', { class: 'stored-wp-list' });
+  if (storedKeys.length > 0) {
+    storedKeys.forEach((key, idx) => {
+      const avg = wp.storedAvgColors?.[key] ?? '#1f2429';
+      const chip = el('div', { class: `stored-wp-chip${wp.mode === 'image' && wp.imageKey === key ? ' is-active' : ''}` },
+        el('button', {
+          type: 'button',
+          class: 'stored-wp-select',
+          'aria-label': `Use uploaded wallpaper ${idx + 1}`,
+          onclick: async () => {
+            await setWallpaper(ctx, { mode: 'image', imageKey: key, avgColor: avg });
+            ctx.rerenderAll();
+            redraw();
+          },
+        }, el('span', { class: 'swatch', style: `background:${avg};width:22px;height:16px` }), el('span', { text: `Photo ${idx + 1}` })),
+        ctx.removeStoredWallpaper
+          ? el('button', {
+              type: 'button',
+              class: 'mini-btn',
+              'aria-label': `Remove uploaded wallpaper ${idx + 1}`,
+              onclick: async () => {
+                await ctx.removeStoredWallpaper?.(key);
+                redraw();
+              },
+            }, icon('close'))
+          : null);
+      storedList.append(chip);
+    });
+  }
+
+  const rotateSelect = el('select', { class: 'select', 'aria-label': 'Rotate local wallpapers', style: 'max-width:170px' },
+    el('option', { value: '0', text: 'Off' }),
+    el('option', { value: '15', text: 'Every 15 minutes' }),
+    el('option', { value: '30', text: 'Every 30 minutes' }),
+    el('option', { value: '60', text: 'Every hour' }),
+    el('option', { value: '360', text: 'Every 6 hours' }),
+    el('option', { value: '1440', text: 'Every 24 hours' }));
+  rotateSelect.value = String(wp.rotateIntervalMinutes ?? 0);
+  rotateSelect.addEventListener('change', async () => {
+    const mins = Number(rotateSelect.value) || 0;
+    await ctx.mutate((d) => {
+      d.settings.wallpaper.rotateIntervalMinutes = mins;
+      d.settings.wallpaper.lastRotatedAt = Date.now();
+    });
+  });
+
   return section('Wallpaper', [
     el('div', { class: 'setting-row' }, el('div', { text: 'Bundled presets' }), presets),
     el('div', { class: 'setting-row' }, el('div', { text: 'Gradients' }), gradients),
@@ -357,8 +466,26 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
       el('div', {}, el('div', { text: 'Solid colour' })),
       el('div', { class: 'control' }, colorPreview, color,
         el('button', { class: 'btn', type: 'button', text: 'Upload image', onclick: () => upload.click() }), upload)),
-    rangeRow('Blur', wp.blur, 0, 40, 1, (v) => `${v}px`, async (v) => { await setWallpaper(ctx, { blur: v }); ctx.rerenderAll(); }),
-    rangeRow('Dark mask', wp.dim, 0, 80, 1, (v) => `${v}%`, async (v) => { await setWallpaper(ctx, { dim: v }); ctx.rerenderAll(); }),
+    ...(storedKeys.length > 0
+      ? [el('div', { class: 'setting-row setting-row-stack' }, el('div', { text: 'Stored local wallpapers' }), storedList)]
+      : []),
+    rangeRow('Blur', wp.blur, 0, 40, 1, (v) => `${v}px`,
+      async (v) => { await setWallpaper(ctx, { blur: v }); ctx.rerenderAll(); },
+      undefined,
+      (v) => {
+        const layer = document.querySelector<HTMLElement>('#wallpaper .wp-layer');
+        if (layer) layer.style.filter = v > 0 ? `blur(${v}px)` : 'none';
+      }),
+    rangeRow('Dark mask', wp.dim, 0, 80, 1, (v) => `${v}%`,
+      async (v) => { await setWallpaper(ctx, { dim: v }); ctx.rerenderAll(); },
+      undefined,
+      (v) => {
+        const dim = document.querySelector<HTMLElement>('#wallpaper .wp-dim');
+        if (dim) dim.style.opacity = String(v / 100);
+      }),
+    el('div', { class: 'setting-row' },
+      el('div', {}, el('div', { text: 'Rotate local wallpapers' }), el('div', { class: 'hint', text: 'Cycles across your uploaded local wallpapers. Off by default.' })),
+      rotateSelect),
     toggleRow('Change daily', s.dailyWallpaper, async (v) => { await ctx.mutate((d) => { d.settings.dailyWallpaper = v; }); ctx.rerenderAll(); }, 'Picks a bundled preset once a day. No download.'),
     toggleRow('Random preset each open', s.randomWallpaper, async (v) => { await ctx.mutate((d) => { d.settings.randomWallpaper = v; }); ctx.rerenderAll(); }),
     el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:4px 0 0', text: 'Uploads are compressed and stored in IndexedDB. Bundled wallpapers are original SVG artwork made for this project (see CREDITS.md).' }),
@@ -568,11 +695,55 @@ function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
     });
   });
 
+  const collectionInput = el('input', { type: 'file', accept: '.json,application/json', hidden: true });
+  collectionInput.addEventListener('change', async () => {
+    const file = collectionInput.files?.[0];
+    collectionInput.value = '';
+    if (!file) return;
+    const text = await readImportFile(file);
+    if (text === null) return;
+    const parsed = parseCollectionFile(text);
+    if (!parsed.ok) {
+      openDialog({
+        title: 'Could not read collection',
+        lede: parsed.error,
+        actions: [{ label: 'Close', kind: 'ghost', onClick: () => undefined }],
+      });
+      return;
+    }
+    const nameInput = el('input', { class: 'input', value: parsed.name ?? 'Imported collection', 'aria-label': 'New folder name' });
+    openDialog({
+      title: 'Import dial collection',
+      lede: `Found ${parsed.dials.length} valid dial(s) (${parsed.unsafeUrlsDropped} unsafe URL(s) dropped, ${parsed.iconsDropped} icon(s) dropped).`,
+      body: el('div', { class: 'field' }, el('label', { text: 'New folder name' }), nameInput),
+      actions: [
+        { label: 'Cancel', kind: 'ghost', onClick: () => undefined },
+        {
+          label: 'Import as folder',
+          kind: 'primary',
+          onClick: async () => {
+            const { doc: next, added } = await importCollectionAsFolder(parsed, nameInput.value, ctx.getDoc(), resizeIconDataUrl);
+            const ok = await ctx.replaceDoc(next);
+            if (!ok) return false;
+            ctx.rerenderAll();
+            redraw();
+            toast(`Imported collection (${added} dial${added === 1 ? '' : 's'})`);
+            return true;
+          },
+        },
+      ],
+    });
+  });
+
   const last = s.lastExportAt ? new Date(s.lastExportAt).toLocaleString() : 'Never';
+  const nudgeText = backupAgeNudge(s.lastExportAt);
 
   return section('Backup', [
+    ...(nudgeText ? [el('p', { class: 'settings-nudge', role: 'status', text: nudgeText })] : []),
     el('div', { class: 'setting-row' },
-      el('div', {}, el('div', { text: 'Export data' }), el('div', { class: 'hint', text: `Last export: ${last}` })),
+      el('div', {},
+        el('div', { text: 'Export data' }),
+        el('div', { class: 'hint', text: `Last export: ${last}. Plain JSON export is unencrypted and readable by anyone with the file. Prefer Export encrypted for private notes or links.` })),
       el('div', { class: 'control' },
         el('button', { class: 'btn', type: 'button', text: 'Export', onclick: () => void runExport(ctx, false, redraw) }),
         el('button', { class: 'btn', type: 'button', text: 'Export encrypted', onclick: () => void runExport(ctx, true, redraw) }))),
@@ -580,6 +751,12 @@ function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
       el('div', {}, el('div', { text: 'Restore' }), el('div', { class: 'hint', text: 'Plain or encrypted backup from this extension.' })),
       el('div', { class: 'control' },
         el('button', { class: 'btn', type: 'button', text: 'Import', onclick: () => input.click() }), input)),
+    el('div', { class: 'setting-row' },
+      el('div', {}, el('div', { text: 'Dial collections' }), el('div', { class: 'hint', text: 'Export selected dials or import a collection JSON file as a new folder. File only.' })),
+      el('div', { class: 'control' },
+        el('button', { class: 'btn', type: 'button', text: 'Export selection', onclick: () => openExportSelectionDialog(ctx) }),
+        el('button', { class: 'btn', type: 'button', text: 'Import collection', onclick: () => collectionInput.click() }),
+        collectionInput)),
     el('div', { class: 'setting-row' },
       el('div', {}, el('div', { text: 'Import bookmarks or dials' }), el('div', { class: 'hint', text: 'Netscape HTML, Bonjourr JSON, CSV or JSON dial list, with a preview before saving.' })),
       el('div', { class: 'control' },
@@ -651,6 +828,49 @@ function copyDiagnostics(ctx: SettingsCtx): void {
     return;
   }
   showFallback();
+}
+
+function openExportSelectionDialog(ctx: SettingsCtx): void {
+  const dials = ctx.getDoc().dials;
+  const nameInput = el('input', { class: 'input', value: 'My collection', 'aria-label': 'Collection name' });
+  const selected = new Set(dials.map((d) => d.id));
+  const list = el('div', { class: 'collection-picker-list' });
+  for (const dial of dials) {
+    const cb = el('input', { type: 'checkbox', class: 'cbx' }) as HTMLInputElement;
+    cb.checked = true;
+    cb.addEventListener('change', () => {
+      if (cb.checked) selected.add(dial.id);
+      else selected.delete(dial.id);
+    });
+    list.append(el('label', { class: 'collection-picker-row' }, cb, el('span', { text: dial.title })));
+  }
+  const error = el('div', { class: 'error', role: 'alert' });
+  openDialog({
+    title: 'Export selected dials',
+    lede: 'Creates a validated JSON collection file you can share or import as a folder.',
+    body: el('div', {},
+      el('div', { class: 'field' }, el('label', { text: 'Collection name' }), nameInput),
+      dials.length > 0 ? list : el('p', { class: 'hint', text: 'No dials available to export.' }),
+      error),
+    actions: [
+      { label: 'Cancel', kind: 'ghost', onClick: () => undefined },
+      {
+        label: 'Download file',
+        kind: 'primary',
+        onClick: () => {
+          const picked = dials.filter((d) => selected.has(d.id));
+          if (picked.length === 0) {
+            error.textContent = 'Select at least one dial.';
+            return false;
+          }
+          const name = nameInput.value.trim() || 'Collection';
+          downloadText(`free-new-tab-collection-${collectionSlug(name)}.json`, exportCollection(name, picked));
+          toast(`Collection exported (${picked.length} dial${picked.length === 1 ? '' : 's'})`);
+          return true;
+        },
+      },
+    ],
+  });
 }
 
 function aboutSection(ctx: SettingsCtx): HTMLElement {

@@ -1,5 +1,5 @@
 import type { SearchEngine, Settings } from '../types';
-import { BUILTIN_ENGINES, buildSearchUrl, engineById } from '../data/engines';
+import { BUILTIN_ENGINES, buildSearchUrl, cycleEngine, engineById, matchEnginePrefix } from '../data/engines';
 import { el, icon, toast } from './dom';
 
 export interface SearchHandle {
@@ -110,6 +110,31 @@ export function createSearch(
     }
   };
   bindSearchDoc();
+
+  input.addEventListener('input', () => {
+    const matched = matchEnginePrefix(input.value, getSettings().customEngines, true);
+    if (!matched) return;
+    if (matched.engine.id !== getSettings().searchEngineId) {
+      onEngineChange(matched.engine.id);
+      toast(`Search engine: ${matched.engine.name}`);
+    }
+    input.value = matched.remainder;
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab' || input.value.length === 0) return;
+    e.preventDefault();
+    const matched = matchEnginePrefix(input.value, getSettings().customEngines, false);
+    if (matched) {
+      onEngineChange(matched.engine.id);
+      input.value = matched.remainder;
+      toast(`Search engine: ${matched.engine.name}`);
+      return;
+    }
+    const next = cycleEngine(getSettings().searchEngineId, getSettings().customEngines, e.shiftKey ? -1 : 1);
+    onEngineChange(next.id);
+    toast(`Search engine: ${next.name}`);
+  });
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();

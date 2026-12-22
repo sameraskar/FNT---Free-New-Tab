@@ -981,6 +981,195 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
   overflow-y: auto;
 }
 
+/* ---------- light theme override (keeps :root dark tokens intact) ---------- */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f5f7;
+  --fg: #181c22;
+  --muted: rgba(24, 28, 34, 0.72);
+  --faint: rgba(24, 28, 34, 0.6);
+  --accent: #1d5fd1;
+  --accent-soft: rgba(29, 95, 209, 0.14);
+  --line: rgba(24, 28, 34, 0.14);
+  --line-strong: rgba(24, 28, 34, 0.26);
+  --surface: rgba(255, 255, 255, 0.86);
+  --surface-solid: #ffffff;
+  --shadow: 0 20px 50px rgba(15, 23, 42, 0.14);
+}
+:root[data-theme="light"] #wallpaper .wp-dim { background: #ffffff; }
+:root[data-theme="light"] .dial-label {
+  color: #181c22;
+  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.85);
+}
+:root[data-theme="light"] .brand-name {
+  color: var(--muted);
+  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.85);
+}
+:root[data-theme="light"] .rail,
+:root[data-theme="light"] .panel {
+  background: rgba(255, 255, 255, 0.92);
+}
+:root[data-theme="light"] .input,
+:root[data-theme="light"] .select,
+:root[data-theme="light"] .textarea {
+  background: rgba(24, 28, 34, 0.04);
+}
+:root[data-theme="light"] .todo-row {
+  border-bottom-color: rgba(24, 28, 34, 0.08);
+}
+:root[data-theme="light"] .todo-due-overdue {
+  color: #9e1c1c;
+  background: rgba(190, 35, 35, 0.12);
+  border-color: rgba(158, 28, 28, 0.4);
+}
+
+/* ---------- focus mode ---------- */
+body[data-focus-mode="true"] .brand,
+body[data-focus-mode="true"] .rail,
+body[data-focus-mode="true"] .rail-hotzone,
+body[data-focus-mode="true"] .rail-summon,
+body[data-focus-mode="true"] .panel,
+body[data-focus-mode="true"] .topbar-actions .btn-compact,
+body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
+  display: none;
+}
+body[data-focus-mode="true"] .shell { padding-right: clamp(20px, 5vw, 72px); }
+
+/* ---------- todo due dates & reorder ---------- */
+.todo-add-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.todo-date-label {
+  font-size: 12px;
+  color: var(--faint);
+}
+.todo-date-input {
+  max-width: 170px;
+  padding: 6px 8px;
+}
+.todo-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.todo-sort-select {
+  max-width: 160px;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+.todo-grip {
+  display: grid;
+  place-items: center;
+  color: var(--faint);
+  cursor: grab;
+  flex: none;
+}
+.todo-grip svg { width: 14px; height: 14px; }
+.todo-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.todo-due {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.todo-due-overdue {
+  color: #ffb3ac;
+  background: rgba(224, 90, 77, 0.2);
+  border-color: rgba(255, 139, 128, 0.55);
+  font-weight: 600;
+}
+.todo-due-today {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.todo-date-inline {
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+}
+.todo-row.dragging { opacity: 0.4; }
+.todo-row.drop-target { background: var(--accent-soft); }
+.todo-completed-toggle {
+  width: 100%;
+  text-align: left;
+  padding: 8px 6px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--faint);
+  border-radius: 8px;
+}
+.todo-completed-toggle:hover { background: rgba(255, 255, 255, 0.05); color: var(--fg); }
+
+/* ---------- wallpaper library & backup nudge ---------- */
+.stored-wp-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.stored-wp-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 2px 4px 2px 2px;
+  gap: 4px;
+}
+.stored-wp-chip.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.stored-wp-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 2px 4px;
+}
+.settings-nudge {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.03);
+}
+.collection-picker-list {
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 6px 10px;
+}
+.collection-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  font-size: 13px;
+  cursor: pointer;
+}
+
 /* mobile */
 @media (max-width: 720px) {
   .shell { padding: 14px 16px 100px; }

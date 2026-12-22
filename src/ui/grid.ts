@@ -16,7 +16,8 @@ import {
 import { SaveBlockedError, SaveConflictError, StorageWriteError } from '../data/store';
 import { dropTargetIndex } from './reorder';
 import { attachGridDrag } from './drag';
-import { faviconUrl, openUrl } from '../platform/index';
+import { downloadText, faviconUrl, openUrl } from '../platform/index';
+import { collectionSlug, exportCollection } from '../data/collections';
 import { confirmDialog, el, hostnameOf, icon, openDialog, showUndoToast } from './dom';
 import { compressIcon, iconThumbFrom, resizeIconDataUrl } from './wallpaper';
 import { enforceIconCap } from '../data/icon-cap';
@@ -611,6 +612,13 @@ function attachGridContextMenu(container: HTMLElement, initial: GridContext): vo
       if (!folder) return;
       contextMenu(...pointFor(folderEl), [
         { label: 'Open folder', onClick: () => ctx.openFolder(folder) },
+        {
+          label: 'Export folder',
+          onClick: () => {
+            const members = ctx.getDoc().dials.filter((d) => d.folderId === folder.id).sort((a, b) => a.position - b.position);
+            downloadText(`free-new-tab-collection-${collectionSlug(folder.title)}.json`, exportCollection(folder.title, members));
+          },
+        },
         {
           label: 'Rename folder',
           onClick: () =>

@@ -45,6 +45,7 @@ const ICONS: Record<string, string> = {
   external: '<path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M19 14v4.5A1.5 1.5 0 0 1 17.5 20h-11A1.5 1.5 0 0 1 5 18.5v-11A1.5 1.5 0 0 1 6.5 6H11"/>',
   refresh: '<path d="M20 11a8 8 0 0 0-14-5"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14 5"/><path d="M20 20v-5h-5"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  focus: '<path d="M4 9V5a1 1 0 0 1 1-1h4M20 9V5a1 1 0 0 0-1-1h-4M4 15v4a1 1 0 0 0 1 1h4M20 15v4a1 1 0 0 1-1 1h-4"/><circle cx="12" cy="12" r="2.2"/>',
   searchX: '<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/><path d="m8.8 8.8 4.4 4.4M13.2 8.8l-4.4 4.4"/>',
 };
 

@@ -14,12 +14,56 @@ export const BUILTIN_ENGINES: SearchEngine[] = [
   { id: 'sogou', name: 'Sogou', urlTemplate: 'https://www.sogou.com/web?query=%s', color: '#FF6A00', builtin: true },
 ];
 
+export const ENGINE_PREFIXES: Record<string, string> = {
+  g: 'google',
+  b: 'bing',
+  ddg: 'duckduckgo',
+  d: 'duckduckgo',
+  yh: 'yahoo',
+  bd: 'baidu',
+  ya: 'yandex',
+  ec: 'ecosia',
+  br: 'brave',
+  sp: 'startpage',
+  so: 'so',
+  sg: 'sogou',
+};
+
 export function engineById(id: string, custom: SearchEngine[] = []): SearchEngine {
   return (
     BUILTIN_ENGINES.find((e) => e.id === id) ??
     custom.find((e) => e.id === id) ??
     BUILTIN_ENGINES[0]
   );
+}
+
+export function matchEnginePrefix(
+  input: string,
+  custom: SearchEngine[] = [],
+  requireTrailingSpace = true,
+): { engine: SearchEngine; remainder: string } | null {
+  const m = requireTrailingSpace
+    ? input.match(/^([a-z0-9]+)\s+(.*)$/i)
+    : input.match(/^([a-z0-9]+)(?:\s+(.*))?$/i);
+  if (!m) return null;
+  const token = m[1].toLowerCase();
+  const remainder = m[2] ?? '';
+  const all = [...BUILTIN_ENGINES, ...custom];
+  const mappedId = ENGINE_PREFIXES[token];
+  if (mappedId) {
+    const found = all.find((e) => e.id === mappedId);
+    if (found) return { engine: found, remainder };
+  }
+  const byIdOrName = all.find((e) => e.id.toLowerCase() === token || e.name.toLowerCase() === token);
+  if (byIdOrName) return { engine: byIdOrName, remainder };
+  return null;
+}
+
+export function cycleEngine(currentId: string, custom: SearchEngine[] = [], delta: 1 | -1 = 1): SearchEngine {
+  const all = [...BUILTIN_ENGINES, ...custom];
+  const idx = Math.max(0, all.findIndex((e) => e.id === currentId));
+  const nextIdx = (idx + delta + all.length) % all.length;
+  return all[nextIdx];
 }
 
 export function buildSearchUrl(engine: SearchEngine, query: string): string {

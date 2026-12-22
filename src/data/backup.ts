@@ -35,6 +35,27 @@ async function deriveKey(passphrase: string, salt: Uint8Array, iterations: numbe
   );
 }
 
+export const BACKUP_NUDGE_DAYS = 30;
+
+/**
+ * Returns a quiet reminder string when the last backup is missing or older
+ * than `maxDays`, or null when a recent backup exists. Shown inline in Settings only.
+ */
+export function backupAgeNudge(lastExportAt: string | null, now = Date.now(), maxDays = BACKUP_NUDGE_DAYS): string | null {
+  if (!lastExportAt) {
+    return 'You have not exported a backup yet. Consider saving an encrypted backup in Settings.';
+  }
+  const ts = Date.parse(lastExportAt);
+  if (!Number.isFinite(ts)) {
+    return 'Your last backup date could not be read. Consider exporting a fresh backup.';
+  }
+  const ageDays = Math.floor((now - ts) / 86_400_000);
+  if (ageDays >= maxDays) {
+    return `Last backup was ${ageDays} days ago. Consider saving an encrypted copy.`;
+  }
+  return null;
+}
+
 export interface ExportOptions {
   passphrase?: string | null;
 }

@@ -76,6 +76,17 @@ export function computeAverageColor(source: CanvasImageSource): string {
   }
 }
 
+export function selectRotatedWallpaperKey(wp: Settings['wallpaper'], now = Date.now()): string | null {
+  const interval = wp.rotateIntervalMinutes ?? 0;
+  if (interval <= 0) return null;
+  const pool = (wp.storedKeys ?? []).filter((k) => k.length > 0);
+  if (pool.length < 2) return null;
+  const last = wp.lastRotatedAt ?? 0;
+  if (now - last < interval * 60_000) return null;
+  const currentIdx = wp.imageKey ? pool.indexOf(wp.imageKey) : -1;
+  return pool[(currentIdx + 1) % pool.length];
+}
+
 export function presetForDate(date = new Date()): Preset {
   const day = Math.floor(date.getTime() / 86_400_000);
   return PRESETS[day % PRESETS.length];
