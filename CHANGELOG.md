@@ -4,6 +4,37 @@ All notable changes to Free New Tab are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-22
+
+This release delivers stages 0 to 4: local diagnostics, schema migration and data hardening, faster startup with lazy-loaded panels, new bookmark and dial importers with preview, skippable fresh-install onboarding, and daily-driver features with zero new permissions and no new network calls.
+
+### Added
+
+- Local performance marks (page start, snapshot paint, authoritative document ready, first icon render, wallpaper ready) keeping the last 10 cold and 10 warm timings in local storage when `fntDebug` is enabled.
+- Settings action Copy diagnostics that copies a scrubbed text block (version, browser family, counts, snapshot byte size, and recent local timings) with no URLs, titles, or personal data.
+- Schema version 2 with a deterministic migration runner and pre-migration backup. Failed migrations leave the original stored document untouched and open recovery.
+- `updatedAt` timestamps on dials, folders, notes, and to-dos, plus deletion tombstones retained in the document, capped and pruned by age, never rendered, and stripped from boot snapshots.
+- Enforced icon size cap on custom uploads and imported icons so unbounded base64 data is never stored.
+- Average wallpaper colour stored in settings and painted synchronously before IndexedDB blobs load.
+- Keyboard-accessible delete undo toast for dials, folders (both keep-dials and delete-dials modes), notes, and to-dos.
+- Importers with strict http and https URL allowlist, file size cap, prototype pollution guard, duplicate skipping by URL, merge or replace choice, and preview before commit: Netscape bookmarks HTML, Bonjourr JSON, generic CSV, and generic JSON dial list. Legacy Infinity format variants with flat site lists, `url` fields, and folder `children` are also supported.
+- Skippable 3-step onboarding card for fresh installs only (import source, layout basics, search engine and wallpaper). Existing 1.0.8 upgraders never see it.
+- OS theme following with manual Dark and Light override, and `prefers-reduced-motion` respected across animations.
+- Focus mode toggle (header button and F shortcut, persisted) that hides panels and chrome while leaving search and dials.
+- To-do due dates with sorting (manual, due date, newest first), drag reorder, completed collapse, week-start setting (Monday or Sunday), and non-colour overdue text badge.
+- Keyboard navigation across dials with arrow keys, Enter to launch, `/` to focus search, quick search engine switching by prefix and space or Tab while typing in search, guarded so shortcuts never fire while typing in inputs, notes, dialogs, overlays, or open panels.
+- Live preview for wallpaper blur and dark mask sliders, plus local wallpaper rotation across stored uploaded wallpapers on a user-chosen interval (off by default).
+- Plain JSON export warning clearly labeled beside encrypted export, and a quiet backup-age nudge inside Settings only.
+- File-only dial collections: export selected dials or a folder as validated JSON, and import a collection file through the sanitizer as a new folder.
+
+### Changed
+
+- Panel modules (bookmarks, history, top sites, apps, to-dos, notes), settings, weather, and backup code lazy-load on first open rather than at boot.
+- Icon images decode asynchronously, and uncached folder preview favicons defer until idle time, hover, or open.
+- Solid, gradient, and preset wallpapers paint synchronously with zero IndexedDB reads.
+- Settings and weather openers guard against duplicate stacked dialogs while lazy modules are loading.
+- The local wallpaper rotation timer runs only when rotation is enabled with at least two stored wallpapers.
+
 ## [1.0.8] - 2026-12-18
 
 This release works through the follow-up audit of 1.0.7. It makes saving safer when two tabs are open, makes recovery copies behave as described, and closes a batch of smaller issues in the grid, the shortcuts and the settings panel.

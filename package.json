@@ -1,6 +1,6 @@
 {
   "name": "free-new-tab",
-  "version": "1.0.8",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "A quiet, fully local new tab page: speed dials, folders, search and panels.",
