@@ -789,6 +789,7 @@ export async function boot(): Promise<void> {
   let outcome;
   let loadNotice: SanitizeNotice | null = null;
   let migratedFrom: number | undefined;
+  let isFreshInstall = false;
   try {
     outcome = await runBootSequence({
       readSnapshot: () => snapshot?.doc ?? null,
@@ -797,6 +798,7 @@ export async function boot(): Promise<void> {
         markAuthoritativeReady();
         loadNotice = loaded.notice;
         migratedFrom = loaded.migratedFrom;
+        isFreshInstall = loaded.isFreshInstall === true;
         return loaded.doc;
       },
       render: (doc, source) => {
@@ -863,6 +865,28 @@ export async function boot(): Promise<void> {
     if (migratedFrom !== undefined && !loadNotice) {
       void store.save(() => undefined, { acceptNoChange: true }).catch((err) => {
         bootLog(`migrated document not saved: ${(err as Error).message}`);
+      });
+    }
+    if (isFreshInstall) {
+      void import('./ui/onboarding').then(({ shouldShowOnboarding, mountOnboarding }) => {
+        const main = document.querySelector('main');
+        if (!main || !shouldShowOnboarding(store.get(), isFreshInstall)) return;
+        mountOnboarding(main, {
+          getDoc: () => store.get(),
+          mutate,
+          replaceDoc: async (doc) => {
+            try {
+              await store.replace(doc);
+              rerender();
+              return true;
+            } catch (err) {
+              if (err instanceof StorageWriteError) void import('./ui/dom').then(({ showStorageError }) => showStorageError(err));
+              rerender();
+              return false;
+            }
+          },
+          rerenderAll: rerender,
+        });
       });
     }
     void migrateIconThumbs();

@@ -21,6 +21,7 @@ import { clearFaviconCache } from './grid';
 import { clearIconCache, resolveDialIcon } from './icons';
 import { getLastBootTiming, readStoredTimings } from '../boot-timing';
 import { buildDiagnosticsText } from '../data/diagnostics';
+import { openImportFilePreview } from './import-preview';
 
 interface SettingsCtx {
   getDoc: () => Doc;
@@ -537,6 +538,7 @@ function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
   const s = ctx.getDoc().settings;
   const input = el('input', { type: 'file', accept: '.json,application/json', hidden: true });
   const legacyInput = el('input', { type: 'file', accept: '.infinity,application/json', hidden: true });
+  const listInput = el('input', { type: 'file', accept: '.html,.htm,.json,.csv,text/html,text/csv,application/json', hidden: true });
 
   input.addEventListener('change', async () => {
     const file = input.files?.[0];
@@ -554,6 +556,17 @@ function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
     if (text === null) return;
     await runLegacyImport(ctx, text, redraw);
   });
+  listInput.addEventListener('change', async () => {
+    const file = listInput.files?.[0];
+    listInput.value = '';
+    if (!file) return;
+    await openImportFilePreview(file, {
+      getDoc: ctx.getDoc,
+      replaceDoc: ctx.replaceDoc,
+      rerenderAll: ctx.rerenderAll,
+      onAfterImport: redraw,
+    });
+  });
 
   const last = s.lastExportAt ? new Date(s.lastExportAt).toLocaleString() : 'Never';
 
@@ -567,6 +580,10 @@ function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
       el('div', {}, el('div', { text: 'Restore' }), el('div', { class: 'hint', text: 'Plain or encrypted backup from this extension.' })),
       el('div', { class: 'control' },
         el('button', { class: 'btn', type: 'button', text: 'Import', onclick: () => input.click() }), input)),
+    el('div', { class: 'setting-row' },
+      el('div', {}, el('div', { text: 'Import bookmarks or dials' }), el('div', { class: 'hint', text: 'Netscape HTML, Bonjourr JSON, CSV or JSON dial list, with a preview before saving.' })),
+      el('div', { class: 'control' },
+        el('button', { class: 'btn', type: 'button', text: 'Choose file', onclick: () => listInput.click() }), listInput)),
     el('div', { class: 'setting-row' },
       el('div', {}, el('div', { text: 'Import a legacy backup' }), el('div', { class: 'hint', text: 'Reads a backup exported from another new tab page and converts dials, folders, to-dos and notes.' })),
       el('div', { class: 'control' },

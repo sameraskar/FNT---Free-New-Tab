@@ -86,54 +86,77 @@ export function parseLegacyBackup(raw: string): LegacyParseResult {
   const skipped: ParsedLegacy['skipped'] = [];
   const pages = data.site.sites.length;
 
-  for (const page of data.site.sites) {
-    if (!Array.isArray(page)) {
-      skipped.push({ group: 'dials', detail: 'A grid page was not an array and was ignored.' });
-      continue;
+  const pushWebItem = (item: Record<string, unknown>, folderId: string | null) => {
+    const rawTarget = typeof item.target === 'string' ? item.target : typeof item.url === 'string' ? item.url : '';
+    const url = rawTarget.trim();
+    let parsedUrl: URL | null = null;
+    try {
+      parsedUrl = /^https?:\/\//i.test(url) ? new URL(url) : null;
+    } catch {
+      parsedUrl = null;
     }
+    if (!parsedUrl) {
+      skipped.push({ group: 'dials', detail: `Dial "${String(item.name ?? '')}" skipped: missing or invalid URL.` });
+      return;
+    }
+    const title = String(item.name ?? '').trim() || parsedUrl.hostname.replace(/^www\./, '');
+    const rawImage = typeof item.bgImage === 'string' ? item.bgImage : '';
+    const isEmbedded = rawImage.startsWith('data:image/');
+    const embedded = isEmbedded && rawImage.length <= MAX_ICON_DATA_URL_CHARS;
+    if (isEmbedded && !embedded) {
+      skipped.push({ group: 'icons', detail: `Icon for "${title}" skipped: exceeds size cap.` });
+    }
+    const remoteImage = !isEmbedded && /^https?:\/\//i.test(rawImage.trim()) ? rawImage.trim() : undefined;
+    const now = Date.now();
+    dials.push({
+      id: uid(),
+      title,
+      url,
+      folderId,
+      position: dials.filter((d) => d.folderId === folderId).length,
+      iconType: embedded ? 'upload' : 'favicon',
+      iconData: embedded ? rawImage : undefined,
+      iconSource: embedded ? 'user' : undefined,
+      sourceIconUrl: remoteImage,
+      color: letterColor(title),
+      createdAt: now,
+      updatedAt: now,
+    });
+  };
+
+  // Support both 2D page arrays ([[...], [...]]) and flat site array variants.
+  const siteGroups: unknown[][] = data.site.sites.every((entry) => isObj(entry))
+    ? [data.site.sites]
+    : data.site.sites.filter((entry): entry is unknown[] => {
+        if (!Array.isArray(entry)) {
+          skipped.push({ group: 'dials', detail: 'A grid page was not an array and was ignored.' });
+          return false;
+        }
+        return true;
+      });
+
+  for (const page of siteGroups) {
     for (const item of page) {
       if (!isObj(item)) continue;
       const type = String(item.type ?? '');
       if (type === 'web') {
-        const url = typeof item.target === 'string' ? item.target.trim() : '';
-        let parsedUrl: URL | null = null;
-        try {
-          parsedUrl = /^https?:\/\//i.test(url) ? new URL(url) : null;
-        } catch {
-          parsedUrl = null;
-        }
-        if (!parsedUrl) {
-          skipped.push({ group: 'dials', detail: `Dial "${String(item.name ?? '')}" skipped: missing or invalid URL.` });
-          continue;
-        }
-        const title = String(item.name ?? '').trim() || parsedUrl.hostname.replace(/^www\./, '');
-        const rawImage = typeof item.bgImage === 'string' ? item.bgImage : '';
-        const isEmbedded = rawImage.startsWith('data:image/');
-        const embedded = isEmbedded && rawImage.length <= MAX_ICON_DATA_URL_CHARS;
-        if (isEmbedded && !embedded) {
-          skipped.push({ group: 'icons', detail: `Icon for "${title}" skipped: exceeds size cap.` });
-        }
-        const remoteImage = !isEmbedded && /^https?:\/\//i.test(rawImage.trim()) ? rawImage.trim() : undefined;
-        const now = Date.now();
-        dials.push({
-          id: uid(),
-          title,
-          url,
-          folderId: null,
-          position: dials.length,
-          iconType: embedded ? 'upload' : 'favicon',
-          iconData: embedded ? rawImage : undefined,
-          iconSource: embedded ? 'user' : undefined,
-          sourceIconUrl: remoteImage,
-          color: letterColor(title),
-          createdAt: now,
-          updatedAt: now,
-        });
+        pushWebItem(item, null);
       } else if (type === 'folder') {
-        skipped.push({
-          group: 'folders',
-          detail: `Folder "${String(item.name ?? '')}" skipped: the sample contains no folder membership format to map safely.`,
-        });
+        if (Array.isArray(item.children) && item.children.length > 0) {
+          const folderTitle = String(item.name ?? '').trim() || 'Folder';
+          const folderId = uid();
+          folders.push({ id: folderId, title: folderTitle, position: folders.length, updatedAt: Date.now() });
+          for (const child of item.children) {
+            if (isObj(child) && (String(child.type ?? 'web') === 'web')) {
+              pushWebItem(child, folderId);
+            }
+          }
+        } else {
+          skipped.push({
+            group: 'folders',
+            detail: `Folder "${String(item.name ?? '')}" skipped: the sample contains no folder membership format to map safely.`,
+          });
+        }
       } else {
         skipped.push({ group: 'dials', detail: `Item of type "${type || 'unknown'}" skipped: unsupported dial type.` });
       }
