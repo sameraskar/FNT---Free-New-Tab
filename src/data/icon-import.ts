@@ -1,6 +1,7 @@
 import type { Doc, ImportReport } from '../types';
 import type { ParsedLegacy } from './legacy';
 import { encodeBase64 } from './base64';
+import { MAX_ICON_DATA_URL_CHARS } from './icon-cap';
 
 export const ICON_MAX_BYTES = 512 * 1024;
 export const ICON_TIMEOUT_MS = 10_000;
@@ -109,6 +110,9 @@ export async function downloadIcon(url: string, options: DownloadIconOptions = {
         // than failing the import for it.
         finalDataUrl = dataUrl;
       }
+    }
+    if (finalDataUrl.length > MAX_ICON_DATA_URL_CHARS) {
+      return { ok: false, reason: 'too-large' };
     }
 
     return { ok: true, dataUrl: finalDataUrl, bytes: bytes.byteLength };

@@ -1,0 +1,81 @@
+{
+  "schemaVersion": 1,
+  "settings": {
+    "columns": 6,
+    "rows": 3,
+    "iconSize": 64,
+    "spacing": 28,
+    "dialStyle": "icon",
+    "showLabels": true,
+    "roundedIcons": true,
+    "hoverGlow": true,
+    "sidebarMode": "auto",
+    "showSearch": true,
+    "searchEngineId": "duckduckgo",
+    "customEngines": [],
+    "wallpaper": {
+      "mode": "preset",
+      "presetId": "moss-light",
+      "gradientId": null,
+      "color": "#121417",
+      "imageKey": null,
+      "blur": 0,
+      "dim": 28
+    },
+    "dailyWallpaper": false,
+    "randomWallpaper": false,
+    "temperatureUnit": "c",
+    "lastExportAt": "2026-12-01T10:00:00.000Z"
+  },
+  "dials": [
+    {
+      "id": "d-1",
+      "title": "GitHub",
+      "url": "https://github.com/",
+      "folderId": "f-1",
+      "position": 0,
+      "iconType": "favicon",
+      "color": "#4F8DF7",
+      "createdAt": 1760000000000
+    },
+    {
+      "id": "d-2",
+      "title": "MDN",
+      "url": "https://developer.mozilla.org/",
+      "folderId": null,
+      "position": 0,
+      "iconType": "letter",
+      "color": "#3FBF9B",
+      "createdAt": 1760000010000
+    }
+  ],
+  "folders": [
+    {
+      "id": "f-1",
+      "title": "Dev",
+      "position": 0
+    }
+  ],
+  "todos": [
+    {
+      "id": "t-1",
+      "text": "Upgrade test task",
+      "done": false,
+      "position": 0,
+      "createdAt": 1760000020000
+    }
+  ],
+  "notes": [
+    {
+      "id": "n-1",
+      "title": "Existing note",
+      "body": "Must survive migration unchanged.",
+      "updatedAt": 1760000030000
+    }
+  ],
+  "weatherCities": [],
+  "wallpaperMeta": null,
+  "updatedAt": "2026-12-18T12:00:00.000Z",
+  "deviceId": "device-v108-test",
+  "revision": 12
+}

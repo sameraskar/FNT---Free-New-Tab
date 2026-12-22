@@ -63,16 +63,81 @@ export function icon(name: keyof typeof ICONS | string, extraClass?: string): SV
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
-export function toast(message: string): void {
+let activeUndo: (() => void | Promise<void>) | null = null;
+
+function ensureToastNode(): HTMLElement {
   let node = document.querySelector<HTMLElement>('.toast');
   if (!node) {
-    node = el('div', { class: 'toast', role: 'status', 'aria-live': 'polite' });
+    node = el('div', { class: 'toast', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' });
     document.body.appendChild(node);
   }
-  node.textContent = message;
+  return node;
+}
+
+export function toast(message: string): void {
+  const node = ensureToastNode();
+  activeUndo = null;
+  node.classList.remove('toast-undo');
+  node.replaceChildren(document.createTextNode(message));
   node.classList.add('show');
   if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => node?.classList.remove('show'), 2600);
+  toastTimer = setTimeout(() => {
+    node.classList.remove('show');
+    node.classList.remove('toast-undo');
+    activeUndo = null;
+  }, 2600);
+}
+
+/**
+ * Shows a single toast with one keyboard-accessible Undo action. Replaces any
+ * prior toast cleanly and clears the undo callback when the timer expires.
+ */
+export function showUndoToast(
+  message: string,
+  onUndo: () => void | Promise<void>,
+  durationMs = 6000,
+): { dismiss: () => void } {
+  const node = ensureToastNode();
+  if (toastTimer) clearTimeout(toastTimer);
+  let consumed = false;
+  activeUndo = onUndo;
+
+  const btn = el('button', {
+    class: 'btn toast-undo-btn',
+    type: 'button',
+    text: 'Undo',
+  });
+
+  const dismiss = () => {
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    consumed = true;
+    activeUndo = null;
+    btn.disabled = true;
+    node.classList.remove('show', 'toast-undo');
+    node.replaceChildren();
+  };
+
+  btn.addEventListener('click', () => {
+    if (consumed || activeUndo !== onUndo) return;
+    consumed = true;
+    btn.disabled = true;
+    const action = activeUndo;
+    activeUndo = null;
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    node.classList.remove('show', 'toast-undo');
+    void Promise.resolve(action?.()).catch(() => undefined);
+  });
+
+  node.classList.add('toast-undo', 'show');
+  node.replaceChildren(el('span', { class: 'toast-msg', text: message }), btn);
+  toastTimer = setTimeout(dismiss, durationMs);
+  return { dismiss };
 }
 
 /** A persistent, dismiss-yourself dialog for a failed storage write (item 1). */

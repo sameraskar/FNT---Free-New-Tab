@@ -2,7 +2,17 @@ import type { Dial, Doc, Folder } from './types';
 import { APP_NAME } from './config';
 import { createStorage, DocStore, SaveBlockedError, SaveConflictError, StorageWriteError, type SanitizeNotice, type SaveOptions } from './data/store';
 import { createDefaultDoc } from './data/defaults';
-import { addFolder, deleteDial, deleteFolder, moveDial } from './data/ops';
+import {
+  addFolder,
+  captureDialUndo,
+  captureFolderUndo,
+  deleteDial,
+  deleteFolder,
+  moveDial,
+  renameFolder,
+  restoreDialUndo,
+  restoreFolderUndo,
+} from './data/ops';
 import { runBootSequence } from './data/boot-sequence';
 import {
   loadAuthoritative,
@@ -25,13 +35,13 @@ import { clearSkeleton, faviconHints, openDialEditor, primeFaviconHints, refresh
 import { openSettings } from './ui/settings';
 import { createRail } from './ui/panels';
 import { createWeatherPanel } from './ui/weather';
-import { applyWallpaper, compressImage, iconThumbFrom } from './ui/wallpaper';
+import { applyWallpaper, compressImage, computeAverageColor, iconThumbFrom } from './ui/wallpaper';
 import { applyThumbs, missingThumbs, nextThumbSkips } from './data/icon-thumb';
 import { exportDoc } from './data/backup';
 import { validateDoc } from './data/doc';
 import { reclaimableWallpaperKeys, referencedWallpaperKeys } from './data/reclaim';
 import { downloadText, notifyBackground, openUrl } from './platform/index';
-import { confirmDialog, el, icon, isDialogOpen, isOverlayOpen, openDialog } from './ui/dom';
+import { confirmDialog, el, icon, isDialogOpen, isOverlayOpen, openDialog, showUndoToast } from './ui/dom';
 import { showLoadFailedBanner, showRecoveryScreen } from './ui/recovery';
 
 let store: DocStore;
@@ -171,11 +181,16 @@ function openFolderOverlay(folder: Folder): void {
     item('Delete', () => {
       void confirmDialog(
         'Delete this dial?',
-        `"${dial.title}" will be removed from your page. Its icon is removed with it. This cannot be undone from here.`,
+        `"${dial.title}" will be removed from your page. You can undo right after deleting.`,
         'Delete dial',
         true,
       ).then((ok) => {
-        if (ok) void mutate((d) => deleteDial(d, dial.id), 'Dial deleted').then(draw, () => undefined);
+        if (!ok) return;
+        const snap = captureDialUndo(store.get(), dial.id);
+        void mutate((d) => deleteDial(d, dial.id)).then(() => {
+          if (snap) showUndoToast('Dial deleted', () => mutate((d) => restoreDialUndo(d, snap)));
+          draw();
+        }, () => undefined);
       });
     }, 'danger');
     document.body.append(box);
@@ -212,7 +227,7 @@ function openFolderOverlay(folder: Folder): void {
                   label: 'Save', kind: 'primary',
                   onClick: async () => {
                     const name = input.value.trim();
-                    if (name) await mutate((d) => { const f = d.folders.find((x) => x.id === folderId); if (f) f.title = name; }, 'Folder renamed');
+                    if (name) await mutate((d) => { renameFolder(d, folderId, name); }, 'Folder renamed');
                     draw();
                   },
                 },
@@ -223,7 +238,9 @@ function openFolderOverlay(folder: Folder): void {
         el('button', {
           class: 'btn btn-danger', type: 'button', text: 'Delete',
           onclick: async () => {
-            await mutate((d) => deleteFolder(d, folderId, true), 'Folder deleted, dials moved out');
+            const snap = captureFolderUndo(store.get(), folderId, true);
+            await mutate((d) => deleteFolder(d, folderId, true));
+            if (snap) showUndoToast('Folder deleted, dials moved out', () => mutate((d) => restoreFolderUndo(d, snap)));
             close();
           },
         }),
@@ -370,6 +387,15 @@ function openSettingsPanel(): void {
     },
     pickWallpaper: async (file) => {
       const blob = await compressImage(file);
+      let avgColor = '#121417';
+      if (typeof createImageBitmap === 'function') {
+        try {
+          const bitmap = await createImageBitmap(blob);
+          avgColor = computeAverageColor(bitmap);
+        } catch {
+          avgColor = '#121417';
+        }
+      }
       const key = `wallpaper-${Date.now()}`;
       const previous = store.get().settings.wallpaper.imageKey;
       await adapter.putBlob(key, blob);
@@ -380,6 +406,7 @@ function openSettingsPanel(): void {
         await mutate((d) => {
           d.settings.wallpaper.mode = 'image';
           d.settings.wallpaper.imageKey = key;
+          d.settings.wallpaper.avgColor = avgColor;
           d.wallpaperMeta = { updatedAt: new Date().toISOString() };
         });
       } catch (err) {
@@ -754,6 +781,7 @@ export async function boot(): Promise<void> {
 
   let outcome;
   let loadNotice: SanitizeNotice | null = null;
+  let migratedFrom: number | undefined;
   try {
     outcome = await runBootSequence({
       readSnapshot: () => snapshot?.doc ?? null,
@@ -761,6 +789,7 @@ export async function boot(): Promise<void> {
         const loaded = await loadAuthoritative(adapter);
         markAuthoritativeReady();
         loadNotice = loaded.notice;
+        migratedFrom = loaded.migratedFrom;
         return loaded.doc;
       },
       render: (doc, source) => {
@@ -812,6 +841,11 @@ export async function boot(): Promise<void> {
   // settings wiring and listener hookup run after paint. Panel data itself loads
   // when a panel is first opened, and weather only when its panel is opened.
   afterPaint(() => {
+    if (migratedFrom !== undefined && !loadNotice) {
+      void store.save(() => undefined, { acceptNoChange: true }).catch((err) => {
+        bootLog(`migrated document not saved: ${(err as Error).message}`);
+      });
+    }
     void migrateIconThumbs();
     void reclaimWallpaperBlobs();
     rail = createRail(

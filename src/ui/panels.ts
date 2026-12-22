@@ -1,7 +1,17 @@
 import type { Doc, Note, Settings, Todo } from '../types';
-import { addNote, addTodo, openTodoCount } from '../data/ops';
+import {
+  addNote,
+  addTodo,
+  captureNoteUndo,
+  captureTodoUndo,
+  deleteNote,
+  deleteTodo,
+  openTodoCount,
+  restoreNoteUndo,
+  restoreTodoUndo,
+} from '../data/ops';
 import { api, faviconUrl, hasPermission, isFirefox, notifyBackground, openUrl, requestPermission, type PermName } from '../platform/index';
-import { el, formatRelative, icon, isDialogOpen, openDialog, toast } from './dom';
+import { el, formatRelative, icon, isDialogOpen, openDialog, showUndoToast, toast } from './dom';
 
 export interface PanelContext {
   getDoc: () => Doc;
@@ -440,12 +450,18 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
     cb.checked = todo.done;
     cb.addEventListener('change', () => void commit((d) => {
       const t = d.todos.find((x) => x.id === todo.id);
-      if (t) t.done = cb.checked;
+      if (t) {
+        t.done = cb.checked;
+        t.updatedAt = Date.now();
+      }
     }));
     const text = el('input', { class: 'todo-text', type: 'text', value: todo.text, 'aria-label': 'To-do text' });
     const save = () => void commit((d) => {
       const t = d.todos.find((x) => x.id === todo.id);
-      if (t) t.text = text.value.trim() || t.text;
+      if (t) {
+        t.text = text.value.trim() || t.text;
+        t.updatedAt = Date.now();
+      }
     });
     text.addEventListener('change', save);
     text.addEventListener('keydown', (e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); });
@@ -453,7 +469,12 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
       class: 'mini-btn',
       type: 'button',
       'aria-label': `Delete “${todo.text}”`,
-      onclick: () => void commit((d) => { d.todos = d.todos.filter((x) => x.id !== todo.id); }, 'To-do deleted'),
+      onclick: () => {
+        const snap = captureTodoUndo(ctx.getDoc(), todo.id);
+        void commit((d) => { deleteTodo(d, todo.id); }).then(() => {
+          if (snap) showUndoToast('To-do deleted', () => commit((d) => restoreTodoUndo(d, snap)));
+        }, () => undefined);
+      },
     }, icon('trash'));
     return el('div', { class: `todo-row${todo.done ? ' done' : ''}` }, cb, text, el('div', { class: 'todo-actions' }, del));
   }
@@ -518,7 +539,9 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
           text: 'Delete note',
           onclick: async () => {
             await flush();
-            await ctx.mutate((d) => { d.notes = d.notes.filter((n) => n.id !== note.id); }, 'Note deleted');
+            const snap = captureNoteUndo(ctx.getDoc(), note.id);
+            await ctx.mutate((d) => { deleteNote(d, note.id); });
+            if (snap) showUndoToast('Note deleted', () => ctx.mutate((d) => restoreNoteUndo(d, snap)));
             closed = true;
             dialog.close();
             void renderPanel('notes');

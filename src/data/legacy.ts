@@ -10,6 +10,7 @@ import type {
 import { letterColor } from './defaults';
 import { EMPTY_SANITIZE_COUNTS, validateDoc } from './doc';
 import { BUILTIN_ENGINES } from './engines';
+import { MAX_ICON_DATA_URL_CHARS } from './icon-cap';
 
 export interface ParsedLegacy {
   dials: Dial[];
@@ -107,8 +108,13 @@ export function parseLegacyBackup(raw: string): LegacyParseResult {
         }
         const title = String(item.name ?? '').trim() || parsedUrl.hostname.replace(/^www\./, '');
         const rawImage = typeof item.bgImage === 'string' ? item.bgImage : '';
-        const embedded = rawImage.startsWith('data:image/');
-        const remoteImage = !embedded && /^https?:\/\//i.test(rawImage.trim()) ? rawImage.trim() : undefined;
+        const isEmbedded = rawImage.startsWith('data:image/');
+        const embedded = isEmbedded && rawImage.length <= MAX_ICON_DATA_URL_CHARS;
+        if (isEmbedded && !embedded) {
+          skipped.push({ group: 'icons', detail: `Icon for "${title}" skipped: exceeds size cap.` });
+        }
+        const remoteImage = !isEmbedded && /^https?:\/\//i.test(rawImage.trim()) ? rawImage.trim() : undefined;
+        const now = Date.now();
         dials.push({
           id: uid(),
           title,
@@ -120,7 +126,8 @@ export function parseLegacyBackup(raw: string): LegacyParseResult {
           iconSource: embedded ? 'user' : undefined,
           sourceIconUrl: remoteImage,
           color: letterColor(title),
-          createdAt: Date.now(),
+          createdAt: now,
+          updatedAt: now,
         });
       } else if (type === 'folder') {
         skipped.push({
@@ -139,12 +146,14 @@ export function parseLegacyBackup(raw: string): LegacyParseResult {
     if (!isObj(t)) return;
     const text = String(t.text ?? '').trim();
     if (!text) return;
+    const todoCreatedAt = typeof t.time === 'number' ? t.time : Date.now();
     todos.push({
       id: uid(),
       text,
       done: Boolean(t.done),
       position: i,
-      createdAt: typeof t.time === 'number' ? t.time : Date.now(),
+      createdAt: todoCreatedAt,
+      updatedAt: todoCreatedAt,
     });
   });
 

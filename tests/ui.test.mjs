@@ -1185,7 +1185,7 @@ test('B11: retried boots add no duplicate document listeners and keep one extern
 
 function dirtyLoadDoc(revision) {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     revision,
     dials: [
       { id: 'good-1', title: 'Example', url: 'https://example.com/', color: '#4F8DF7', iconType: 'letter', folderId: null, position: 0 },
@@ -1263,13 +1263,13 @@ test('boot: a save before the authoritative load is refused and a failed copy re
   const origSet = local.set;
   for (const k of Object.keys(store)) delete store[k];
   dom.window.localStorage.clear();
-  const raw = { schemaVersion: 1, nonsense: 'not a document' };
+  const raw = { schemaVersion: 2, nonsense: 'not a document' };
   store['doc.v1'] = structuredClone(raw);
   const { SNAPSHOT_KEY } = await import('../.test-build/data/snapshot.js');
   const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
   dom.window.localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({
     appVersion: '__APP_VERSION__',
-    schemaVersion: 1,
+    schemaVersion: 2,
     doc: createDefaultDoc(),
     iconHints: {},
   }));
@@ -1316,7 +1316,7 @@ test('N8: a recovery download of a valid document is written in the backup envel
   const wrapped = JSON.parse(await recoveryFileText(createDefaultDoc()));
   assert.equal(wrapped.kind, 'backup', 'the recovery file is a backup envelope');
   assert.equal(wrapped.app, 'Free New Tab');
-  assert.equal(wrapped.schemaVersion, 1);
+  assert.equal(wrapped.schemaVersion, 2);
   assert.ok(wrapped.doc && Array.isArray(wrapped.doc.dials), 'the envelope carries the document');
   const bare = await recoveryFileText({ nonsense: true });
   assert.equal(bare, JSON.stringify({ nonsense: true }, null, 2), 'a non-document raw value is written as-is');
@@ -1357,7 +1357,7 @@ test('N12: a clean boot adopts the snapshot without rewriting or re-reading it',
   await new Promise((resolve) => setTimeout(resolve, 350));
   const clean = createDefaultDoc();
   clean.revision = 3;
-  const snapText = JSON.stringify({ appVersion: '__APP_VERSION__', schemaVersion: 1, savedAt: 1, doc: clean, iconHints: faviconHints() });
+  const snapText = JSON.stringify({ appVersion: '__APP_VERSION__', schemaVersion: 2, savedAt: 1, doc: clean, iconHints: faviconHints() });
   dom.window.localStorage.setItem(SNAPSHOT_KEY, snapText);
   store['doc.v1'] = structuredClone(clean);
   const storage = globalThis.localStorage;
@@ -1506,7 +1506,7 @@ test('U9: the dial editor stays quiet when the storage error was already shown',
   const domDoc = dom.window.document;
   const gridMod = await import('../.test-build/ui/grid.js');
   const { StorageWriteError } = await import('../.test-build/data/store.js');
-  const doc = { schemaVersion: 1, revision: 1, dials: [], folders: [], todos: [], weatherCities: [], searchEngines: [], settings: {} };
+  const doc = { schemaVersion: 2, revision: 1, dials: [], folders: [], todos: [], weatherCities: [], searchEngines: [], settings: {} };
   let failure = new StorageWriteError('Storage is full');
   const ctx = {
     getDoc: () => doc,
@@ -1625,7 +1625,7 @@ test('U6: restoring a backup while saves are paused succeeds and saves resume', 
   dom.window.localStorage.clear();
   dom.window.localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({
     appVersion: '__APP_VERSION__',
-    schemaVersion: 1,
+    schemaVersion: 2,
     savedAt: 1,
     doc: createDefaultDoc(),
     iconHints: {},

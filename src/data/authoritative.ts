@@ -1,6 +1,7 @@
 import type { Doc } from '../types';
 import { createDefaultDoc } from './defaults';
-import { EMPTY_SANITIZE_COUNTS, sanitizeCountTotal } from './doc';
+import { EMPTY_SANITIZE_COUNTS, sanitizeCountTotal, validateDoc } from './doc';
+import { migrateRawDoc } from './migrate';
 import type { DocReadResult, RecoveryRecord, SanitizeNotice, StorageAdapter } from './store';
 
 /**
@@ -30,11 +31,16 @@ export interface AuthoritativeLoad {
   doc: Doc;
   /** Set when values were replaced or removed so the stored document could load. */
   notice: SanitizeNotice | null;
+  /** Set when the stored document was migrated from an older schema version. */
+  migratedFrom?: number;
+  /** True only when nothing existed in storage (fresh install). */
+  isFreshInstall?: boolean;
 }
 
 /**
  * The authoritative load. Returns a document only when storage is empty or the
- * stored document is valid; an unreadable document is surfaced, never replaced.
+ * stored document is valid (or cleanly migrated after storing a pre-migration
+ * backup); an unreadable or corrupt document is surfaced, never replaced.
  * It reports what the strict validator had to remove: a load that
  * trims a stored value must never do so silently: the caller preserves the raw
  * document and tells the user which values were replaced.
@@ -42,11 +48,35 @@ export interface AuthoritativeLoad {
 export async function loadAuthoritative(adapter: StorageAdapter): Promise<AuthoritativeLoad> {
   const result = await readStoredDocument(adapter);
   if (result.state === 'unreadable') throw new UnreadableDocumentError(result.error, result.raw);
-  if (result.state !== 'valid') return { doc: createDefaultDoc(), notice: null };
+  if (result.state === 'needs-migration') {
+    try {
+      await adapter.savePreMigrationBackup?.(result.fromVersion, result.raw);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'Unknown error.';
+      throw new UnreadableDocumentError(`Could not save pre-migration backup: ${reason}`, result.raw);
+    }
+    const migrated = migrateRawDoc(result.raw);
+    if (!migrated.ok) {
+      throw new UnreadableDocumentError(migrated.error, result.raw);
+    }
+    const checked = validateDoc(migrated.doc);
+    if (!checked.ok || !checked.doc) {
+      throw new UnreadableDocumentError(checked.error ?? 'Migrated document failed validation.', result.raw);
+    }
+    const counts = checked.sanitized ?? EMPTY_SANITIZE_COUNTS;
+    return {
+      doc: checked.doc,
+      notice: sanitizeCountTotal(counts) > 0 ? { counts, raw: result.raw } : null,
+      migratedFrom: result.fromVersion,
+      isFreshInstall: false,
+    };
+  }
+  if (result.state !== 'valid') return { doc: createDefaultDoc(), notice: null, isFreshInstall: true };
   const counts = result.sanitized ?? EMPTY_SANITIZE_COUNTS;
   return {
     doc: result.doc,
     notice: sanitizeCountTotal(counts) > 0 ? { counts, raw: result.raw } : null,
+    isFreshInstall: false,
   };
 }
 

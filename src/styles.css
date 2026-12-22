@@ -883,6 +883,31 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
   transition: opacity 180ms var(--ease), transform 180ms var(--ease);
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+.toast.toast-undo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100vw - 32px);
+  pointer-events: auto;
+  padding: 8px 10px 8px 14px;
+}
+.toast-msg {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.toast-undo-btn {
+  flex: none;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.toast-undo-btn:hover {
+  background: var(--accent-soft);
+  color: var(--fg);
+}
 
 /* mobile */
 @media (max-width: 720px) {

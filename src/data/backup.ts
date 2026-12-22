@@ -1,6 +1,7 @@
 import type { Doc } from '../types';
 import { APP_NAME, SCHEMA_VERSION } from '../config';
 import { validateDoc, EMPTY_SANITIZE_COUNTS, type SanitizeCounts } from './doc';
+import { migrateRawDoc } from './migrate';
 import { encodeBase64 as toB64, decodeBase64 as fromB64 } from './base64';
 
 const ITERATIONS = 250_000;
@@ -109,7 +110,9 @@ export async function importDoc(raw: string, passphrase?: string): Promise<Impor
         fromB64(String(env.ciphertext)) as BufferSource,
       );
       const doc = JSON.parse(new TextDecoder().decode(plain));
-      const checked = validateDoc(doc);
+      const migrated = migrateRawDoc(doc);
+      if (!migrated.ok) return { ok: false, error: migrated.error };
+      const checked = validateDoc(migrated.doc);
       return checked.ok
         ? { ok: true, doc: checked.doc, sanitized: checked.sanitized }
         : { ok: false, error: checked.error };
@@ -117,7 +120,9 @@ export async function importDoc(raw: string, passphrase?: string): Promise<Impor
       return { ok: false, encrypted: true, error: 'Wrong passphrase, or the file is damaged.' };
     }
   }
-  const checked = validateDoc(env.doc);
+  const migrated = migrateRawDoc(env.doc);
+  if (!migrated.ok) return { ok: false, error: migrated.error };
+  const checked = validateDoc(migrated.doc);
   return checked.ok
     ? { ok: true, doc: checked.doc, sanitized: checked.sanitized }
     : { ok: false, error: checked.error };

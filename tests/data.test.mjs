@@ -28,7 +28,7 @@ function memoryAdapter() {
 
 test('default document has exactly the four starter dials and no other data', () => {
   const doc = createDefaultDoc();
-  assert.equal(doc.schemaVersion, 1);
+  assert.equal(doc.schemaVersion, 2);
   assert.equal(doc.dials.length, 4);
   assert.deepEqual(doc.dials.map((d) => d.title), ['Google', 'YouTube', 'Gmail', 'Wikipedia']);
   assert.deepEqual(doc.dials.map((d) => d.url), [
@@ -114,7 +114,7 @@ test('sidebar mode defaults to auto and round-trips through the document', async
 
 test('validation refuses the wrong schema version and keeps folder refs sane', () => {
   const bad = createDefaultDoc();
-  bad.schemaVersion = 2;
+  bad.schemaVersion = 3;
   assert.equal(validateDoc(bad).ok, false);
   assert.match(validateDoc(bad).error, /schema/i);
 

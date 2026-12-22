@@ -11,6 +11,7 @@ import { el, icon, openDialog, toast, confirmDialog } from './dom';
 import {
   GRADIENTS,
   PRESETS,
+  averageColorForWallpaper,
   compressImage,
   iconThumbFrom,
   resizeIconDataUrl,
@@ -159,6 +160,7 @@ export function openSettings(ctx: SettingsCtx): void {
 function setWallpaper(ctx: SettingsCtx, patch: Partial<Settings['wallpaper']>): Promise<void> {
   return ctx.mutate((d) => {
     Object.assign(d.settings.wallpaper, patch);
+    d.settings.wallpaper.avgColor = averageColorForWallpaper(d.settings.wallpaper);
     d.wallpaperMeta = { updatedAt: new Date().toISOString() };
   });
 }

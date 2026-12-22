@@ -1,5 +1,13 @@
 export type IconType = 'favicon' | 'upload' | 'letter';
 
+export type TombstoneKind = 'dial' | 'folder' | 'todo' | 'note';
+
+export interface Tombstone {
+  id: string;
+  kind: TombstoneKind;
+  deletedAt: number;
+}
+
 export interface Dial {
   id: string;
   title: string;
@@ -19,12 +27,14 @@ export interface Dial {
   sourceIconUrl?: string;
   color?: string;
   createdAt: number;
+  updatedAt: number;
 }
 
 export interface Folder {
   id: string;
   title: string;
   position: number;
+  updatedAt: number;
 }
 
 export interface Todo {
@@ -33,6 +43,8 @@ export interface Todo {
   done: boolean;
   position: number;
   createdAt: number;
+  updatedAt: number;
+  dueDate?: string | null;
 }
 
 export interface Note {
@@ -64,14 +76,25 @@ export interface WallpaperSettings {
   presetId: string | null;
   gradientId: string | null;
   color: string;
+  avgColor?: string;
   imageKey: string | null;
   blur: number;
   dim: number;
+  storedKeys?: string[];
+  storedAvgColors?: Record<string, string>;
+  rotateIntervalMinutes?: number;
+  lastRotatedAt?: number | null;
 }
 
 export type DialStyle = 'icon' | 'boxed';
 
 export type SidebarMode = 'always' | 'auto' | 'hidden';
+
+export type ThemePreference = 'system' | 'dark' | 'light';
+
+export type WeekStart = 'monday' | 'sunday';
+
+export type TodoSortMode = 'manual' | 'dueDate' | 'createdAt';
 
 export interface Settings {
   columns: number;
@@ -91,15 +114,22 @@ export interface Settings {
   randomWallpaper: boolean;
   temperatureUnit: 'c' | 'f';
   lastExportAt: string | null;
+  onboardingCompleted?: boolean;
+  theme?: ThemePreference;
+  focusMode?: boolean;
+  weekStart?: WeekStart;
+  todoSort?: TodoSortMode;
+  todoCompletedCollapsed?: boolean;
 }
 
 export interface Doc {
-  schemaVersion: 1;
+  schemaVersion: 2;
   settings: Settings;
   dials: Dial[];
   folders: Folder[];
   todos: Todo[];
   notes: Note[];
+  tombstones: Tombstone[];
   weatherCities: WeatherCity[];
   wallpaperMeta: { updatedAt: string } | null;
   updatedAt: string;

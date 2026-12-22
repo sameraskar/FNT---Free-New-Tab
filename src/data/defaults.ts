@@ -19,14 +19,25 @@ export const DEFAULT_SETTINGS: Settings = {
     presetId: 'quiet-dusk',
     gradientId: null,
     color: '#121417',
+    avgColor: '#161c24',
     imageKey: null,
     blur: 0,
     dim: 28,
+    storedKeys: [],
+    storedAvgColors: {},
+    rotateIntervalMinutes: 0,
+    lastRotatedAt: null,
   },
   dailyWallpaper: false,
   randomWallpaper: false,
   temperatureUnit: 'c',
   lastExportAt: null,
+  onboardingCompleted: false,
+  theme: 'system',
+  focusMode: false,
+  weekStart: 'monday',
+  todoSort: 'manual',
+  todoCompletedCollapsed: false,
 };
 
 const LETTER_COLORS = ['#4F8DF7', '#3FBF9B', '#E0685D', '#B27CE0', '#E0A24F'];
@@ -43,6 +54,7 @@ export function makeStarterDials(): Dial[] {
     { title: 'Gmail', url: 'https://mail.google.com/' },
     { title: 'Wikipedia', url: 'https://www.wikipedia.org/' },
   ];
+  const now = Date.now();
   return starters.map((s, i) => ({
     id: `starter-${i}`,
     title: s.title,
@@ -51,7 +63,8 @@ export function makeStarterDials(): Dial[] {
     position: i,
     iconType: 'favicon' as const,
     color: letterColor(s.title),
-    createdAt: Date.now(),
+    createdAt: now,
+    updatedAt: now,
   }));
 }
 
@@ -70,6 +83,7 @@ export function createDefaultDoc(withStarters = true): Doc {
     folders: [],
     todos: [],
     notes: [],
+    tombstones: [],
     weatherCities: [],
     wallpaperMeta: null,
     updatedAt: new Date().toISOString(),

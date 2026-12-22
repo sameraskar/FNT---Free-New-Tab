@@ -8,7 +8,7 @@ import { addDial } from '../.test-build/data/ops.js';
 function sampleDoc() {
   const doc = createDefaultDoc();
   addDial(doc, 'https://example.org/one', 'One');
-  doc.todos.push({ id: 't1', text: 'Ship it', done: false, position: 0, createdAt: Date.now() });
+  doc.todos.push({ id: 't1', text: 'Ship it', done: false, position: 0, createdAt: Date.now(), updatedAt: Date.now(), dueDate: null });
   doc.notes.push({ id: 'n1', title: 'Note', body: 'Body text', updatedAt: Date.now() });
   return doc;
 }

@@ -1,4 +1,4 @@
-import type { Dial, Doc, Folder, Note, Settings, Todo, WeatherCity } from '../types';
+import type { Dial, Doc, Folder, Note, Settings, Todo, Tombstone, TombstoneKind, WeatherCity } from '../types';
 import { DEFAULT_SETTINGS, createDefaultDoc, letterColor } from './defaults';
 import { BUILTIN_ENGINES, validateTemplate } from './engines';
 import { SCHEMA_VERSION } from '../config';
@@ -42,6 +42,9 @@ const COLOR_KEYWORD = /^[a-z]{3,24}$/i;
  */
 const DATA_IMAGE = /^data:image\/[a-z0-9.+-]+(?:;[^,]*)?,[\s\S]+$/i;
 
+const VALID_TOMBSTONE_KINDS = new Set<TombstoneKind>(['dial', 'folder', 'todo', 'note']);
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
 /** Only http and https survive: no javascript:, no file:, no protocol-relative. */
 export function sanitizeUrl(value: unknown): string | null {
   if (typeof value !== 'string' || value.length === 0) return null;
@@ -69,8 +72,15 @@ export function sanitizeColor(value: unknown, fallback: string): string {
   return fallback;
 }
 
+function validTs(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
 function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
-  const s = { ...DEFAULT_SETTINGS, wallpaper: { ...DEFAULT_SETTINGS.wallpaper } };
+  const s: Settings = {
+    ...DEFAULT_SETTINGS,
+    wallpaper: { ...DEFAULT_SETTINGS.wallpaper, storedKeys: [] as string[], storedAvgColors: {} },
+  };
   if (!isObj(raw)) return s;
   const num = (k: keyof Settings, min: number, max: number) => {
     const v = raw[k as string];
@@ -95,6 +105,12 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
   if (typeof raw.dailyWallpaper === 'boolean') s.dailyWallpaper = raw.dailyWallpaper;
   if (typeof raw.randomWallpaper === 'boolean') s.randomWallpaper = raw.randomWallpaper;
   if (typeof raw.lastExportAt === 'string') s.lastExportAt = raw.lastExportAt;
+  if (typeof raw.onboardingCompleted === 'boolean') s.onboardingCompleted = raw.onboardingCompleted;
+  if (raw.theme === 'system' || raw.theme === 'dark' || raw.theme === 'light') s.theme = raw.theme;
+  if (typeof raw.focusMode === 'boolean') s.focusMode = raw.focusMode;
+  if (raw.weekStart === 'monday' || raw.weekStart === 'sunday') s.weekStart = raw.weekStart;
+  if (raw.todoSort === 'manual' || raw.todoSort === 'dueDate' || raw.todoSort === 'createdAt') s.todoSort = raw.todoSort;
+  if (typeof raw.todoCompletedCollapsed === 'boolean') s.todoCompletedCollapsed = raw.todoCompletedCollapsed;
   if (Array.isArray(raw.customEngines)) {
     s.customEngines = raw.customEngines
       .filter(isObj)
@@ -125,6 +141,24 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
     const w = raw.wallpaper;
     const color = sanitizeColor(w.color, '#121417');
     if (typeof w.color === 'string' && color !== w.color.trim()) counts.colorsSanitised += 1;
+    const avgColor = typeof w.avgColor === 'string' ? sanitizeColor(w.avgColor, color) : undefined;
+    const storedKeys = Array.isArray(w.storedKeys)
+      ? [...new Set(w.storedKeys.filter((k): k is string => typeof k === 'string' && k.length > 0))].slice(0, 12)
+      : [];
+    const storedAvgColors: Record<string, string> = {};
+    if (isObj(w.storedAvgColors)) {
+      for (const [k, v] of Object.entries(w.storedAvgColors)) {
+        if (typeof v === 'string') storedAvgColors[k] = sanitizeColor(v, color);
+      }
+    }
+    const rotateIntervalMinutes =
+      typeof w.rotateIntervalMinutes === 'number' && Number.isFinite(w.rotateIntervalMinutes) && w.rotateIntervalMinutes >= 0
+        ? Math.min(10_080, Math.round(w.rotateIntervalMinutes))
+        : 0;
+    const lastRotatedAt =
+      typeof w.lastRotatedAt === 'number' && Number.isFinite(w.lastRotatedAt) && w.lastRotatedAt >= 0
+        ? w.lastRotatedAt
+        : null;
     s.wallpaper = {
       mode: (['preset', 'color', 'gradient', 'image'] as const).includes(w.mode as never)
         ? (w.mode as Settings['wallpaper']['mode'])
@@ -132,9 +166,14 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
       presetId: typeof w.presetId === 'string' ? w.presetId : null,
       gradientId: typeof w.gradientId === 'string' ? w.gradientId : null,
       color,
+      avgColor,
       imageKey: typeof w.imageKey === 'string' ? w.imageKey : null,
       blur: typeof w.blur === 'number' ? Math.min(40, Math.max(0, w.blur)) : 0,
       dim: typeof w.dim === 'number' ? Math.min(80, Math.max(0, w.dim)) : 28,
+      storedKeys,
+      storedAvgColors,
+      rotateIntervalMinutes,
+      lastRotatedAt,
     };
   }
   return s;
@@ -148,12 +187,16 @@ export function validateDoc(raw: unknown): ValidationResult {
   if (!Array.isArray(raw.dials) || !Array.isArray(raw.folders)) {
     return { ok: false, error: 'File is missing dials or folders.' };
   }
+  const now = Date.now();
+  const parsedDocTs = typeof raw.updatedAt === 'string' ? Date.parse(raw.updatedAt) : NaN;
+  const fallbackTs = Number.isFinite(parsedDocTs) && parsedDocTs >= 0 ? parsedDocTs : now;
   const folders: Folder[] = raw.folders
     .filter(isObj)
     .map((f, i) => ({
       id: String(f.id ?? `f-${i}`),
       title: String(f.title ?? 'Folder'),
       position: typeof f.position === 'number' ? f.position : i,
+      updatedAt: validTs(f.updatedAt, fallbackTs),
     }));
   const folderIds = new Set(folders.map((f) => f.id));
   const counts: SanitizeCounts = { ...EMPTY_SANITIZE_COUNTS };
@@ -173,6 +216,7 @@ export function validateDoc(raw: unknown): ValidationResult {
     if (typeof d.iconThumb === 'string' && !iconThumb) counts.iconsDropped += 1;
     const color = typeof d.color === 'string' ? sanitizeColor(d.color, letterColor(title)) : undefined;
     if (typeof d.color === 'string' && color !== d.color.trim()) counts.colorsSanitised += 1;
+    const createdAt = validTs(d.createdAt, fallbackTs);
     dials.push({
       id: String(d.id ?? `d-${i}`),
       title,
@@ -189,25 +233,48 @@ export function validateDoc(raw: unknown): ValidationResult {
         ? d.sourceIconUrl
         : undefined,
       color,
-      createdAt: typeof d.createdAt === 'number' ? d.createdAt : Date.now(),
+      createdAt,
+      updatedAt: validTs(d.updatedAt, createdAt),
     });
   });
   const todos: Todo[] = Array.isArray(raw.todos)
-    ? raw.todos.filter(isObj).map((t, i) => ({
-        id: String(t.id ?? `t-${i}`),
-        text: String(t.text ?? ''),
-        done: Boolean(t.done),
-        position: typeof t.position === 'number' ? t.position : i,
-        createdAt: typeof t.createdAt === 'number' ? t.createdAt : Date.now(),
-      }))
+    ? raw.todos.filter(isObj).map((t, i) => {
+        const createdAt = validTs(t.createdAt, fallbackTs);
+        const dueDate = typeof t.dueDate === 'string' && ISO_DATE.test(t.dueDate) ? t.dueDate : null;
+        return {
+          id: String(t.id ?? `t-${i}`),
+          text: String(t.text ?? ''),
+          done: Boolean(t.done),
+          position: typeof t.position === 'number' ? t.position : i,
+          createdAt,
+          updatedAt: validTs(t.updatedAt, createdAt),
+          dueDate,
+        };
+      })
     : [];
   const notes: Note[] = Array.isArray(raw.notes)
     ? raw.notes.filter(isObj).map((n, i) => ({
         id: String(n.id ?? `n-${i}`),
         title: String(n.title ?? ''),
         body: String(n.body ?? ''),
-        updatedAt: typeof n.updatedAt === 'number' ? n.updatedAt : Date.now(),
+        updatedAt: validTs(n.updatedAt, fallbackTs),
       }))
+    : [];
+  const tombstones: Tombstone[] = Array.isArray(raw.tombstones)
+    ? raw.tombstones
+        .filter(isObj)
+        .filter((t): t is { id: string; kind: TombstoneKind; deletedAt: number } =>
+          typeof t.id === 'string' &&
+          t.id.length > 0 &&
+          typeof t.kind === 'string' &&
+          VALID_TOMBSTONE_KINDS.has(t.kind as TombstoneKind) &&
+          typeof t.deletedAt === 'number' &&
+          Number.isFinite(t.deletedAt) &&
+          t.deletedAt >= 0,
+        )
+        .map((t) => ({ id: t.id, kind: t.kind, deletedAt: t.deletedAt }))
+        .sort((a, b) => b.deletedAt - a.deletedAt)
+        .slice(0, 500)
     : [];
   const weatherCities: WeatherCity[] = Array.isArray(raw.weatherCities)
     ? raw.weatherCities.filter(isObj).map((c, i) => ({
@@ -224,6 +291,7 @@ export function validateDoc(raw: unknown): ValidationResult {
     folders,
     todos,
     notes,
+    tombstones,
     weatherCities,
     wallpaperMeta: isObj(raw.wallpaperMeta) ? { updatedAt: String(raw.wallpaperMeta.updatedAt ?? '') } : null,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),

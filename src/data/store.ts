@@ -2,6 +2,7 @@ import type { Doc } from '../types';
 import { DB_NAME, SCHEMA_VERSION } from '../config';
 import { createDefaultDoc } from './defaults';
 import { validateDoc, normalizeForCompare, type SanitizeCounts } from './doc';
+import { migrateRawDoc, PRE_MIGRATION_BACKUP_PREFIX } from './migrate';
 
 const STORAGE_KEY = 'doc.v1';
 /** Where an unreadable stored document is copied, verbatim, before anything else happens. */
@@ -16,10 +17,11 @@ function isRecoveryRecord(value: unknown): value is RecoveryRecord {
   return typeof record.preservedAt === 'string' && 'raw' in record;
 }
 
-/** The three outcomes of reading the stored document. */
+/** The outcomes of reading the stored document. */
 export type DocReadResult =
   | { state: 'empty' }
   | { state: 'valid'; doc: Doc; raw?: unknown; sanitized?: SanitizeCounts }
+  | { state: 'needs-migration'; raw: unknown; fromVersion: number }
   | { state: 'unreadable'; raw: unknown; error: string };
 
 /** What a read had to remove to make the stored document valid. */
@@ -49,6 +51,10 @@ export interface StorageAdapter {
   readAllPreserved?(): Promise<RecoveryRecord[]>;
   /** Removes every kept copy and resolves with how many were removed. */
   clearPreserved?(): Promise<number>;
+  /** Saves a pre-migration backup before any schema upgrade runs. */
+  savePreMigrationBackup?(fromVersion: number, raw: unknown): Promise<void>;
+  /** Reads back the pre-migration backup for a given schema version. */
+  readPreMigrationBackup?(fromVersion: number): Promise<{ backedUpAt: string; fromVersion: number; raw: unknown } | null>;
   /** Lists stored blob keys, so blobs no document points at can be reclaimed. */
   listBlobs?(): Promise<string[]>;
   set(doc: Doc): Promise<void>;
@@ -232,10 +238,16 @@ async function blobTx<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) =
 
 export function createStorage(): StorageAdapter {
   const api = ext();
-  const mem: { doc: Doc | null; blobs: Map<string, Blob>; recovery: RecoveryRecord | null } = {
+  const mem: {
+    doc: Doc | null;
+    blobs: Map<string, Blob>;
+    recovery: RecoveryRecord | null;
+    preMigration: Map<number, { backedUpAt: string; fromVersion: number; raw: unknown }>;
+  } = {
     doc: null,
     blobs: new Map(),
     recovery: null,
+    preMigration: new Map(),
   };
 
   const readStored = async (): Promise<DocReadResult> => {
@@ -243,6 +255,16 @@ export function createStorage(): StorageAdapter {
       const got = await api.storage.local.get(STORAGE_KEY);
       const raw = got?.[STORAGE_KEY];
       if (raw === undefined || raw === null) return { state: 'empty' };
+      if (
+        isObj(raw) &&
+        !Array.isArray(raw) &&
+        typeof raw.schemaVersion === 'number' &&
+        Number.isInteger(raw.schemaVersion) &&
+        raw.schemaVersion >= 1 &&
+        raw.schemaVersion < SCHEMA_VERSION
+      ) {
+        return { state: 'needs-migration', raw, fromVersion: raw.schemaVersion };
+      }
       const checked = validateDoc(raw);
       return checked.ok
         ? { state: 'valid', doc: checked.doc!, raw, sanitized: checked.sanitized }
@@ -294,7 +316,32 @@ export function createStorage(): StorageAdapter {
     },
     async get() {
       const result = await readStored();
-      return result.state === 'valid' ? result.doc : null;
+      if (result.state === 'valid') return result.doc;
+      if (result.state === 'needs-migration') {
+        const migrated = migrateRawDoc(result.raw);
+        if (!migrated.ok) return null;
+        const checked = validateDoc(migrated.doc);
+        return checked.ok ? checked.doc ?? null : null;
+      }
+      return null;
+    },
+    async savePreMigrationBackup(fromVersion: number, raw: unknown): Promise<void> {
+      const key = `${PRE_MIGRATION_BACKUP_PREFIX}v${fromVersion}`;
+      const record = { backedUpAt: new Date().toISOString(), fromVersion, raw: structuredClone(raw) };
+      if (api) {
+        await api.storage.local.set({ [key]: record });
+        return;
+      }
+      mem.preMigration.set(fromVersion, record);
+    },
+    async readPreMigrationBackup(fromVersion: number) {
+      const key = `${PRE_MIGRATION_BACKUP_PREFIX}v${fromVersion}`;
+      if (api) {
+        const got = await api.storage.local.get(key);
+        const val = got?.[key];
+        return isObj(val) && 'raw' in val ? (val as { backedUpAt: string; fromVersion: number; raw: unknown }) : null;
+      }
+      return mem.preMigration.get(fromVersion) ?? null;
     },
     async readPreserved(): Promise<RecoveryRecord | null> {
       if (api) {
@@ -392,7 +439,9 @@ export function createStorage(): StorageAdapter {
         if (areaName !== 'local') return;
         const change = changes[STORAGE_KEY];
         if (!change) return;
-        const checked = validateDoc(change.newValue);
+        const migrated = migrateRawDoc(change.newValue);
+        if (!migrated.ok) return;
+        const checked = validateDoc(migrated.doc);
         if (checked.ok && checked.doc) fn(checked.doc);
       };
       api.storage.onChanged.addListener(listener);

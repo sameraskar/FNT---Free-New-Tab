@@ -38,6 +38,8 @@ function storage(): Storage | null {
 /** Drops icon payloads until the serialised snapshot fits the budget. */
 export function fitToBudget(doc: Doc, maxChars = SNAPSHOT_MAX_CHARS): { doc: Doc; trimmed: number } {
   const copy = structuredClone(doc);
+  // Tombstones never render and should not consume the first-paint budget.
+  copy.tombstones = [];
   const withIcons = copy.dials.filter((d) => typeof d.iconData === 'string' && d.iconData.length > 0);
   let size = JSON.stringify(copy).length;
   if (size <= maxChars) return { doc: copy, trimmed: 0 };

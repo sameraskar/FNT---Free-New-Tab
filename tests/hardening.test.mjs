@@ -71,8 +71,8 @@ function docWithIcon() {
 
 // ---------- H1: an unreadable document is surfaced and kept, never replaced ----------
 
-test('H1: a schemaVersion 2 document reads as unreadable, is preserved byte-identical, and is offered back', async () => {
-  const future = { schemaVersion: 2, dials: [], folders: [], settings: { future: true } };
+test('H1: a schemaVersion 3 document reads as unreadable, is preserved byte-identical, and is offered back', async () => {
+  const future = { schemaVersion: 3, dials: [], folders: [], settings: { future: true } };
   await withExtensionStorage({ [STORAGE_KEY]: future }, {}, async ({ values }) => {
     const before = JSON.stringify(values[STORAGE_KEY]);
     const adapter = createStorage();
@@ -98,9 +98,9 @@ test('H1: a schemaVersion 2 document reads as unreadable, is preserved byte-iden
 
     // A second incident keeps both copies, so a repeated failure cannot lose either.
     const firstStamp = kept.preservedAt;
-    await preserveUnreadableDocument(adapter, { schemaVersion: 2, other: true }, read.error);
+    await preserveUnreadableDocument(adapter, { schemaVersion: 3, other: true }, read.error);
     const again = await readPreservedDocument(adapter);
-    assert.deepEqual(again.raw, { schemaVersion: 2, other: true }, 'the newest copy is the one offered back');
+    assert.deepEqual(again.raw, { schemaVersion: 3, other: true }, 'the newest copy is the one offered back');
     assert.deepEqual(values[RECOVERY_KEY].raw, future, 'the first copy is still under the recovery key');
     const incidents = Object.keys(values).filter((key) => key.startsWith(`${RECOVERY_KEY}.incident.`));
     assert.equal(incidents.length, 2, 'each incident keeps its own copy');
@@ -170,7 +170,7 @@ test('H2: a failed authoritative read blocks mutations, and retry adopts the rea
 
 test('H4: a hostile document drops javascript: and file: dials, remote icons and CSS colours, and counts each', () => {
   const hostile = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     folders: [],
     dials: [
       { id: 'x1', title: 'Script', url: 'javascript:alert(document.cookie)' },
@@ -215,7 +215,7 @@ test('H4: a clean document round-trips through export and import unchanged, with
   const doc = createDefaultDoc();
   doc.dials[0].iconData = PNG;
   doc.dials[0].iconType = 'upload';
-  doc.folders = [{ id: 'f-1', title: 'Reading', position: 0 }];
+  doc.folders = [{ id: 'f-1', title: 'Reading', position: 0, updatedAt: 1 }];
   doc.dials[0].folderId = 'f-1';
   doc.notes = [{ id: 'n-1', title: 'Note', body: 'Kept as written.', updatedAt: 1 }];
 
@@ -254,7 +254,7 @@ test('M7: an encrypted envelope with a different valid iteration count imports w
   const envelope = JSON.stringify({
     app: 'Free New Tab',
     kind: 'backup',
-    schemaVersion: 1,
+    schemaVersion: 2,
     encrypted: true,
     kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations },
     salt: encodeBase64(salt),

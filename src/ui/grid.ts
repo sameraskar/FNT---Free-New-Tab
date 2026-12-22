@@ -1,11 +1,25 @@
 import type { Dial, DialStyle, Doc, Folder } from '../types';
-import { addDial as addDialOp, deleteDial, deleteFolder, moveDial, normalizeUrl, reorderFolder, reorderRootDial } from '../data/ops';
+import {
+  addDial as addDialOp,
+  captureDialUndo,
+  captureFolderUndo,
+  deleteDial,
+  deleteFolder,
+  moveDial,
+  normalizeUrl,
+  renameFolder,
+  reorderFolder,
+  reorderRootDial,
+  restoreDialUndo,
+  restoreFolderUndo,
+} from '../data/ops';
 import { SaveBlockedError, SaveConflictError, StorageWriteError } from '../data/store';
 import { dropTargetIndex } from './reorder';
 import { attachGridDrag } from './drag';
 import { faviconUrl, openUrl } from '../platform/index';
-import { confirmDialog, el, hostnameOf, icon, openDialog, toast } from './dom';
-import { compressIcon, iconThumbFrom } from './wallpaper';
+import { confirmDialog, el, hostnameOf, icon, openDialog, showUndoToast } from './dom';
+import { compressIcon, iconThumbFrom, resizeIconDataUrl } from './wallpaper';
+import { enforceIconCap } from '../data/icon-cap';
 import { initialIconSrc, resolveDialIcon } from './icons';
 import { markFirstIconRender } from '../boot-timing';
 
@@ -231,7 +245,13 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
     const file = upload.files?.[0];
     if (!file) return;
     try {
-      iconData = await compressIcon(file);
+      const compressed = await compressIcon(file);
+      const capped = await enforceIconCap(compressed, resizeIconDataUrl);
+      if (!capped) {
+        error.textContent = 'That icon is too large to store. Choose a smaller image.';
+        return;
+      }
+      iconData = capped;
       iconThumb = (await iconThumbFrom(iconData)) ?? undefined;
       iconType = 'upload';
       pickedIcon = true;
@@ -310,6 +330,7 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
                 target.url = clean;
                 target.title = title || target.title;
                 target.iconType = iconType;
+                target.updatedAt = Date.now();
                 if (pickedIcon) {
                   target.iconData = iconData;
                   target.iconThumb = thumb;
@@ -555,8 +576,7 @@ function attachGridContextMenu(container: HTMLElement, initial: GridContext): vo
                   onClick: async () => {
                     const value = (document.getElementById('folder-name') as HTMLInputElement).value.trim();
                     await ctx.mutate((d) => {
-                      const f = d.folders.find((x) => x.id === folder.id);
-                      if (f && value) f.title = value;
+                      if (value) renameFolder(d, folder.id, value);
                     }, 'Folder renamed');
                   },
                 },
@@ -574,12 +594,22 @@ function attachGridContextMenu(container: HTMLElement, initial: GridContext): vo
                 { label: 'Cancel', kind: 'ghost', onClick: () => undefined },
                 {
                   label: 'Move dials out',
-                  onClick: () => void ctx.mutate((d) => deleteFolder(d, folder.id, true), 'Folder deleted, dials kept'),
+                  onClick: () => {
+                    const snap = captureFolderUndo(ctx.getDoc(), folder.id, true);
+                    void ctx.mutate((d) => deleteFolder(d, folder.id, true)).then(() => {
+                      if (snap) showUndoToast('Folder deleted, dials kept', () => ctx.mutate((d) => restoreFolderUndo(d, snap)));
+                    }, () => undefined);
+                  },
                 },
                 {
                   label: 'Delete dials too',
                   kind: 'danger',
-                  onClick: () => void ctx.mutate((d) => deleteFolder(d, folder.id, false), 'Folder and dials deleted'),
+                  onClick: () => {
+                    const snap = captureFolderUndo(ctx.getDoc(), folder.id, false);
+                    void ctx.mutate((d) => deleteFolder(d, folder.id, false)).then(() => {
+                      if (snap) showUndoToast('Folder and dials deleted', () => ctx.mutate((d) => restoreFolderUndo(d, snap)));
+                    }, () => undefined);
+                  },
                 },
               ],
             }),
@@ -600,12 +630,14 @@ function attachGridContextMenu(container: HTMLElement, initial: GridContext): vo
           onClick: async () => {
             const ok = await confirmDialog(
               'Delete this dial?',
-              `"${dial.title}" will be removed from your page. Its icon is removed with it. This cannot be undone from here.`,
+              `"${dial.title}" will be removed from your page. You can undo right after deleting.`,
               'Delete dial',
               true,
             );
             if (!ok) return;
-            await ctx.mutate((d) => deleteDial(d, dial.id), 'Dial deleted');
+            const snap = captureDialUndo(ctx.getDoc(), dial.id);
+            await ctx.mutate((d) => deleteDial(d, dial.id));
+            if (snap) showUndoToast('Dial deleted', () => ctx.mutate((d) => restoreDialUndo(d, snap)));
           },
         },
       ]);
