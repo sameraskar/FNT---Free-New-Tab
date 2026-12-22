@@ -182,6 +182,63 @@ test('backupAgeNudge warns when missing or stale and stays quiet when recent', (
   assert.match(backupAgeNudge('2026-10-01T00:00:00.000Z', now), /days ago/i);
 });
 
+test('focus mode hides Add dial tile, restores it when off, and keeps search bar pinned in its column', async () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /#search-slot\s*\{[^}]*grid-column:\s*2/, '#search-slot is pinned to desktop column 2');
+  assert.match(css, /\.brand\s*\{[^}]*grid-column:\s*1/, '.brand is pinned to desktop column 1');
+  assert.match(css, /\.topbar-actions\s*\{[^}]*grid-column:\s*3/, '.topbar-actions is pinned to desktop column 3');
+
+  const focusDisplayBlock = css.match(/body\[data-focus-mode="true"\]\s+\.rail[\s\S]*?\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(focusDisplayBlock, /display:\s*none/, 'fixed chrome and Add dial use display: none');
+  assert.match(css, /body\[data-focus-mode="true"\]\s+\.dial-add/, 'focus mode explicitly hides .dial-add');
+
+  const focusBrandBlock = css.match(/body\[data-focus-mode="true"\]\s+\.brand[\s\S]*?\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(focusBrandBlock, /visibility:\s*hidden/, 'header chrome uses visibility: hidden so layout never shifts');
+  assert.match(focusBrandBlock, /pointer-events:\s*none/, 'hidden header chrome ignores pointer events');
+  assert.doesNotMatch(focusBrandBlock, /display:\s*none/, 'header chrome does not collapse grid column 1');
+  assert.equal(/body\[data-focus-mode="true"\]\s+\.shell\s*\{[^}]*padding-right/.test(css), false, 'focus mode must not shift .shell padding');
+
+  const dom = new JSDOM('<!doctype html><html><body><header class="topbar"><div class="brand"></div><div id="search-slot"></div><div class="topbar-actions"><button class="btn-compact"></button><button aria-label="Settings"></button><button data-role="focus-toggle"></button></div></header><div id="grid"></div></body></html>');
+  const prevDoc = globalThis.document;
+  globalThis.document = dom.window.document;
+  const { renderGrid } = await import('../.test-build/ui/grid.js');
+  try {
+    const grid = dom.window.document.getElementById('grid');
+    const doc = createDefaultDoc();
+    const makeCtx = () => ({
+      getDoc: () => doc,
+      mutate: async () => undefined,
+      addDial: () => undefined,
+      newFolder: () => undefined,
+      editDial: () => undefined,
+      openFolder: () => undefined,
+    });
+
+    // Normal mode: Add dial tile visible
+    doc.settings.focusMode = false;
+    renderGrid(grid, makeCtx());
+    assert.ok(grid.querySelector('.dial-add'), 'Add dial tile is visible when focus mode is off');
+
+    // Focus mode on: Add dial tile hidden, search slot stays in exact same parent/index
+    const searchSlot = dom.window.document.getElementById('search-slot');
+    const parentBefore = searchSlot.parentElement;
+    const indexBefore = [...parentBefore.children].indexOf(searchSlot);
+
+    doc.settings.focusMode = true;
+    renderGrid(grid, makeCtx());
+    assert.equal(grid.querySelector('.dial-add'), null, 'Add dial tile is hidden while focus mode is on');
+    assert.equal(searchSlot.parentElement, parentBefore, 'search container stays inside .topbar');
+    assert.equal([...parentBefore.children].indexOf(searchSlot), indexBefore, 'search container keeps its exact column slot');
+
+    // Focus mode off: Add dial tile restored
+    doc.settings.focusMode = false;
+    renderGrid(grid, makeCtx());
+    assert.ok(grid.querySelector('.dial-add'), 'Add dial tile is restored when focus mode turns off');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
 test('hard invariant: only src/ui/dom.ts contains innerHTML, and zero other HTML injection sinks exist', () => {
   const files = walkSrc('src');
   const offenders = [];

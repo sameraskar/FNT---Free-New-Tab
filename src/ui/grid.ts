@@ -475,7 +475,8 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
     ...rootDials.map((dial) => ({ kind: 'dial' as const, dial })),
     ...folders.map((folder) => ({ kind: 'folder' as const, folder })),
   ];
-  const pageCount = Math.max(1, Math.ceil((items.length + 1) / pageSize));
+  const focusMode = Boolean(settings.focusMode);
+  const pageCount = Math.max(1, Math.ceil((items.length + (focusMode ? 0 : 1)) / pageSize));
   let page = pageState.get(container) ?? 0;
   if (page > pageCount - 1) page = pageCount - 1;
   if (page < 0) page = 0;
@@ -545,7 +546,7 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
   }, el('div', { class: 'dial-tile', 'aria-hidden': 'true' }, el('span', { class: 'add-plus', text: '+' })));
   addTile.append(el('span', { class: 'dial-label', text: 'Add dial' }));
   addTile.addEventListener('click', () => ctx.addDial());
-  if (page === pageCount - 1) container.append(addTile);
+  if (page === pageCount - 1 && !focusMode) container.append(addTile);
 
   renderDots(container, pageCount, page, ctx);
 

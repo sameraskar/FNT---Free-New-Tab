@@ -80,6 +80,13 @@ function applyTheme(): void {
     focusBtn.setAttribute('aria-pressed', String(focusMode));
     focusBtn.title = focusMode ? 'Exit focus mode (F)' : 'Focus mode (F)';
   }
+  for (const selector of ['.topbar .brand', '.topbar-actions .btn-compact', '.topbar-actions [aria-label="Settings"]']) {
+    const node = document.querySelector<HTMLElement>(selector);
+    if (!node) continue;
+    node.toggleAttribute('inert', focusMode);
+    if (focusMode) node.setAttribute('aria-hidden', 'true');
+    else node.removeAttribute('aria-hidden');
+  }
 
   root.style.setProperty('--cols', String(s.columns));
   root.style.setProperty('--gap', `${s.spacing}px`);

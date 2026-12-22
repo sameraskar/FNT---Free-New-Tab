@@ -128,8 +128,9 @@ button {
   gap: 12px;
   min-height: 44px;
 }
-#search-slot { display: flex; justify-content: center; }
+#search-slot { grid-column: 2; display: flex; justify-content: center; }
 .brand {
+  grid-column: 1;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -160,7 +161,7 @@ button {
   color: var(--muted);
 }
 .brand-name::before { content: '·'; margin-right: 8px; color: var(--faint); }
-.topbar-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
+.topbar-actions { grid-column: 3; display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
 
 .icon-btn {
   display: inline-flex;
@@ -1024,16 +1025,19 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
 }
 
 /* ---------- focus mode ---------- */
-body[data-focus-mode="true"] .brand,
 body[data-focus-mode="true"] .rail,
 body[data-focus-mode="true"] .rail-hotzone,
 body[data-focus-mode="true"] .rail-summon,
 body[data-focus-mode="true"] .panel,
-body[data-focus-mode="true"] .topbar-actions .btn-compact,
-body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
+body[data-focus-mode="true"] .dial-add {
   display: none;
 }
-body[data-focus-mode="true"] .shell { padding-right: clamp(20px, 5vw, 72px); }
+body[data-focus-mode="true"] .brand,
+body[data-focus-mode="true"] .topbar-actions .btn-compact,
+body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
+  visibility: hidden;
+  pointer-events: none;
+}
 
 /* ---------- todo due dates & reorder ---------- */
 .todo-add-meta {
