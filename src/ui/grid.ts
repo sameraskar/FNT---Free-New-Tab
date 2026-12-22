@@ -7,6 +7,7 @@ import { faviconUrl, openUrl } from '../platform/index';
 import { confirmDialog, el, hostnameOf, icon, openDialog, toast } from './dom';
 import { compressIcon, iconThumbFrom } from './wallpaper';
 import { initialIconSrc, resolveDialIcon } from './icons';
+import { markFirstIconRender } from '../boot-timing';
 
 export interface GridContext {
   getDoc: () => Doc;
@@ -126,6 +127,7 @@ function swapInIcon(tile: HTMLElement, src: string, dial: Dial, mode: DialStyle)
       if (!tile.isConnected) return;
       tile.classList.remove('tile-letter');
       tile.replaceChildren(img);
+      markFirstIconRender();
     },
     { once: true },
   );
@@ -163,7 +165,9 @@ export function dialTile(dial: Dial, mode: DialStyle = 'icon'): HTMLElement {
     // The snapshot drops the largest full icons but keeps their thumbnails, so a
     // tile can paint the small copy until the authoritative icon arrives.
     if (!dial.iconData) img.dataset.iconThumb = '1';
+    img.addEventListener('load', () => markFirstIconRender(), { once: true });
     tile.append(img);
+    markFirstIconRender();
     return tile;
   }
   if (dial.iconType === 'favicon') {

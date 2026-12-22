@@ -18,6 +18,8 @@ import {
 import { clearWeatherCache } from './weather';
 import { clearFaviconCache } from './grid';
 import { clearIconCache, resolveDialIcon } from './icons';
+import { getLastBootTiming, readStoredTimings } from '../boot-timing';
+import { buildDiagnosticsText } from '../data/diagnostics';
 
 interface SettingsCtx {
   getDoc: () => Doc;
@@ -147,7 +149,7 @@ export function openSettings(ctx: SettingsCtx): void {
       searchSection(ctx, draw),
       weatherSection(ctx, draw),
       backupSection(ctx, draw),
-      aboutSection(),
+      aboutSection(ctx),
     );
   };
   draw();
@@ -598,9 +600,46 @@ function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
   ]);
 }
 
-function aboutSection(): HTMLElement {
+function copyDiagnostics(ctx: SettingsCtx): void {
+  const text = buildDiagnosticsText({
+    doc: ctx.getDoc(),
+    lastTiming: getLastBootTiming(),
+    storedTimings: readStoredTimings(),
+  });
+  const showFallback = () => {
+    const area = el('textarea', {
+      class: 'textarea',
+      readonly: true,
+      'aria-label': 'Diagnostics text',
+      style: 'font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px',
+    });
+    area.value = text;
+    openDialog({
+      title: 'Diagnostics',
+      lede: 'No URLs, titles or personal data are included. Select and copy the text below.',
+      body: area,
+      actions: [{ label: 'Close', kind: 'primary', onClick: () => undefined }],
+    });
+    area.focus();
+    area.select();
+  };
+  const clip = (globalThis as { navigator?: Navigator }).navigator?.clipboard;
+  if (clip && typeof clip.writeText === 'function') {
+    void clip.writeText(text).then(
+      () => toast('Diagnostics copied'),
+      () => showFallback(),
+    );
+    return;
+  }
+  showFallback();
+}
+
+function aboutSection(ctx: SettingsCtx): HTMLElement {
   return section('About', [
     el('p', { class: 'hint', style: 'color:var(--muted);font-size:12px;line-height:1.7;margin:0 0 8px', text: `${APP_NAME} ${APP_VERSION}, a local-only new tab page. No account, no sync, no analytics, no remote code, no web fonts. Everything is bundled with the extension.` }),
+    el('div', { class: 'setting-row' },
+      el('div', {}, el('div', { text: 'Diagnostics' }), el('div', { class: 'hint', text: 'Copies version, browser family, item counts, snapshot size and recent local timings. No URLs, titles or personal data.' })),
+      el('button', { class: 'btn', type: 'button', text: 'Copy diagnostics', onclick: () => copyDiagnostics(ctx) })),
     el('div', { style: 'font-size:12px;color:var(--muted);margin-bottom:6px', text: 'Every network endpoint this extension can contact:' }),
     el('ul', { class: 'about-list' },
       el('li', { text: 'geocoding-api.open-meteo.com: city search, only after you open Weather and search.' }),

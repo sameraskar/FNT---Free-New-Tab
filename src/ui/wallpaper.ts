@@ -1,6 +1,7 @@
 import type { Settings } from '../types';
 import type { StorageAdapter } from '../data/store';
 import { ICON_THUMB_SIZE } from '../data/icon-thumb';
+import { markWallpaperReady } from '../boot-timing';
 
 export interface Preset {
   id: string;
@@ -95,6 +96,7 @@ export async function applyWallpaper(settings: Settings, adapter: StorageAdapter
   layer.style.backgroundColor = resolved.color ?? '#121417';
   layer.style.filter = settings.wallpaper.blur > 0 ? `blur(${settings.wallpaper.blur}px)` : 'none';
   dim.style.opacity = String(settings.wallpaper.dim / 100);
+  markWallpaperReady();
 }
 
 export async function compressImage(file: File): Promise<Blob> {

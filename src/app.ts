@@ -11,7 +11,15 @@ import {
   UnreadableDocumentError,
 } from './data/authoritative';
 import { clearBootSnapshot, readBootSnapshot, writeBootSnapshot } from './data/snapshot';
-import { bootLog, logBootSummary, recordBootTimings } from './boot-timing';
+import {
+  bootLog,
+  finalizeBootTiming,
+  logBootSummary,
+  markAuthoritativeReady,
+  markSnapshotPaint,
+  recordBootTimings,
+  startBootTiming,
+} from './boot-timing';
 import { createSearch } from './ui/search';
 import { clearSkeleton, faviconHints, openDialEditor, primeFaviconHints, refreshDialTiles, renderGrid, renderSkeleton, dialTile } from './ui/grid';
 import { openSettings } from './ui/settings';
@@ -692,6 +700,7 @@ async function startFresh(): Promise<void> {
 export async function boot(): Promise<void> {
   // A retry replaces the previous store; release its storage subscription so
   // one external write never reaches two stores.
+  startBootTiming();
   store?.dispose();
   buildShell();
   const gridEl = document.getElementById('grid')!;
@@ -750,6 +759,7 @@ export async function boot(): Promise<void> {
       readSnapshot: () => snapshot?.doc ?? null,
       loadAuthoritative: async () => {
         const loaded = await loadAuthoritative(adapter);
+        markAuthoritativeReady();
         loadNotice = loaded.notice;
         return loaded.doc;
       },
@@ -757,6 +767,7 @@ export async function boot(): Promise<void> {
         store.adopt(doc);
         applyTheme();
         renderGrid(gridEl, gridCtx);
+        if (source === 'snapshot') markSnapshotPaint();
         gridEl.setAttribute('aria-busy', 'false');
         ensureSearch();
         void applyWallpaper(store.get().settings, adapter);
@@ -818,6 +829,7 @@ export async function boot(): Promise<void> {
     bindGlobalShortcuts();
 
     recordBootTimings(outcome);
+    finalizeBootTiming(outcome.fromSnapshot ? 'warm' : 'cold', outcome.fullLoadMs);
     logBootSummary(outcome);
 
     if (document.documentElement.dataset.readyFlag !== '1') {
