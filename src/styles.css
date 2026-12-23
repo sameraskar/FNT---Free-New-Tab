@@ -1302,6 +1302,17 @@ body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
   color: var(--muted);
   margin-top: 8px;
 }
+.sync-steps {
+  margin: 8px 0 12px;
+  padding-left: 20px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.65;
+}
+.sync-steps a {
+  color: var(--accent);
+  text-decoration: underline;
+}
 
 /* mobile */
 @media (max-width: 720px) {

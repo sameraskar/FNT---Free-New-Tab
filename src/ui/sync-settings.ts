@@ -31,13 +31,90 @@ import {
   openUnlockPassphraseDialog,
 } from './sync-modals';
 
+export type WebDavProviderId = 'koofr' | 'nextcloud' | 'other';
+
+export const WEBDAV_PRESETS: Record<WebDavProviderId, {
+  label: string;
+  defaultUrl: string;
+  placeholder: string;
+}> = {
+  koofr: {
+    label: 'Koofr',
+    defaultUrl: 'https://app.koofr.net/dav/Koofr/free-new-tab-sync.json',
+    placeholder: 'https://app.koofr.net/dav/Koofr/free-new-tab-sync.json',
+  },
+  nextcloud: {
+    label: 'Nextcloud',
+    defaultUrl: 'https://your-server.example/remote.php/dav/files/YOUR-USERNAME/free-new-tab-sync.json',
+    placeholder: 'https://cloud.example.com/remote.php/dav/files/alice/free-new-tab-sync.json',
+  },
+  other: {
+    label: 'Other WebDAV',
+    defaultUrl: '',
+    placeholder: 'https://dav.example.com/folder/free-new-tab-sync.json',
+  },
+};
+
+const KNOWN_TEMPLATE_URLS = new Set<string>(
+  Object.values(WEBDAV_PRESETS).map((p) => p.defaultUrl).filter(Boolean),
+);
+
+function detectProvider(url: string): WebDavProviderId {
+  if (!url) return 'koofr';
+  if (/koofr\.net/i.test(url)) return 'koofr';
+  if (/remote\.php\/dav/i.test(url)) return 'nextcloud';
+  return 'other';
+}
+
+function externalLink(href: string, label: string): HTMLElement {
+  return el('a', {
+    href,
+    text: label,
+    target: '_blank',
+    rel: 'noopener noreferrer',
+  });
+}
+
+function buildProviderSteps(provider: WebDavProviderId): HTMLElement {
+  const list = el('ol', { class: 'sync-steps', 'data-provider-steps': provider });
+  if (provider === 'koofr') {
+    list.append(
+      el('li', {}, 'Create a free account at ', externalLink('https://koofr.eu', 'koofr.eu'), ' or sign in at ', externalLink('https://app.koofr.net', 'app.koofr.net'), '.'),
+      el('li', { text: 'Click your profile picture, open Preferences, then Password.' }),
+      el('li', { text: 'Under App passwords, type Free New Tab, click Generate, and copy it (shown once; your normal password will not work).' }),
+      el('li', { text: 'Enter your Koofr email and that app password below. The link is already filled in.' }),
+      el('li', { text: 'Click Enable WebDAV and allow the site permission.' }),
+      el('li', { text: 'Use the same link, email, app password and sync passphrase in the other browser.' }),
+    );
+    return list;
+  }
+  if (provider === 'nextcloud') {
+    list.append(
+      el('li', { text: 'Replace your-server.example and YOUR-USERNAME in the link below with your Nextcloud server and username.' }),
+      el('li', { text: 'In Nextcloud, open Personal settings, then Security, then Devices and sessions.' }),
+      el('li', { text: 'Type Free New Tab, click Create new app password, and copy it (your normal password may not work).' }),
+      el('li', { text: 'Enter your Nextcloud username and that app password below, then click Enable WebDAV and allow the permission.' }),
+      el('li', { text: 'Use the same link, username, app password and sync passphrase in the other browser.' }),
+    );
+    return list;
+  }
+  list.append(
+    el('li', { text: 'Enter the full https WebDAV link to your sync file. The parent folder must already exist.' }),
+    el('li', { text: 'Enter your username and app password (or WebDAV password if your host does not use app passwords).' }),
+    el('li', { text: 'Click Enable WebDAV and allow the site permission for that server.' }),
+    el('li', { text: 'Use the same link, username, app password and sync passphrase in the other browser.' }),
+  );
+  return list;
+}
+
 export interface SyncSettingsCtx {
   getDoc: () => Doc;
   replaceDoc: (doc: Doc) => Promise<boolean>;
   rerenderAll: () => void;
+  coordinator?: ReturnType<typeof createSyncCoordinator>;
   scheduleAutoSync?: () => void;
   cancelAutoSync?: () => void;
-  /** Optional Group E extension: renders Route 2 below Route 1. */
+  /** Optional extension hook. */
   renderWebDavRoute?: (container: HTMLElement, state: SyncState, redraw: () => void) => void;
 }
 
@@ -58,16 +135,43 @@ function showSyncUndoToast(ctx: SyncSettingsCtx, preMerge: Doc): void {
   });
 }
 
+function reportErr(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
 export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
   const wrap = el('section', { class: 'settings-section', 'data-section': 'sync' }, el('h3', { text: 'Sync' }));
   const content = el('div', { class: 'hint', text: 'Loading sync settings...' });
   wrap.append(content);
 
-  const coordinator = createSyncCoordinator({
+  // Share the app-level coordinator so auto-sync and manual Sync now share one mutex (F-12).
+  const coordinator = ctx.coordinator ?? createSyncCoordinator({
     getDoc: ctx.getDoc,
     replaceDoc: ctx.replaceDoc,
     onUndoAvailable: (prevDoc) => showSyncUndoToast(ctx, prevDoc),
   });
+
+  // Draft UI state preserved across re-renders (F-18, F-19, F-21).
+  let draftInitialized = false;
+  let draftProvider: WebDavProviderId = 'koofr';
+  let draftUrl = WEBDAV_PRESETS.koofr.defaultUrl;
+  let draftUrlEdited = false;
+  let draftUsername = '';
+  let draftPassword = '';
+  let inlineDavError = '';
+  let inlineSyncError = '';
+
+  const safeSaveState = async (next: SyncState): Promise<boolean> => {
+    try {
+      await saveSyncState(next);
+      return true;
+    } catch (err) {
+      const msg = reportErr(err, 'Could not save sync state.');
+      inlineSyncError = msg;
+      toast(msg);
+      return false;
+    }
+  };
 
   const readActiveEnvelopeText = async (
     state: SyncState,
@@ -124,18 +228,26 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
         toast(dec.error);
         return null;
       }
-      await persistSyncKeyPreference(dec.keyMaterial, unlocked.rememberOnDevice);
-      const st = await loadSyncState();
-      await saveSyncState({ ...st, rememberKey: unlocked.rememberOnDevice });
+      try {
+        await persistSyncKeyPreference(dec.keyMaterial, unlocked.rememberOnDevice);
+        const st = await loadSyncState();
+        await safeSaveState({ ...st, rememberKey: unlocked.rememberOnDevice });
+      } catch (err) {
+        toast(reportErr(err, 'Could not save sync key preference.'));
+      }
       return dec.keyMaterial;
     }
 
     if (existing) return existing;
     const created = await openCreatePassphraseDialog();
     if (!created) return null;
-    await persistSyncKeyPreference(created.keyMaterial, created.rememberOnDevice);
-    const st = await loadSyncState();
-    await saveSyncState({ ...st, rememberKey: created.rememberOnDevice });
+    try {
+      await persistSyncKeyPreference(created.keyMaterial, created.rememberOnDevice);
+      const st = await loadSyncState();
+      await safeSaveState({ ...st, rememberKey: created.rememberOnDevice });
+    } catch (err) {
+      toast(reportErr(err, 'Could not save sync key preference.'));
+    }
     return created.keyMaterial;
   };
 
@@ -148,6 +260,23 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
     if (fsa && handle && state.fileEnabled) {
       const perm = await queryHandlePermission(handle, 'readwrite');
       needsReconnect = perm !== 'granted';
+    }
+
+    const existingDav = await loadWebDavConfig();
+    if (!draftInitialized) {
+      draftInitialized = true;
+      if (existingDav) {
+        draftProvider = detectProvider(existingDav.url);
+        draftUrl = existingDav.url;
+        draftUrlEdited = !KNOWN_TEMPLATE_URLS.has(existingDav.url);
+        draftUsername = existingDav.username;
+      } else {
+        draftProvider = 'koofr';
+        draftUrl = WEBDAV_PRESETS.koofr.defaultUrl;
+        draftUrlEdited = false;
+        draftUsername = '';
+      }
+      draftPassword = '';
     }
 
     content.className = '';
@@ -184,22 +313,27 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           type: 'button',
           text: 'Reconnect sync file',
           onclick: async () => {
-            const perm = await requestHandlePermission(handle, 'readwrite');
-            if (perm !== 'granted') {
-              toast('Permission was not granted. Sync remains paused.');
-              await render();
-              return;
-            }
-            const nextState = await loadSyncState();
-            await saveSyncState({
-              ...nextState,
-              status: { ...nextState.status, needsReconnect: false, result: 'Reconnected. Ready to sync.' },
-            });
-            const existingText = await readActiveEnvelopeText(nextState, handle);
-            const k = await ensureKeyForFile(existingText);
-            if (k) {
-              const out = await coordinator.runFileSync(k, 'file');
-              toast(out.message);
+            try {
+              const perm = await requestHandlePermission(handle, 'readwrite');
+              if (perm !== 'granted') {
+                toast('Permission was not granted. Sync remains paused.');
+                await render();
+                return;
+              }
+              const nextState = await loadSyncState();
+              await safeSaveState({
+                ...nextState,
+                status: { ...nextState.status, needsReconnect: false, result: 'Reconnected. Ready to sync.' },
+              });
+              const existingText = await readActiveEnvelopeText(nextState, handle);
+              const k = await ensureKeyForFile(existingText);
+              if (k) {
+                const out = await coordinator.runFileSync(k, 'file');
+                toast(out.message);
+                if (out.ok && out.changed) ctx.rerenderAll();
+              }
+            } catch (err) {
+              toast(reportErr(err, 'Could not reconnect sync file.'));
             }
             await render();
           },
@@ -212,15 +346,20 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           type: 'button',
           text: 'Create sync file',
           onclick: async () => {
-            const picked = await createNewSyncFile();
-            if (!picked) return;
-            const k = await ensureKeyForFile();
-            if (!k) return;
-            await saveSyncFileHandle(picked);
-            const cur = await loadSyncState();
-            await saveSyncState({ ...cur, fileEnabled: true, primaryRoute: 'file' });
-            const out = await coordinator.runFileSync(k, 'file');
-            toast(out.message);
+            try {
+              const picked = await createNewSyncFile();
+              if (!picked) return;
+              const k = await ensureKeyForFile();
+              if (!k) return;
+              await saveSyncFileHandle(picked);
+              const cur = await loadSyncState();
+              const saved = await safeSaveState({ ...cur, fileEnabled: true, primaryRoute: 'file' });
+              if (!saved) { await render(); return; }
+              const out = await coordinator.runFileSync(k, 'file');
+              toast(out.message);
+            } catch (err) {
+              toast(reportErr(err, 'Could not create sync file.'));
+            }
             await render();
           },
         }),
@@ -229,16 +368,22 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           type: 'button',
           text: 'Choose existing file',
           onclick: async () => {
-            const picked = await pickExistingSyncFile();
-            if (!picked) return;
-            const fileText = await (await picked.getFile()).text().catch(() => '');
-            const k = await ensureKeyForFile(fileText);
-            if (!k) return;
-            await saveSyncFileHandle(picked);
-            const cur = await loadSyncState();
-            await saveSyncState({ ...cur, fileEnabled: true, primaryRoute: 'file' });
-            const out = await coordinator.runFileSync(k, 'file');
-            toast(out.message);
+            try {
+              const picked = await pickExistingSyncFile();
+              if (!picked) return;
+              const fileText = await (await picked.getFile()).text().catch(() => '');
+              const k = await ensureKeyForFile(fileText);
+              if (!k) return;
+              await saveSyncFileHandle(picked);
+              const cur = await loadSyncState();
+              const saved = await safeSaveState({ ...cur, fileEnabled: true, primaryRoute: 'file' });
+              if (!saved) { await render(); return; }
+              const out = await coordinator.runFileSync(k, 'file');
+              toast(out.message);
+              if (out.ok && out.changed) ctx.rerenderAll();
+            } catch (err) {
+              toast(reportErr(err, 'Could not open sync file.'));
+            }
             await render();
           },
         }),
@@ -250,14 +395,18 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           type: 'button',
           text: 'Turn off file sync',
           onclick: async () => {
-            ctx.cancelAutoSync?.();
-            await clearSyncFileHandle();
-            const cur = await loadSyncState();
-            await saveSyncState({
-              ...cur,
-              fileEnabled: false,
-              status: { ...cur.status, needsReconnect: false, result: 'File sync turned off.' },
-            });
+            try {
+              ctx.cancelAutoSync?.();
+              await clearSyncFileHandle();
+              const cur = await loadSyncState();
+              await safeSaveState({
+                ...cur,
+                fileEnabled: false,
+                status: { ...cur.status, needsReconnect: false, result: 'File sync turned off.' },
+              });
+            } catch (err) {
+              toast(reportErr(err, 'Could not turn off file sync.'));
+            }
             await render();
           },
         }));
@@ -269,16 +418,20 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
         const file = importInput.files?.[0];
         importInput.value = '';
         if (!file) return;
-        const read = await readManualSyncFile(file);
-        if (!read.ok) {
-          toast(read.error);
-          return;
+        try {
+          const read = await readManualSyncFile(file);
+          if (!read.ok) {
+            toast(read.error);
+            return;
+          }
+          const k = await ensureKeyForFile(read.text);
+          if (!k) return;
+          const out = await coordinator.importManualEnvelope(read.text, k);
+          toast(out.message);
+          if (out.ok && out.changed) ctx.rerenderAll();
+        } catch (err) {
+          toast(reportErr(err, 'Could not import sync file.'));
         }
-        const k = await ensureKeyForFile(read.text);
-        if (!k) return;
-        const out = await coordinator.importManualEnvelope(read.text, k);
-        toast(out.message);
-        if (out.ok && out.changed) ctx.rerenderAll();
         await render();
       });
 
@@ -293,14 +446,18 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
             type: 'button',
             text: 'Export sync file (manual)',
             onclick: async () => {
-              const k = await ensureKeyForFile();
-              if (!k) return;
-              const out = await coordinator.exportManualEnvelope(k);
-              if (out.ok && out.envelopeText) {
-                downloadManualSyncFile(out.envelopeText);
-                toast('Encrypted sync file exported (manual)');
-              } else {
-                toast(out.message);
+              try {
+                const k = await ensureKeyForFile();
+                if (!k) return;
+                const out = await coordinator.exportManualEnvelope(k);
+                if (out.ok && out.envelopeText) {
+                  downloadManualSyncFile(out.envelopeText);
+                  toast('Encrypted sync file exported (manual)');
+                } else {
+                  toast(out.message);
+                }
+              } catch (err) {
+                toast(reportErr(err, 'Could not export sync file.'));
               }
               await render();
             },
@@ -331,42 +488,50 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           type: 'button',
           text: key ? 'Change passphrase' : 'Set up passphrase',
           onclick: async () => {
-            const cur = await loadSyncState();
-            const hasActiveTarget = cur.fileEnabled || cur.webdavEnabled;
-            const prevKey = getSessionSyncKey() ?? await loadRememberedSyncKey();
-            const prevRemember = cur.rememberKey;
-            if (key && hasActiveTarget) {
-              const existingText = await readActiveEnvelopeText(cur);
-              if (existingText) {
-                const unlockedOld = await ensureKeyForFile(existingText);
-                if (!unlockedOld) return;
-                const syncFirst = await coordinator.runSyncNow(unlockedOld);
-                if (!syncFirst.ok) {
-                  toast(`Could not sync before changing passphrase: ${syncFirst.message}`);
-                  await render();
-                  return;
+            try {
+              const cur = await loadSyncState();
+              const hasActiveTarget = cur.fileEnabled || cur.webdavEnabled;
+              const prevKey = getSessionSyncKey() ?? await loadRememberedSyncKey();
+              const prevRemember = cur.rememberKey;
+              if (key && hasActiveTarget) {
+                const existingText = await readActiveEnvelopeText(cur);
+                if (existingText) {
+                  const unlockedOld = await ensureKeyForFile(existingText);
+                  if (!unlockedOld) return;
+                  const syncFirst = await coordinator.runSyncNow(unlockedOld);
+                  if (!syncFirst.ok) {
+                    toast(`Could not sync before changing passphrase: ${syncFirst.message}`);
+                    await render();
+                    return;
+                  }
                 }
               }
-            }
-            const created = await openCreatePassphraseDialog();
-            if (!created) return;
-            await persistSyncKeyPreference(created.keyMaterial, created.rememberOnDevice);
-            await saveSyncState({ ...cur, rememberKey: created.rememberOnDevice });
-            if (key && hasActiveTarget) {
-              const reenc = await coordinator.reencryptActiveTarget(created.keyMaterial);
-              if (!reenc.ok) {
-                // Restore previous key so the remote file is never stranded.
+              const created = await openCreatePassphraseDialog();
+              if (!created) return;
+              await persistSyncKeyPreference(created.keyMaterial, created.rememberOnDevice);
+              const saved = await safeSaveState({ ...cur, rememberKey: created.rememberOnDevice });
+              if (!saved) {
                 await persistSyncKeyPreference(prevKey, prevRemember);
-                await saveSyncState({ ...cur, rememberKey: prevRemember });
-                toast(`Passphrase not changed: ${reenc.message}`);
                 await render();
                 return;
               }
-              toast(reenc.message);
-              await render();
-              return;
+              if (key && hasActiveTarget) {
+                const reenc = await coordinator.reencryptActiveTarget(created.keyMaterial);
+                if (!reenc.ok) {
+                  await persistSyncKeyPreference(prevKey, prevRemember);
+                  await safeSaveState({ ...cur, rememberKey: prevRemember });
+                  toast(`Passphrase not changed: ${reenc.message}`);
+                  await render();
+                  return;
+                }
+                toast(reenc.message);
+                await render();
+                return;
+              }
+              toast('Sync passphrase ready');
+            } catch (err) {
+              toast(reportErr(err, 'Could not update passphrase.'));
             }
-            toast('Sync passphrase ready');
             await render();
           },
         }),
@@ -376,16 +541,20 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               type: 'button',
               text: 'Forget key',
               onclick: async () => {
-                await clearRememberedSyncKey();
-                const cur = await loadSyncState();
-                await saveSyncState({ ...cur, rememberKey: false });
-                toast('Derived key cleared from this device');
+                try {
+                  await clearRememberedSyncKey();
+                  const cur = await loadSyncState();
+                  await safeSaveState({ ...cur, rememberKey: false });
+                  toast('Derived key cleared from this device');
+                } catch (err) {
+                  toast(reportErr(err, 'Could not clear remembered key.'));
+                }
                 await render();
               },
             })
           : null));
 
-    // Status line
+    // Status line (inline Undo button added in Group C for F-09/F-27)
     const lastTime = state.status.lastSyncedAt ? new Date(state.status.lastSyncedAt).toLocaleString() : 'Never';
     const lastReport: MergeReport | null | undefined = state.status.lastReport;
     const statusBox = el('div', { class: 'sync-status-line', role: 'status' },
@@ -395,6 +564,9 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
         }),
         state.status.backupState
           ? el('div', { class: 'hint', text: state.status.backupState })
+          : null,
+        inlineSyncError
+          ? el('div', { class: 'error', role: 'alert', text: inlineSyncError })
           : null),
       el('div', { class: 'control' },
         lastReport
@@ -410,47 +582,92 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           type: 'button',
           text: 'Sync now',
           onclick: async () => {
-            if (!fsa && !state.webdavEnabled) {
-              toast('On Firefox, use Export sync file (manual) or Import sync file (manual).');
-              return;
+            inlineSyncError = '';
+            try {
+              if (!fsa && !state.webdavEnabled) {
+                toast('On Firefox, use Export sync file (manual) or Import sync file (manual).');
+                return;
+              }
+              const cur = await loadSyncState();
+              const existingText = await readActiveEnvelopeText(cur);
+              const k = await ensureKeyForFile(existingText);
+              if (!k) return;
+              const out = await coordinator.runSyncNow(k);
+              toast(out.message);
+              if (out.ok && out.changed) ctx.rerenderAll();
+            } catch (err) {
+              const msg = reportErr(err, 'Sync failed.');
+              inlineSyncError = msg;
+              toast(msg);
             }
-            const cur = await loadSyncState();
-            const existingText = await readActiveEnvelopeText(cur);
-            const k = await ensureKeyForFile(existingText);
-            if (!k) return;
-            const out = await coordinator.runSyncNow(k);
-            toast(out.message);
-            if (out.ok && out.changed) ctx.rerenderAll();
             await render();
           },
         })));
 
-    // Route 2: WebDAV (optional extra), directly below Route 1
-    const existingDav = await loadWebDavConfig();
+    // Route 2: WebDAV (optional extra), directly below Route 1 (F-18, F-19, F-21)
+    const providerSelect = el('select', {
+      class: 'select',
+      'aria-label': 'WebDAV provider',
+    }) as HTMLSelectElement;
+    for (const [id, preset] of Object.entries(WEBDAV_PRESETS) as Array<[WebDavProviderId, { label: string }]>) {
+      providerSelect.append(el('option', { value: id, text: preset.label }));
+    }
+    providerSelect.value = draftProvider;
+
     const urlInput = el('input', {
       class: 'input',
       type: 'url',
-      placeholder: 'https://app.koofr.net/dav/Koofr/free-new-tab-sync.json',
-      value: existingDav?.url ?? '',
+      placeholder: WEBDAV_PRESETS[draftProvider].placeholder,
+      value: draftUrl,
       'aria-label': 'WebDAV file URL',
     }) as HTMLInputElement;
+    urlInput.addEventListener('input', () => {
+      draftUrl = urlInput.value;
+      draftUrlEdited = draftUrl.trim().length > 0 && !KNOWN_TEMPLATE_URLS.has(draftUrl.trim());
+    });
+
     const userInput = el('input', {
       class: 'input',
       type: 'text',
       autocomplete: 'username',
-      placeholder: 'Username or email',
-      value: existingDav?.username ?? '',
+      placeholder: draftProvider === 'koofr' ? 'Koofr email' : 'Username or email',
+      value: draftUsername,
       'aria-label': 'WebDAV username',
     }) as HTMLInputElement;
+    userInput.addEventListener('input', () => {
+      draftUsername = userInput.value;
+    });
+
+    // F-21: never place the stored app password in the HTML value attribute.
     const passInput = el('input', {
       class: 'input',
       type: 'password',
       autocomplete: 'current-password',
-      placeholder: 'App password (stored locally only)',
-      value: existingDav?.appPassword ?? '',
+      placeholder: existingDav?.appPassword ? 'Saved (leave blank to keep current)' : 'App password (stored locally only)',
       'aria-label': 'WebDAV app password',
     }) as HTMLInputElement;
-    const davError = el('div', { class: 'error', role: 'alert' });
+    passInput.value = draftPassword;
+    passInput.addEventListener('input', () => {
+      draftPassword = passInput.value;
+    });
+
+    const stepsContainer = el('div', { 'data-role': 'webdav-steps' }, buildProviderSteps(draftProvider));
+
+    providerSelect.addEventListener('change', () => {
+      const nextProvider = (providerSelect.value as WebDavProviderId) || 'other';
+      draftProvider = nextProvider;
+      const preset = WEBDAV_PRESETS[nextProvider];
+      // Preserve hand-edited URLs, typed usernames, and typed passwords.
+      if (!draftUrlEdited) {
+        draftUrl = preset.defaultUrl;
+        urlInput.value = draftUrl;
+      }
+      urlInput.placeholder = preset.placeholder;
+      userInput.placeholder = nextProvider === 'koofr' ? 'Koofr email' : 'Username or email';
+      stepsContainer.replaceChildren(buildProviderSteps(nextProvider));
+    });
+
+    const davError = el('div', { class: 'error', role: 'alert', text: inlineDavError });
 
     const route2 = el('div', { class: 'sync-route-card', 'data-route': 'webdav' },
       el('div', { class: 'sync-route-head' },
@@ -460,6 +677,8 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
         class: 'hint',
         text: 'Sync through your own WebDAV server, for example Koofr or Nextcloud. You need an account there and an app password. Nobody has to add this.',
       }),
+      el('div', { class: 'field' }, el('label', { text: 'Provider' }), providerSelect),
+      stepsContainer,
       el('p', {
         class: 'hint',
         text: 'Your app password is stored locally in this browser only. It is never placed inside the encrypted sync file and never logged.',
@@ -474,41 +693,64 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           type: 'button',
           text: state.webdavEnabled ? 'Save & sync WebDAV' : 'Enable WebDAV',
           onclick: async () => {
+            inlineDavError = '';
             davError.textContent = '';
             const rawUrl = urlInput.value.trim();
-            if (!originPatternFor(rawUrl)) {
-              davError.textContent = 'Enter a valid https:// or http:// WebDAV file URL.';
-              return;
-            }
-            if (!userInput.value.trim() || !passInput.value) {
-              davError.textContent = 'Enter both your username and app password.';
-              return;
-            }
-            // Request origin permission ONLY at enable time, for this exact origin.
-            const granted = await requestOriginPermission(rawUrl);
-            if (!granted) {
-              davError.textContent = 'Site permission was denied. WebDAV sync was not enabled.';
-              return;
-            }
-            const cfg = { url: rawUrl, username: userInput.value.trim(), appPassword: passInput.value };
-            await saveWebDavConfig(cfg);
-            const cur = await loadSyncState();
-            const nextPrimary: SyncRouteKind = cur.fileEnabled ? cur.primaryRoute : 'webdav';
-            await saveSyncState({ ...cur, webdavEnabled: true, primaryRoute: nextPrimary });
+            const username = userInput.value.trim();
+            const enteredPass = passInput.value;
+            const effectivePass = enteredPass || existingDav?.appPassword || '';
+            draftUrl = rawUrl;
+            draftUsername = username;
+            draftPassword = enteredPass;
 
-            const probe = await webdavGet(cfg);
-            if (!probe.ok) {
-              davError.textContent = probe.error;
-              await render();
+            if (!originPatternFor(rawUrl)) {
+              inlineDavError = 'Enter a valid https:// or http:// WebDAV file URL.';
+              davError.textContent = inlineDavError;
               return;
             }
-            const k = await ensureKeyForFile(probe.empty ? undefined : probe.text);
-            if (k) {
-              const out = cur.fileEnabled && cur.primaryRoute === 'file'
-                ? await coordinator.runFileSync(k, 'file')
-                : await coordinator.runWebDavSync(k);
-              toast(out.message);
-              if (out.ok && out.changed) ctx.rerenderAll();
+            if (!username || !effectivePass) {
+              inlineDavError = 'Enter both your username and app password.';
+              davError.textContent = inlineDavError;
+              return;
+            }
+            try {
+              // Request origin permission ONLY at enable time, for this exact origin.
+              const granted = await requestOriginPermission(rawUrl);
+              if (!granted) {
+                inlineDavError = 'Site permission was denied. WebDAV sync was not enabled.';
+                davError.textContent = inlineDavError;
+                return;
+              }
+              const cfg = { url: rawUrl, username, appPassword: effectivePass };
+              // F-18: probe server BEFORE marking WebDAV enabled.
+              const probe = await webdavGet(cfg);
+              if (!probe.ok) {
+                inlineDavError = probe.error;
+                davError.textContent = inlineDavError;
+                await render();
+                return;
+              }
+              await saveWebDavConfig(cfg);
+              draftPassword = '';
+              const cur = await loadSyncState();
+              const nextPrimary: SyncRouteKind = cur.fileEnabled ? cur.primaryRoute : 'webdav';
+              const saved = await safeSaveState({ ...cur, webdavEnabled: true, primaryRoute: nextPrimary });
+              if (!saved) {
+                inlineDavError = inlineSyncError || 'Could not save WebDAV sync state.';
+                await render();
+                return;
+              }
+              const k = await ensureKeyForFile(probe.empty ? undefined : probe.text);
+              if (k) {
+                const out = cur.fileEnabled && cur.primaryRoute === 'file'
+                  ? await coordinator.runFileSync(k, 'file')
+                  : await coordinator.runWebDavSync(k);
+                toast(out.message);
+                if (out.ok && out.changed) ctx.rerenderAll();
+              }
+            } catch (err) {
+              inlineDavError = reportErr(err, 'Could not enable WebDAV sync.');
+              davError.textContent = inlineDavError;
             }
             await render();
           },
@@ -519,16 +761,22 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               type: 'button',
               text: 'Turn off WebDAV',
               onclick: async () => {
-                ctx.cancelAutoSync?.();
-                await clearWebDavConfig();
-                const cur = await loadSyncState();
-                await saveSyncState({
-                  ...cur,
-                  webdavEnabled: false,
-                  primaryRoute: cur.fileEnabled ? 'file' : cur.primaryRoute,
-                  status: { ...cur.status, backupState: null, result: 'WebDAV sync turned off.' },
-                });
-                toast('WebDAV sync turned off');
+                try {
+                  inlineDavError = '';
+                  ctx.cancelAutoSync?.();
+                  await clearWebDavConfig();
+                  draftPassword = '';
+                  const cur = await loadSyncState();
+                  await safeSaveState({
+                    ...cur,
+                    webdavEnabled: false,
+                    primaryRoute: cur.fileEnabled ? 'file' : cur.primaryRoute,
+                    status: { ...cur.status, backupState: null, result: 'WebDAV sync turned off.' },
+                  });
+                  toast('WebDAV sync turned off');
+                } catch (err) {
+                  inlineDavError = reportErr(err, 'Could not turn off WebDAV sync.');
+                }
                 await render();
               },
             })
@@ -543,7 +791,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
       select.value = state.primaryRoute;
       select.addEventListener('change', async () => {
         const cur = await loadSyncState();
-        await saveSyncState({ ...cur, primaryRoute: select.value === 'webdav' ? 'webdav' : 'file' });
+        await safeSaveState({ ...cur, primaryRoute: select.value === 'webdav' ? 'webdav' : 'file' });
         await render();
       });
       primaryRow = el('div', { class: 'setting-row' },

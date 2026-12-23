@@ -25,6 +25,7 @@ import { getLastBootTiming, readStoredTimings } from '../boot-timing';
 import { buildDiagnosticsText } from '../data/diagnostics';
 import { openImportFilePreview } from './import-preview';
 import { buildSyncSection } from './sync-settings';
+import type { createSyncCoordinator } from '../sync/coordinator';
 
 interface SettingsCtx {
   getDoc: () => Doc;
@@ -43,6 +44,7 @@ interface SettingsCtx {
   readRecoveryCopies?: () => Promise<Array<{ preservedAt: string; raw: unknown }>>;
   /** Removes every kept copy. Resolves false when it could not be removed. */
   deleteRecoveryCopy?: () => Promise<boolean>;
+  syncCoordinator?: ReturnType<typeof createSyncCoordinator> | null;
   scheduleAutoSync?: () => void;
   cancelAutoSync?: () => void;
 }
@@ -173,6 +175,7 @@ export function openSettings(ctx: SettingsCtx): void {
         getDoc: ctx.getDoc,
         replaceDoc: ctx.replaceDoc,
         rerenderAll: ctx.rerenderAll,
+        coordinator: ctx.syncCoordinator ?? undefined,
         scheduleAutoSync: ctx.scheduleAutoSync,
         cancelAutoSync: ctx.cancelAutoSync,
       }),

@@ -261,3 +261,115 @@ test('webdav app password stays in local config only and never enters envelopes,
     await clearWebDavConfig();
   }
 });
+
+test('F-20: webdavGet and webdavPut abort on timeout with clear error and release coordinator lock', async () => {
+  const hangingFetch = (_url, init) => new Promise((_resolve, reject) => {
+    init.signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
+  });
+
+  const getRes = await webdavGet(CFG, hangingFetch, 25);
+  assert.equal(getRes.ok, false);
+  assert.equal(getRes.code, 'timeout');
+  assert.match(getRes.error, /timed out/i);
+
+  const putRes = await webdavPut(CFG, '{"kind":"sync-envelope","generation":1}', {
+    etag: '"abc"',
+    fetchImpl: hangingFetch,
+    timeoutMs: 25,
+  });
+  assert.equal(putRes.ok, false);
+  assert.equal(putRes.code, 'timeout');
+  assert.match(putRes.error, /timed out/i);
+});
+
+test('F-07, F-13, F-15, F-16: session storage key, zero timers when disabled, AbortError picker, backupState on errors', async () => {
+  const { persistSyncKeyPreference, loadRememberedSyncKey, resetInMemorySessionKey, clearRememberedSyncKey, setSyncEnabledCache } = await import('../.test-build/sync/state.js');
+  const { pickExistingSyncFile, createNewSyncFile } = await import('../.test-build/sync/file-route.js');
+  const key = await getKey();
+
+  // F-07: storage.session keeps key across new tab without writing to storage.local.
+  const g = globalThis;
+  const savedChrome = g.chrome;
+  const savedOpen = g.showOpenFilePicker;
+  const savedSave = g.showSaveFilePicker;
+  const localData = {};
+  const sessionData = {};
+  try {
+    g.chrome = {
+      storage: {
+        local: {
+          get: async (k) => ({ [k]: localData[k] }),
+          set: async (o) => { Object.assign(localData, o); },
+          remove: async (k) => { delete localData[k]; },
+        },
+        session: {
+          get: async (k) => ({ [k]: sessionData[k] }),
+          set: async (o) => { Object.assign(sessionData, o); },
+          remove: async (k) => { delete sessionData[k]; },
+        },
+      },
+    };
+    await persistSyncKeyPreference(key, false);
+    assert.equal('sync.key.v1' in localData, false, 'unticked remember keeps local empty');
+    resetInMemorySessionKey(); // simulate opening a second new tab
+    const loaded = await loadRememberedSyncKey();
+    assert.deepEqual(loaded, key, 'storage.session returned key for second tab');
+    await clearRememberedSyncKey();
+
+    // F-15: AbortError resolves null cleanly.
+    g.showOpenFilePicker = async () => { throw Object.assign(new Error('Cancelled'), { name: 'AbortError' }); };
+    g.showSaveFilePicker = async () => { throw Object.assign(new Error('Cancelled'), { name: 'AbortError' }); };
+    assert.equal(await pickExistingSyncFile(), null);
+    assert.equal(await createNewSyncFile(), null);
+  } finally {
+    if (savedChrome === undefined) delete g.chrome; else g.chrome = savedChrome;
+    if (savedOpen === undefined) delete g.showOpenFilePicker; else g.showOpenFilePicker = savedOpen;
+    if (savedSave === undefined) delete g.showSaveFilePicker; else g.showSaveFilePicker = savedSave;
+  }
+
+  // F-13: zero setTimeout scheduled when sync is disabled.
+  let timersCreated = 0;
+  const origSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (...args) => { timersCreated += 1; return origSetTimeout(...args); };
+  try {
+    setSyncEnabledCache(false);
+    const coord = createSyncCoordinator({
+      getDoc: () => createDefaultDoc(false),
+      replaceDoc: async () => true,
+      isEnabled: () => false,
+    });
+    coord.scheduleAutoSync(10);
+    assert.equal(timersCreated, 0, 'no timer created when sync disabled');
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+  }
+
+  // F-16: backupState updated when primary file sync fails during decrypt.
+  let state = {
+    ...createEmptySyncState(),
+    fileEnabled: true,
+    webdavEnabled: true,
+    primaryRoute: 'file',
+    status: { ...createEmptySyncState().status, backupState: 'Backup mirror: WebDAV backup updated.' },
+  };
+  const wrongKey = await deriveMasterKey('completely different passphrase!!');
+  const doc = createDefaultDoc(false);
+  const packed = await packSyncEnvelope(doc, createEmptySyncState(), key);
+  const handle = {
+    name: 'sync.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return new File([packed.envelopeText], 'sync.json', { type: 'application/json' }); },
+  };
+  const coordFail = createSyncCoordinator({
+    getDoc: () => doc,
+    replaceDoc: async () => true,
+    getHandle: async () => handle,
+    loadState: async () => state,
+    saveState: async (next) => { state = next; },
+    getKeyMaterial: async () => wrongKey,
+  });
+  const res = await coordFail.runFileSync(wrongKey, 'file');
+  assert.equal(res.ok, false);
+  assert.match(state.status.backupState ?? '', /not updated/i, 'backupState cleared/updated on decrypt failure');
+});

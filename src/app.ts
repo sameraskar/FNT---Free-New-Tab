@@ -44,6 +44,7 @@ import { downloadText, notifyBackground, openUrl } from './platform/index';
 import { confirmDialog, el, icon, isDialogOpen, isOverlayOpen, openDialog, showUndoToast } from './ui/dom';
 import { showLoadFailedBanner, showRecoveryScreen } from './ui/recovery';
 import { createSyncCoordinator } from './sync/coordinator';
+import { loadSyncState } from './sync/state';
 
 let store: DocStore;
 
@@ -520,6 +521,7 @@ function openSettingsPanel(): void {
         return false;
       }
     },
+    syncCoordinator,
     scheduleAutoSync: () => syncCoordinator?.scheduleAutoSync(),
     cancelAutoSync: () => syncCoordinator?.cancelScheduledSync(),
   });
@@ -1011,6 +1013,7 @@ export async function boot(): Promise<void> {
           });
         },
       });
+      void loadSyncState().catch(() => undefined);
     }
     checkWallpaperRotation();
     startRotationTimer();

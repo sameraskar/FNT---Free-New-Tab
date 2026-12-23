@@ -120,16 +120,25 @@ export async function requestHandlePermission(
   }
 }
 
+function isPickerAbort(err: unknown): boolean {
+  return (err as { name?: string } | null)?.name === 'AbortError';
+}
+
 export async function pickExistingSyncFile(): Promise<SyncFileHandleLike | null> {
   const g = globalThis as {
     showOpenFilePicker?: (opts: Record<string, unknown>) => Promise<SyncFileHandleLike[]>;
   };
   if (typeof g.showOpenFilePicker !== 'function') return null;
-  const picked = await g.showOpenFilePicker({
-    multiple: false,
-    types: [{ description: 'Free New Tab sync file', accept: { 'application/json': ['.json'] } }],
-  });
-  return picked[0] ?? null;
+  try {
+    const picked = await g.showOpenFilePicker({
+      multiple: false,
+      types: [{ description: 'Free New Tab sync file', accept: { 'application/json': ['.json'] } }],
+    });
+    return picked[0] ?? null;
+  } catch (err) {
+    if (isPickerAbort(err)) return null;
+    throw err;
+  }
 }
 
 export async function createNewSyncFile(): Promise<SyncFileHandleLike | null> {
@@ -137,10 +146,15 @@ export async function createNewSyncFile(): Promise<SyncFileHandleLike | null> {
     showSaveFilePicker?: (opts: Record<string, unknown>) => Promise<SyncFileHandleLike>;
   };
   if (typeof g.showSaveFilePicker !== 'function') return null;
-  return g.showSaveFilePicker({
-    suggestedName: DEFAULT_SYNC_FILENAME,
-    types: [{ description: 'Free New Tab sync file', accept: { 'application/json': ['.json'] } }],
-  });
+  try {
+    return await g.showSaveFilePicker({
+      suggestedName: DEFAULT_SYNC_FILENAME,
+      types: [{ description: 'Free New Tab sync file', accept: { 'application/json': ['.json'] } }],
+    });
+  } catch (err) {
+    if (isPickerAbort(err)) return null;
+    throw err;
+  }
 }
 
 export interface SyncFileCheck {

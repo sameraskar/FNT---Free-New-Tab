@@ -1,6 +1,7 @@
 import { SYNC_MAX_ENVELOPE_BYTES } from './types';
 
 export const WEBDAV_CONFIG_KEY = 'sync.webdav.v1';
+export const DEFAULT_WEBDAV_TIMEOUT_MS = 20_000;
 
 export interface WebDavConfig {
   url: string;
@@ -58,7 +59,16 @@ export async function saveWebDavConfig(cfg: WebDavConfig): Promise<void> {
   if (!clean) throw new Error('Enter a valid http or https WebDAV file URL, username and app password.');
   const st = getExtStorage();
   if (st) {
-    await st.set({ [WEBDAV_CONFIG_KEY]: clean });
+    try {
+      await st.set({ [WEBDAV_CONFIG_KEY]: clean });
+    } catch (err) {
+      const name = (err as { name?: string } | null)?.name;
+      const msg = String((err as Error | null)?.message ?? '');
+      if (name === 'QuotaExceededError' || /quota/i.test(msg)) {
+        throw new Error('Browser storage is full. Could not save WebDAV settings.');
+      }
+      throw new Error(msg || 'Could not save WebDAV settings.');
+    }
     return;
   }
   memoryConfig = { ...clean };
@@ -77,7 +87,7 @@ function encodeBasicAuth(username: string, appPassword: string): string {
   return `Basic ${btoa(bin)}`;
 }
 
-export type WebDavErrorCode = 'auth' | 'url' | 'precondition' | 'tls' | 'cors' | 'oversized' | 'error';
+export type WebDavErrorCode = 'auth' | 'url' | 'precondition' | 'tls' | 'cors' | 'timeout' | 'oversized' | 'error';
 
 export type WebDavGetResult =
   | { ok: true; empty: boolean; text: string; etag: string | null }
@@ -87,8 +97,31 @@ export type WebDavPutResult =
   | { ok: true; etag: string | null; usedFallback: boolean }
   | { ok: false; code: WebDavErrorCode; status?: number; error: string };
 
+async function fetchWithTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs = DEFAULT_WEBDAV_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  (timer as unknown as { unref?: () => void }).unref?.();
+  try {
+    return await fetchImpl(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function mapNetworkError(err: unknown): { code: WebDavErrorCode; error: string } {
+  const name = (err as { name?: string } | null)?.name;
   const msg = String((err as Error | null)?.message ?? err ?? '');
+  if (name === 'AbortError' || /abort|timed out|timeout/i.test(msg)) {
+    return {
+      code: 'timeout',
+      error: 'WebDAV request timed out. Check your connection and server, then try again.',
+    };
+  }
   if (/cert|ssl|tls|self.signed|handshake/i.test(msg)) {
     return {
       code: 'tls',
@@ -145,20 +178,26 @@ function parseGenerationFromEnvelopeText(text: string): number | null {
 export async function webdavGet(
   cfg: WebDavConfig,
   fetchImpl: typeof fetch = fetch,
+  timeoutMs = DEFAULT_WEBDAV_TIMEOUT_MS,
 ): Promise<WebDavGetResult> {
   if (!isValidHttpUrl(cfg.url)) {
     return { ok: false, code: 'url', error: 'WebDAV URL must start with https:// or http://.' };
   }
   let res: Response;
   try {
-    res = await fetchImpl(cfg.url, {
-      method: 'GET',
-      headers: {
-        Authorization: encodeBasicAuth(cfg.username, cfg.appPassword),
-        Accept: 'application/json',
+    res = await fetchWithTimeout(
+      fetchImpl,
+      cfg.url,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: encodeBasicAuth(cfg.username, cfg.appPassword),
+          Accept: 'application/json',
+        },
+        cache: 'no-store',
       },
-      cache: 'no-store',
-    });
+      timeoutMs,
+    );
   } catch (err) {
     const mapped = mapNetworkError(err);
     return { ok: false, code: mapped.code, error: mapped.error };
@@ -190,12 +229,14 @@ export async function webdavPut(
     etag?: string | null;
     expectedGeneration?: number;
     fetchImpl?: typeof fetch;
+    timeoutMs?: number;
   } = {},
 ): Promise<WebDavPutResult> {
   if (!isValidHttpUrl(cfg.url)) {
     return { ok: false, code: 'url', error: 'WebDAV URL must start with https:// or http://.' };
   }
   const fetchImpl = opts.fetchImpl ?? fetch;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_WEBDAV_TIMEOUT_MS;
   const auth = encodeBasicAuth(cfg.username, cfg.appPassword);
 
   const doPut = async (includeIfMatch: boolean): Promise<Response> => {
@@ -204,11 +245,16 @@ export async function webdavPut(
       'Content-Type': 'application/json',
     };
     if (includeIfMatch && opts.etag) headers['If-Match'] = opts.etag;
-    return fetchImpl(cfg.url, {
-      method: 'PUT',
-      headers,
-      body: envelopeText,
-    });
+    return fetchWithTimeout(
+      fetchImpl,
+      cfg.url,
+      {
+        method: 'PUT',
+        headers,
+        body: envelopeText,
+      },
+      timeoutMs,
+    );
   };
 
   if (opts.etag) {
@@ -239,7 +285,7 @@ export async function webdavPut(
 
   // Fallback: verify remote generation before issuing plain PUT.
   if (typeof opts.expectedGeneration === 'number') {
-    const check = await webdavGet(cfg, fetchImpl);
+    const check = await webdavGet(cfg, fetchImpl, timeoutMs);
     if (!check.ok) {
       return { ok: false, code: check.code, status: check.status, error: check.error };
     }

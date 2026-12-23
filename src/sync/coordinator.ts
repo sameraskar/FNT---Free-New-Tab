@@ -10,7 +10,7 @@ import {
 } from './file-route';
 import { reconcileOrderKeys, sha256Hex } from './payload';
 import { computeBaseSnapshot, hasLocalChangesSinceBase } from './merge';
-import { loadRememberedSyncKey, loadSyncState, saveSyncState } from './state';
+import { isSyncEnabledCached, loadRememberedSyncKey, loadSyncState, saveSyncState } from './state';
 import type { MergeReport, SyncKeyMaterial, SyncState } from './types';
 import { loadWebDavConfig, webdavGet, webdavPut, type WebDavConfig } from './webdav';
 
@@ -29,6 +29,8 @@ export interface SyncCoordinatorDeps {
   runWebDavPrimary?: (keyMaterial: SyncKeyMaterial) => Promise<SyncRunOutcome>;
   getWebDavConfig?: () => Promise<WebDavConfig | null>;
   fetchImpl?: typeof fetch;
+  /** Synchronous check before scheduling a debounce timer (prevents timers when sync is off). */
+  isEnabled?: () => boolean;
 }
 
 export interface SyncRunOutcome {
@@ -116,6 +118,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
 
   const scheduleAutoSync = (delayMs = DEFAULT_DEBOUNCE_MS) => {
     cancelScheduledSync();
+    const enabled = deps.isEnabled ? deps.isEnabled() : isSyncEnabledCached();
+    if (!enabled) return;
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
       void (async () => {
@@ -231,7 +235,12 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             { now, allowSameGeneration: true },
           );
           if (!applied.ok) {
-            await updateStatus(state, { route: routeLabel, needsReconnect: false, result: applied.error });
+            await updateStatus(state, {
+              route: routeLabel,
+              needsReconnect: false,
+              backupState: backupStateWhenPrimaryFailed(state, 'file'),
+              result: applied.error,
+            });
             return {
               ok: false,
               code: applied.code === 'replay' ? 'replay' : applied.code === 'wrong-passphrase' ? 'wrong-passphrase' : 'error',
@@ -247,7 +256,12 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             const saved = await deps.replaceDoc(nextDoc);
             if (!saved) {
               const msg = 'Could not save the merged document locally.';
-              await updateStatus(state, { route: routeLabel, needsReconnect: false, result: msg });
+              await updateStatus(state, {
+                route: routeLabel,
+                needsReconnect: false,
+                backupState: backupStateWhenPrimaryFailed(state, 'file'),
+                result: msg,
+              });
               return { ok: false, code: 'error', message: msg };
             }
             deps.onUndoAvailable?.(preMerge, report);
@@ -308,7 +322,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     } catch (err) {
       const msg = (err as Error).message || 'Sync failed.';
       const state = await loadState();
-      await updateStatus(state, { route: routeLabel, result: msg });
+      await updateStatus(state, {
+        route: routeLabel,
+        backupState: backupStateWhenPrimaryFailed(state, 'file'),
+        result: msg,
+      });
       return { ok: false, code: 'error', message: msg };
     } finally {
       running = false;
