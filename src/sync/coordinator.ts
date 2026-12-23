@@ -55,6 +55,25 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
+  let pendingUndo: { preMergeDoc: Doc; at: string } | null = null;
+
+  const canUndo = () => pendingUndo !== null;
+
+  const undoLastMerge = async (): Promise<{ ok: boolean; message: string }> => {
+    if (!pendingUndo) return { ok: false, message: 'No recent sync merge to undo.' };
+    cancelScheduledSync();
+    const target = structuredClone(pendingUndo.preMergeDoc);
+    const ok = await deps.replaceDoc(target);
+    if (!ok) {
+      return { ok: false, message: 'Could not restore the document before the last merge.' };
+    }
+    pendingUndo = null;
+    // Keep lastGeneration, lastEnvelopeHash and base at the merged state so the
+    // next sync cleanly reconciles the reverted doc as a deliberate local change.
+    const state = await loadState();
+    await updateStatus(state, { result: 'Reverted last sync merge.' });
+    return { ok: true, message: 'Reverted last sync merge.' };
+  };
 
   const mirrorToWebDav = async (
     state: SyncState,
@@ -264,6 +283,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
               });
               return { ok: false, code: 'error', message: msg };
             }
+            pendingUndo = { preMergeDoc: structuredClone(preMerge), at: new Date(now).toISOString() };
             deps.onUndoAvailable?.(preMerge, report);
           }
           // Fast-forward without bumping generation when local had no changes vs base.
@@ -386,6 +406,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       if (!saved) {
         return { ok: false, code: 'error', message: 'Could not save merged document locally.' };
       }
+      pendingUndo = { preMergeDoc: structuredClone(preMerge), at: new Date(now).toISOString() };
       deps.onUndoAvailable?.(preMerge, applied.report);
     }
     const nextState: SyncState = {
@@ -515,6 +536,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
               });
               return { ok: false, code: 'error', message: msg };
             }
+            pendingUndo = { preMergeDoc: structuredClone(preMerge), at: new Date(now).toISOString() };
             deps.onUndoAvailable?.(preMerge, report);
           }
           if (!localDirty && !divergedSameGen) {
@@ -692,6 +714,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     reencryptActiveTarget,
     exportManualEnvelope,
     importManualEnvelope,
+    canUndo,
+    undoLastMerge,
     scheduleAutoSync,
     cancelScheduledSync,
   };

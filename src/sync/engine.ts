@@ -1,5 +1,6 @@
 import type { Doc } from '../types';
-import { decryptSyncEnvelope, encryptSyncPayload, parseEnvelopeShape } from './crypto';
+import { decryptSyncEnvelope, encryptSyncPayload, parseEnvelopeShape, utf8ByteLength } from './crypto';
+import { SYNC_MAX_ENVELOPE_BYTES } from './types';
 import {
   buildSyncPayload,
   canonicalStringify,
@@ -32,6 +33,9 @@ export async function packSyncEnvelope(
     deviceId: doc.deviceId,
   });
   const envelopeText = JSON.stringify(envelope, null, 2);
+  if (utf8ByteLength(envelopeText) > SYNC_MAX_ENVELOPE_BYTES) {
+    throw new Error('Encrypted sync envelope exceeds the 16 MB limit. Reduce large custom icons and try again.');
+  }
   const envelopeHash = await sha256Hex(envelopeText);
   return { envelopeText, envelopeHash, generation, orderKeys: payload.orderKeys };
 }

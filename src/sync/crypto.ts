@@ -220,6 +220,35 @@ export async function decryptSyncEnvelope(
   if (!shape.ok) return shape;
   const env = shape.envelope;
 
+  let vaultSaltBytes: Uint8Array;
+  let envelopeSalt: Uint8Array;
+  let iv: Uint8Array;
+  let ciphertext: Uint8Array;
+  try {
+    vaultSaltBytes = decodeBase64(env.kdf.vaultSalt);
+    envelopeSalt = decodeBase64(env.salt);
+    iv = decodeBase64(env.iv);
+    ciphertext = decodeBase64(env.ciphertext);
+  } catch {
+    return {
+      ok: false,
+      code: 'corrupted',
+      error: 'Sync envelope is corrupted (invalid encoding or header length).',
+    };
+  }
+  if (
+    vaultSaltBytes.byteLength !== 16 ||
+    envelopeSalt.byteLength !== 16 ||
+    iv.byteLength !== 12 ||
+    ciphertext.byteLength < 16
+  ) {
+    return {
+      ok: false,
+      code: 'corrupted',
+      error: 'Sync envelope is corrupted (invalid encoding or header length).',
+    };
+  }
+
   let keyMaterial: SyncKeyMaterial | null = null;
   if (
     resolver.keyMaterial &&
@@ -229,8 +258,7 @@ export async function decryptSyncEnvelope(
     keyMaterial = resolver.keyMaterial;
   } else if (typeof resolver.passphrase === 'string' && resolver.passphrase.length > 0) {
     try {
-      const saltBytes = decodeBase64(env.kdf.vaultSalt);
-      keyMaterial = await deriveMasterKey(resolver.passphrase, saltBytes, env.kdf.iterations);
+      keyMaterial = await deriveMasterKey(resolver.passphrase, vaultSaltBytes, env.kdf.iterations);
     } catch {
       return { ok: false, code: 'corrupted', error: 'Sync envelope salt could not be decoded.' };
     }
@@ -244,9 +272,6 @@ export async function decryptSyncEnvelope(
 
   try {
     const masterKeyBytes = decodeBase64(keyMaterial.masterKeyB64);
-    const envelopeSalt = decodeBase64(env.salt);
-    const iv = decodeBase64(env.iv);
-    const ciphertext = decodeBase64(env.ciphertext);
     const aesKey = await deriveEnvelopeKey(masterKeyBytes, envelopeSalt);
     const aad = buildEnvelopeAad(env.formatVersion, env.generation);
     const plainBytes = await crypto.subtle.decrypt(

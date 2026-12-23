@@ -1006,10 +1006,13 @@ export async function boot(): Promise<void> {
             return false;
           }
         },
-        onUndoAvailable: (prevDoc) => {
+        onUndoAvailable: () => {
           showUndoToast('Sync merged changes', async () => {
-            await store.replace(prevDoc);
-            rerender();
+            if (!syncCoordinator) return;
+            const res = await syncCoordinator.undoLastMerge();
+            const { toast } = await import('./ui/dom');
+            toast(res.message);
+            if (res.ok) rerender();
           });
         },
       });

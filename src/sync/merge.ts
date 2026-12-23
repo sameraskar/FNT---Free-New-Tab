@@ -26,7 +26,8 @@ export async function hasLocalChangesSinceBase(
     canonicalStringify(current.todos) !== canonicalStringify(base.todos) ||
     canonicalStringify(current.notes) !== canonicalStringify(base.notes) ||
     canonicalStringify(current.orderKeys) !== canonicalStringify(base.orderKeys) ||
-    current.settingsHash !== base.settingsHash
+    current.settingsHash !== base.settingsHash ||
+    (base.weatherCitiesHash !== undefined && current.weatherCitiesHash !== base.weatherCitiesHash)
   );
 }
 
@@ -70,6 +71,7 @@ export async function computeBaseSnapshot(
     notes,
     orderKeys: ensureOrderKeys(doc, orderKeys),
     settingsHash: await hashObj(syncSettingsShape(doc.settings)),
+    weatherCitiesHash: await hashObj(doc.weatherCities),
   };
 }
 
@@ -121,6 +123,7 @@ function mergeEntityCollection<T extends { id: string; updatedAt: number; positi
   baseOrder: Record<string, string>,
   report: MergeReport,
   nextTombstones: Tombstone[],
+  now: number,
 ): EntityMergeResult<T> {
   const localById = new Map(localItems.map((e) => [e.id, e]));
   const remoteById = new Map(remoteItems.map((e) => [e.id, e]));
@@ -152,9 +155,10 @@ function mergeEntityCollection<T extends { id: string; updatedAt: number; positi
           nextTombstones.push(tomb);
           continue;
         }
-        // Local edit is strictly newer than tombstone -> keep local edit, remove tombstone.
+        // Local edit is strictly newer than tombstone -> keep local edit, retain tombstone for older copies.
         out.push(structuredClone(local));
         if (localOrder[id]) outOrder[id] = localOrder[id];
+        nextTombstones.push(tomb);
         continue;
       }
       if (baseHash !== undefined) {
@@ -162,7 +166,7 @@ function mergeEntityCollection<T extends { id: string; updatedAt: number; positi
         const remoteDeletedAt = 0;
         if (localHashes[id] === baseHash && remoteDeletedAt === 0) {
           report.deleted += 1;
-          nextTombstones.push({ id, kind, deletedAt: Date.now() });
+          nextTombstones.push({ id, kind, deletedAt: now });
           continue;
         }
       }
@@ -178,15 +182,16 @@ function mergeEntityCollection<T extends { id: string; updatedAt: number; positi
           nextTombstones.push(tomb);
           continue;
         }
-        // Remote edit is strictly newer than tombstone -> accept remote edit.
+        // Remote edit is strictly newer than tombstone -> accept remote edit, retain tombstone.
         out.push(structuredClone(remote));
         if (remoteOrder[id]) outOrder[id] = remoteOrder[id];
+        nextTombstones.push(tomb);
         report.added += 1;
         continue;
       }
       if (baseHash !== undefined && remoteHashes[id] === baseHash) {
         // Existed at base and was deleted locally; keep deleted.
-        nextTombstones.push({ id, kind, deletedAt: Date.now() });
+        nextTombstones.push({ id, kind, deletedAt: now });
         continue;
       }
       out.push(structuredClone(remote));
@@ -198,8 +203,8 @@ function mergeEntityCollection<T extends { id: string; updatedAt: number; positi
     // Both exist locally and remotely
     const l = local!;
     const r = remote!;
-    // Even if both objects exist, a strictly newer tombstone wins over both.
-    if (tomb && tomb.deletedAt > l.updatedAt && tomb.deletedAt > r.updatedAt) {
+    // Even if both objects exist, a tombstone at or newer than both wins.
+    if (tomb && tomb.deletedAt >= l.updatedAt && tomb.deletedAt >= r.updatedAt) {
       report.deleted += 1;
       nextTombstones.push(tomb);
       continue;
@@ -359,6 +364,7 @@ export async function mergeDocuments(
     baseOrderKeys.folders,
     report,
     nextTombstones,
+    now,
   );
   sortByOrderKey(mergedFolders.items, mergedFolders.orderKeys);
   const validFolderIds = new Set(mergedFolders.items.map((f) => f.id));
@@ -377,6 +383,7 @@ export async function mergeDocuments(
     baseOrderKeys.dials,
     report,
     nextTombstones,
+    now,
   );
   for (const d of mergedDials.items) {
     if (d.folderId && !validFolderIds.has(d.folderId)) d.folderId = null;
@@ -409,6 +416,7 @@ export async function mergeDocuments(
     baseOrderKeys.todos,
     report,
     nextTombstones,
+    now,
   );
   sortByOrderKey(mergedTodos.items, mergedTodos.orderKeys);
 
@@ -426,6 +434,7 @@ export async function mergeDocuments(
     {},
     report,
     nextTombstones,
+    now,
   );
   mergedNotes.items.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
 
@@ -464,10 +473,16 @@ export async function mergeDocuments(
   }
 
   // Merge weather cities by id.
+  const localCitiesHash = await hashObj(local.weatherCities);
   const cityMap = new Map(local.weatherCities.map((c) => [c.id, c]));
+  let weatherCitiesAdded = 0;
   for (const c of remote.weatherCities) {
-    if (!cityMap.has(c.id)) cityMap.set(c.id, structuredClone(c));
+    if (!cityMap.has(c.id)) {
+      cityMap.set(c.id, structuredClone(c));
+      weatherCitiesAdded += 1;
+    }
   }
+  if (weatherCitiesAdded > 0) report.added += weatherCitiesAdded;
 
   const nextDoc: Doc = {
     schemaVersion: local.schemaVersion,
@@ -507,10 +522,12 @@ export async function mergeDocuments(
     n: hashMapFor(safeDoc.notes, (n) => `${n.id}:${n.updatedAt}`),
     s: await hashObj(syncSettingsShape(safeDoc.settings)),
   });
+  const afterCitiesHash = await hashObj(safeDoc.weatherCities);
   const changed =
     report.added > 0 ||
     report.updated > 0 ||
     report.deleted > 0 ||
+    localCitiesHash !== afterCitiesHash ||
     canonicalStringify(localOrderKeys) !== canonicalStringify(ensureOrderKeys(safeDoc, finalOrderKeys)) ||
     localCmpHash !== afterCmpHash && (
       local.dials.length !== safeDoc.dials.length ||

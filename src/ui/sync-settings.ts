@@ -569,6 +569,19 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           ? el('div', { class: 'error', role: 'alert', text: inlineSyncError })
           : null),
       el('div', { class: 'control' },
+        coordinator.canUndo()
+          ? el('button', {
+              class: 'btn',
+              type: 'button',
+              text: 'Undo last merge',
+              onclick: async () => {
+                const res = await coordinator.undoLastMerge();
+                toast(res.message);
+                if (res.ok) ctx.rerenderAll();
+                await render();
+              },
+            })
+          : null,
         lastReport
           ? el('button', {
               class: 'btn',

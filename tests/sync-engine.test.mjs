@@ -371,3 +371,107 @@ test('F-06: vaultSalt mismatch returns error when key does not match envelope sa
   assert.equal(withPass.ok, true);
   assert.equal(withPass.keyMaterial.vaultSalt, key1.vaultSalt);
 });
+
+test('F-08: weatherCities triggers changed=true, delete-vs-edit retains tombstone, and deterministic now is used', async () => {
+  const baseDoc = createDefaultDoc(false);
+  const d = addDial(baseDoc, 'https://dve.example/', 'DVE');
+  d.createdAt = 1000;
+  d.updatedAt = 1000;
+  const baseSnap = await computeBaseSnapshot(baseDoc, 1, ensureOrderKeys(baseDoc));
+
+  // Remote adds only a weather city.
+  const local1 = structuredClone(baseDoc);
+  const remote1 = structuredClone(baseDoc);
+  remote1.weatherCities.push({ id: 'city-1', name: 'Cairo', latitude: 30.04, longitude: 31.23 });
+  const m1 = await mergeDocuments(local1, remote1, baseSnap, { now: 5000 });
+  assert.equal(m1.changed, true, 'added weather city marks changed=true');
+  assert.equal(m1.doc.weatherCities.length, 1);
+
+  // Delete vs edit where newer local edit wins: tombstone retained for older copies.
+  const local2 = structuredClone(baseDoc);
+  local2.dials[0].title = 'KeptNewer';
+  local2.dials[0].updatedAt = 4000;
+  const remote2 = structuredClone(baseDoc);
+  deleteDial(remote2, d.id, 2000);
+  const m2 = await mergeDocuments(local2, remote2, baseSnap, { now: 9999 });
+  assert.equal(m2.doc.dials[0].title, 'KeptNewer');
+  assert.ok(m2.doc.tombstones.some((t) => t.kind === 'dial' && t.id === d.id && t.deletedAt === 2000), 'tombstone retained on delete-vs-edit');
+
+  // Implicit delete (vanished remotely without explicit tombstone) uses deterministic `now`.
+  const local3 = structuredClone(baseDoc);
+  const remote3 = structuredClone(baseDoc);
+  remote3.dials = [];
+  const fixedNow = Date.now() - 1000;
+  const m3 = await mergeDocuments(local3, remote3, baseSnap, { now: fixedNow });
+  assert.equal(m3.doc.dials.length, 0);
+  assert.equal(m3.doc.tombstones[0].deletedAt, fixedNow, 'implicit tombstone uses passed now');
+});
+
+test('F-08: packSyncEnvelope rejects outbound envelope over 16 MB before writing', async () => {
+  const key = await getKeyMaterial();
+  const huge = createDefaultDoc(false);
+  // Notes are not capped by icon cap; create enough text to push ciphertext over 16 MB base64 (~13 MB raw).
+  huge.notes.push({ id: 'n-huge', title: 'Huge', body: 'A'.repeat(13 * 1024 * 1024), updatedAt: 1000 });
+  await assert.rejects(() => packSyncEnvelope(huge, createEmptySyncState(), key), /16 MB/);
+});
+
+test('F-09: undoLastMerge restores pre-merge doc and keeps sync state consistent for follow-up sync', async () => {
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const key = await getKeyMaterial();
+  let docA = createDefaultDoc(false);
+  addDial(docA, 'https://a.example/', 'A');
+  let stateA = { ...createEmptySyncState(), fileEnabled: true };
+  let content = '';
+  const handle = {
+    name: 'sync.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return new File([content], 'sync.json', { type: 'application/json' }); },
+    async createWritable() {
+      let buf = '';
+      return {
+        async write(data) { buf = String(data); },
+        async close() { content = buf; },
+      };
+    },
+  };
+
+  const coord = createSyncCoordinator({
+    getDoc: () => docA,
+    replaceDoc: async (next) => { docA = next; return true; },
+    getHandle: async () => handle,
+    loadState: async () => stateA,
+    saveState: async (next) => { stateA = next; },
+    getKeyMaterial: async () => key,
+  });
+
+  // Put a remote envelope with A + B into the file.
+  const docRemote = structuredClone(docA);
+  addDial(docRemote, 'https://b.example/', 'B');
+  content = (await packSyncEnvelope(docRemote, createEmptySyncState(), key)).envelopeText;
+
+  const merged = await coord.runFileSync(key, 'file');
+  assert.equal(merged.ok, true);
+  assert.equal(merged.changed, true);
+  assert.equal(coord.canUndo(), true);
+  assert.ok(docA.dials.some((d) => d.title === 'B'));
+
+  const undone = await coord.undoLastMerge();
+  assert.equal(undone.ok, true);
+  assert.equal(coord.canUndo(), false);
+  assert.equal(docA.dials.some((d) => d.title === 'B'), false, 'Undo removed merged dial B');
+  assert.match(stateA.status.result, /Reverted/i);
+});
+
+test('F-10: corrupted IV length and invalid base64 ciphertext report code corrupted distinct from wrong-passphrase', async () => {
+  const key = await getKeyMaterial();
+  const env = await encryptSyncPayload('{"ok":1}', key, { generation: 1, deviceId: 'dev-a' });
+
+  const shortIv = await decryptSyncEnvelope(JSON.stringify({ ...env, iv: 'AAAA' }), { keyMaterial: key });
+  assert.equal(shortIv.ok, false);
+  assert.equal(shortIv.code, 'corrupted');
+
+  const badB64 = await decryptSyncEnvelope(JSON.stringify({ ...env, ciphertext: '%%%NOT-BASE64%%%' }), { keyMaterial: key });
+  assert.equal(badB64.ok, false);
+  assert.equal(badB64.code, 'corrupted');
+});

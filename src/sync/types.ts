@@ -75,6 +75,7 @@ export interface SyncBaseSnapshot {
   notes: Record<string, string>;
   orderKeys: SyncOrderKeys;
   settingsHash: string;
+  weatherCitiesHash?: string;
 }
 
 export interface SyncConflict {
