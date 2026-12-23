@@ -4,11 +4,30 @@ import { validateDoc } from '../data/doc';
 import { canonicalStringify, ensureOrderKeys, sha256Hex } from './payload';
 import type { MergeReport, SyncBaseSnapshot, SyncConflict, SyncOrderKeys } from './types';
 
-function entityCompareShape<T extends { position?: number }>(entity: T): unknown {
+function entityCompareShape<T extends { position?: number; iconThumb?: string }>(entity: T): unknown {
   const copy = structuredClone(entity) as Record<string, unknown>;
   // Order is compared via orderKeys, not array position.
+  // iconThumb is a device-local snapshot cache stripped from sync payloads.
   delete copy.position;
+  delete copy.iconThumb;
   return copy;
+}
+
+export async function hasLocalChangesSinceBase(
+  doc: Doc,
+  base: SyncBaseSnapshot | null,
+  localOrderKeys?: SyncOrderKeys,
+): Promise<boolean> {
+  if (!base) return true;
+  const current = await computeBaseSnapshot(doc, base.generation, localOrderKeys);
+  return (
+    canonicalStringify(current.dials) !== canonicalStringify(base.dials) ||
+    canonicalStringify(current.folders) !== canonicalStringify(base.folders) ||
+    canonicalStringify(current.todos) !== canonicalStringify(base.todos) ||
+    canonicalStringify(current.notes) !== canonicalStringify(base.notes) ||
+    canonicalStringify(current.orderKeys) !== canonicalStringify(base.orderKeys) ||
+    current.settingsHash !== base.settingsHash
+  );
 }
 
 function hashMapFor<T extends { id: string }>(items: ReadonlyArray<T>, syncFn: (e: T) => string): Record<string, string> {
@@ -238,6 +257,16 @@ function mergeEntityCollection<T extends { id: string; updatedAt: number; positi
 
     const mergedKey = mergeOrderKey(id, localOrder[id], remoteOrder[id], baseOrder[id], preferRemoteOrder);
     if (mergedKey) outOrder[id] = mergedKey;
+    // Preserve device-local iconThumb when the winning remote dial has the same iconData.
+    if (
+      preferRemoteOrder &&
+      kind === 'dial' &&
+      (l as unknown as Dial).iconThumb &&
+      !(winner as unknown as Dial).iconThumb &&
+      (l as unknown as Dial).iconData === (winner as unknown as Dial).iconData
+    ) {
+      (winner as unknown as Dial).iconThumb = (l as unknown as Dial).iconThumb;
+    }
     out.push(winner);
   }
 

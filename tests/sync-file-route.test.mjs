@@ -63,8 +63,9 @@ test('inspectSyncFileText catches partial writes and same-generation conflict co
   assert.equal(ok.kind, 'valid-envelope');
   assert.equal(ok.generation, 1);
 
-  const conflictCopy = await inspectSyncFileText(envB.envelopeText, 1, hashA);
-  assert.equal(conflictCopy.kind, 'conflict-copy');
+  const diverged = await inspectSyncFileText(envB.envelopeText, 1, hashA);
+  assert.equal(diverged.kind, 'valid-envelope');
+  assert.equal(diverged.divergedSameGeneration, true);
 });
 
 test('sync coordinator handles initial write, permission loss reconnect state, partial refusal, merge and undo', async () => {
@@ -181,4 +182,65 @@ test('remembered key stores derived material only and clears cleanly', async () 
   await clearRememberedSyncKey();
   const after = await loadRememberedSyncKey();
   assert.equal(after, null);
+});
+
+test('F-04 and F-14: no-op sync skips write/generation bump, and concurrent offline edits at same generation merge cleanly', async () => {
+  const key = await getKey();
+  let docA = createDefaultDoc(false);
+  addDial(docA, 'https://shared.example/', 'Shared');
+  let stateA = { ...createEmptySyncState(), fileEnabled: true };
+  let writes = 0;
+  let content = '';
+  const handle = {
+    name: 'sync.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return new File([content], 'sync.json', { type: 'application/json' }); },
+    async createWritable() {
+      let buf = '';
+      return {
+        async write(data) { buf = String(data); },
+        async close() { writes += 1; content = buf; },
+      };
+    },
+  };
+
+  const coordA = createSyncCoordinator({
+    getDoc: () => docA,
+    replaceDoc: async (next) => { docA = next; return true; },
+    getHandle: async () => handle,
+    loadState: async () => stateA,
+    saveState: async (next) => { stateA = next; },
+    getKeyMaterial: async () => key,
+  });
+
+  // Initial sync writes gen 1.
+  const s1 = await coordA.runFileSync(key, 'file');
+  assert.equal(s1.ok, true);
+  assert.equal(writes, 1);
+  assert.equal(stateA.lastGeneration, 1);
+
+  // F-14: immediate second sync with no changes writes nothing and does not bump generation.
+  const s2 = await coordA.runFileSync(key, 'file');
+  assert.equal(s2.ok, true);
+  assert.equal(s2.changed, false);
+  assert.equal(writes, 1, 'no-op sync performed zero writes');
+  assert.equal(stateA.lastGeneration, 1, 'no-op sync did not bump generation');
+
+  // F-04: simulate concurrent offline edits from gen 1 -> both write gen 2 envelopes.
+  let docB = structuredClone(docA);
+  let stateB = structuredClone(stateA);
+  addDial(docA, 'https://offline-a.example/', 'OfflineA');
+  addDial(docB, 'https://offline-b.example/', 'OfflineB');
+  const packedB = await packSyncEnvelope(docB, stateB, key);
+  content = packedB.envelopeText; // Device B landed gen 2 in the shared folder first.
+  assert.equal(packedB.generation, 2);
+
+  // Device A syncs local OfflineA against remote gen 2 OfflineB: must merge and write gen 3 (no conflict-copy deadlock).
+  const s3 = await coordA.runFileSync(key, 'file');
+  assert.equal(s3.ok, true);
+  assert.equal(s3.changed, true);
+  assert.ok(docA.dials.some((d) => d.title === 'OfflineA'), 'kept local offline dial');
+  assert.ok(docA.dials.some((d) => d.title === 'OfflineB'), 'merged remote offline dial');
+  assert.equal(stateA.lastGeneration, 3, 'advanced cleanly to generation 3');
 });

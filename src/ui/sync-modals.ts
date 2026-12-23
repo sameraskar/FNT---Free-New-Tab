@@ -139,7 +139,7 @@ export interface UnlockPassphraseResult {
   rememberOnDevice: boolean;
 }
 
-export function openUnlockPassphraseDialog(): Promise<UnlockPassphraseResult | null> {
+export function openUnlockPassphraseDialog(opts: { note?: string } = {}): Promise<UnlockPassphraseResult | null> {
   return new Promise((resolve) => {
     let settled = false;
     const done = (value: UnlockPassphraseResult | null) => {
@@ -151,7 +151,7 @@ export function openUnlockPassphraseDialog(): Promise<UnlockPassphraseResult | n
     const warning = el('p', {
       class: 'sync-warning-box',
       role: 'note',
-      text: 'Enter the sync passphrase you created. Free New Tab never sees it and cannot recover it if lost.',
+      text: opts.note ?? 'Enter the sync passphrase you created. Free New Tab never sees it and cannot recover it if lost.',
     });
     const input = el('input', {
       class: 'input',

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDefaultDoc } from '../.test-build/data/defaults.js';
-import { addDial, deleteDial, deleteNote, addNote } from '../.test-build/data/ops.js';
+import { addDial, deleteDial, deleteNote, addNote, reorderRootDial } from '../.test-build/data/ops.js';
 import {
   buildRecoveryNoteText,
   checkPassphraseStrength,
@@ -256,4 +256,118 @@ test('applyRemoteEnvelope rejects replayed older generation envelope', async () 
   const replay = await applyRemoteEnvelope(packedOld.envelopeText, doc, stateGen5, { keyMaterial });
   assert.equal(replay.ok, false);
   assert.equal(replay.code, 'replay');
+});
+
+test('F-02: local reorderRootDial updates orderKeys through packSyncEnvelope and merges onto another device', async () => {
+  const keyMaterial = await getKeyMaterial();
+  const baseDoc = createDefaultDoc(false);
+  const a = addDial(baseDoc, 'https://a.example/', 'A');
+  const b = addDial(baseDoc, 'https://b.example/', 'B');
+  const c = addDial(baseDoc, 'https://c.example/', 'C');
+  for (const d of baseDoc.dials) { d.createdAt = 1000; d.updatedAt = 1000; }
+
+  const baseState0 = createEmptySyncState();
+  const packedBase = await packSyncEnvelope(baseDoc, baseState0, keyMaterial);
+  const baseSnap = await computeBaseSnapshot(baseDoc, packedBase.generation, packedBase.orderKeys);
+  const syncedState = {
+    ...createEmptySyncState(),
+    lastGeneration: packedBase.generation,
+    lastEnvelopeHash: packedBase.envelopeHash,
+    base: baseSnap,
+  };
+
+  // Device A reorders C to index 0 using the real UI op (no manual orderKeys edits).
+  const devA = structuredClone(baseDoc);
+  reorderRootDial(devA, c.id, 0);
+  const packedA = await packSyncEnvelope(devA, syncedState, keyMaterial);
+
+  // Device B applies Device A's envelope and must get [C, A, B].
+  const devB = structuredClone(baseDoc);
+  const applied = await applyRemoteEnvelope(packedA.envelopeText, devB, syncedState, { keyMaterial });
+  assert.equal(applied.ok, true);
+  const orderB = applied.doc.dials.sort((x, y) => x.position - y.position).map((d) => d.id);
+  assert.deepEqual(orderB, [c.id, a.id, b.id], 'Device B adopted local reorder from Device A');
+
+  // Concurrent reorder: Device A moves C to front, Device B moves B to title Edit.
+  const devB2 = structuredClone(baseDoc);
+  const bEdit = devB2.dials.find((d) => d.id === b.id);
+  bEdit.title = 'B-edited';
+  bEdit.updatedAt = Date.now() + 50;
+  const mergedBoth = await applyRemoteEnvelope(packedA.envelopeText, devB2, syncedState, { keyMaterial });
+  assert.equal(mergedBoth.ok, true);
+  assert.equal(mergedBoth.doc.dials.find((d) => d.id === b.id).title, 'B-edited');
+  const mergedOrder = mergedBoth.doc.dials.sort((x, y) => x.position - y.position).map((d) => d.id);
+  assert.equal(mergedOrder[0], c.id, 'C stayed moved to front during concurrent edit');
+});
+
+test('F-03: stripped iconThumb does not cause phantom updates or conflicts on merge', async () => {
+  const icon = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const local = createDefaultDoc(false);
+  const d = addDial(local, 'https://icon.example/', 'IconDial');
+  d.iconType = 'upload';
+  d.iconData = icon;
+  d.iconThumb = icon;
+  d.createdAt = 1000;
+  d.updatedAt = 1000;
+
+  const baseSnap = await computeBaseSnapshot(local, 1, ensureOrderKeys(local));
+  const payload = await buildSyncPayload(local, baseSnap.orderKeys);
+  assert.equal(payload.doc.dials[0].iconThumb, undefined, 'payload strips iconThumb');
+
+  const hydrated = await hydrateAndValidateSyncPayload(payload);
+  assert.equal(hydrated.ok, true);
+
+  const merged = await mergeDocuments(local, hydrated.doc, baseSnap, {
+    localOrderKeys: baseSnap.orderKeys,
+    remoteOrderKeys: hydrated.orderKeys,
+    now: 2000,
+  });
+  assert.equal(merged.report.updated, 0, 'no phantom update from missing iconThumb');
+  assert.equal(merged.report.conflicts.length, 0, 'no spurious conflict from missing iconThumb');
+  assert.equal(merged.changed, false, 'identical dial with local iconThumb reports unchanged');
+  assert.equal(merged.doc.dials[0].iconThumb, icon, 'local iconThumb preserved');
+});
+
+test('F-05: applyRemoteEnvelope explicitly handles allowSameGeneration=false vs true', async () => {
+  const keyMaterial = await getKeyMaterial();
+  const docA = createDefaultDoc(false);
+  addDial(docA, 'https://a.example/', 'A');
+  const docB = structuredClone(docA);
+  addDial(docB, 'https://b.example/', 'B');
+
+  const envA = await packSyncEnvelope(docA, createEmptySyncState(), keyMaterial);
+  const envB = await packSyncEnvelope(docB, createEmptySyncState(), keyMaterial);
+
+  const state = {
+    ...createEmptySyncState(),
+    lastGeneration: 1,
+    lastEnvelopeHash: envA.envelopeHash,
+    base: await computeBaseSnapshot(docA, 1, envA.orderKeys),
+  };
+
+  const blocked = await applyRemoteEnvelope(envB.envelopeText, docA, state, { keyMaterial }, { allowSameGeneration: false });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, 'same-generation-conflict');
+
+  const allowed = await applyRemoteEnvelope(envB.envelopeText, docA, state, { keyMaterial }, { allowSameGeneration: true });
+  assert.equal(allowed.ok, true);
+  assert.ok(allowed.doc.dials.some((d) => d.title === 'B'));
+});
+
+test('F-06: vaultSalt mismatch returns error when key does not match envelope salt, passphrase unlocks cleanly', async () => {
+  const key1 = await deriveMasterKey(PASSPHRASE);
+  const key2 = await deriveMasterKey(PASSPHRASE);
+  assert.notEqual(key1.vaultSalt, key2.vaultSalt);
+
+  const doc = createDefaultDoc(false);
+  addDial(doc, 'https://salt.example/', 'Salt');
+  const packed = await packSyncEnvelope(doc, createEmptySyncState(), key1);
+
+  const withWrongSalt = await applyRemoteEnvelope(packed.envelopeText, doc, createEmptySyncState(), { keyMaterial: key2 });
+  assert.equal(withWrongSalt.ok, false);
+  assert.equal(withWrongSalt.code, 'wrong-passphrase');
+
+  const withPass = await applyRemoteEnvelope(packed.envelopeText, doc, createEmptySyncState(), { passphrase: PASSPHRASE });
+  assert.equal(withPass.ok, true);
+  assert.equal(withPass.keyMaterial.vaultSalt, key1.vaultSalt);
 });

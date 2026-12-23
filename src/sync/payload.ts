@@ -79,6 +79,103 @@ export function ensureOrderKeys(doc: Doc, existing?: SyncOrderKeys): SyncOrderKe
   return out;
 }
 
+/**
+ * Reconciles lexicographic order keys with each group's current array `position`.
+ * Keeps existing base keys for the longest strictly increasing subsequence of
+ * items (so untouched items keep their keys during concurrent reorders) and
+ * assigns midpoint keys only to newly added or locally moved items.
+ */
+function reconcileGroupOrderKeys<T extends { id: string; position: number }>(
+  items: ReadonlyArray<T>,
+  baseMap: Record<string, string> | undefined,
+  out: Record<string, string>,
+): void {
+  const sorted = [...items].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
+  if (sorted.length === 0) return;
+
+  // Positions inside `sorted` that already have a base order key.
+  const keyedIndices: number[] = [];
+  const keyedVals: string[] = [];
+  for (let i = 0; i < sorted.length; i += 1) {
+    const k = baseMap?.[sorted[i].id];
+    if (typeof k === 'string' && k.length > 0) {
+      keyedIndices.push(i);
+      keyedVals.push(k);
+    }
+  }
+
+  // Strictly increasing LIS over keyedVals (by ASCII code-unit order).
+  const inLis = new Set<number>();
+  if (keyedVals.length > 0) {
+    const len = keyedVals.length;
+    const dp = new Array<number>(len).fill(1);
+    const prev = new Array<number>(len).fill(-1);
+    let bestIdx = 0;
+    for (let i = 1; i < len; i += 1) {
+      for (let j = 0; j < i; j += 1) {
+        if (keyedVals[j] < keyedVals[i] && dp[j] + 1 > dp[i]) {
+          dp[i] = dp[j] + 1;
+          prev[i] = j;
+        }
+      }
+      if (dp[i] > dp[bestIdx]) bestIdx = i;
+    }
+    let cur = bestIdx;
+    while (cur >= 0) {
+      inLis.add(keyedIndices[cur]);
+      cur = prev[cur];
+    }
+  }
+
+  // Precompute the anchor key for each position in `sorted`.
+  const assigned = new Array<string>(sorted.length);
+  for (const idx of inLis) {
+    assigned[idx] = baseMap![sorted[idx].id];
+  }
+
+  let i = 0;
+  while (i < sorted.length) {
+    if (assigned[i]) {
+      out[sorted[i].id] = assigned[i];
+      i += 1;
+      continue;
+    }
+    let j = i;
+    while (j < sorted.length && !assigned[j]) j += 1;
+    let leftKey = i > 0 ? assigned[i - 1] : '';
+    const rightKey = j < sorted.length ? assigned[j] : '';
+    for (let k = i; k < j; k += 1) {
+      const nextKey = !leftKey && !rightKey ? makeOrderKey(k) : midpointOrderKey(leftKey, rightKey);
+      assigned[k] = nextKey;
+      out[sorted[k].id] = nextKey;
+      leftKey = nextKey;
+    }
+    i = j;
+  }
+}
+
+export function reconcileOrderKeys(doc: Doc, baseOrderKeys?: SyncOrderKeys): SyncOrderKeys {
+  const out: SyncOrderKeys = {
+    dials: {},
+    folders: {},
+    todos: {},
+  };
+
+  const dialGroups = new Map<string, Dial[]>();
+  for (const d of doc.dials) {
+    const g = d.folderId ?? '__root__';
+    const arr = dialGroups.get(g) ?? [];
+    arr.push(d);
+    dialGroups.set(g, arr);
+  }
+  for (const group of dialGroups.values()) {
+    reconcileGroupOrderKeys(group, baseOrderKeys?.dials, out.dials);
+  }
+  reconcileGroupOrderKeys(doc.folders, baseOrderKeys?.folders, out.folders);
+  reconcileGroupOrderKeys(doc.todos, baseOrderKeys?.todos, out.todos);
+  return out;
+}
+
 /** Computes a lexicographic order key strictly between `before` and `after`. */
 export function midpointOrderKey(before?: string, after?: string): string {
   const a = before ?? '';

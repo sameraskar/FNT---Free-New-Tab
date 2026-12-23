@@ -8,8 +8,8 @@ import {
   writeSyncFileAtomic,
   type SyncFileHandleLike,
 } from './file-route';
-import { sha256Hex } from './payload';
-import { computeBaseSnapshot } from './merge';
+import { reconcileOrderKeys, sha256Hex } from './payload';
+import { computeBaseSnapshot, hasLocalChangesSinceBase } from './merge';
 import { loadRememberedSyncKey, loadSyncState, saveSyncState } from './state';
 import type { MergeReport, SyncKeyMaterial, SyncState } from './types';
 import { loadWebDavConfig, webdavGet, webdavPut, type WebDavConfig } from './webdav';
@@ -202,11 +202,34 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       let nextState = structuredClone(state);
       let report: MergeReport | null = null;
       let changed = false;
+      const currentLocalKeys = reconcileOrderKeys(localDoc, state.base?.orderKeys);
+      const localDirty = await hasLocalChangesSinceBase(localDoc, state.base, currentLocalKeys);
 
-      if (check.kind === 'valid-envelope') {
+      if (check.kind === 'empty') {
+        // Empty file: fall through to pack and write initial envelope.
+      } else if (check.kind === 'valid-envelope') {
         const isSameAsLast = state.lastEnvelopeHash !== null && check.hash === state.lastEnvelopeHash;
+        if (isSameAsLast && !localDirty) {
+          const summary = 'Already up to date.';
+          nextState.status = {
+            ...state.status,
+            lastSyncedAt: new Date(now).toISOString(),
+            route: routeLabel,
+            result: summary,
+            needsReconnect: false,
+          };
+          await saveState(nextState);
+          deps.onStatusChange?.(nextState);
+          return { ok: true, code: 'ok', message: summary, report: null, changed: false };
+        }
         if (!isSameAsLast) {
-          const applied = await applyRemoteEnvelope(read.text, localDoc, state, { keyMaterial: key }, { now });
+          const applied = await applyRemoteEnvelope(
+            read.text,
+            localDoc,
+            state,
+            { keyMaterial: key },
+            { now, allowSameGeneration: true },
+          );
           if (!applied.ok) {
             await updateStatus(state, { route: routeLabel, needsReconnect: false, result: applied.error });
             return {
@@ -229,10 +252,32 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             }
             deps.onUndoAvailable?.(preMerge, report);
           }
+          // Fast-forward without bumping generation when local had no changes vs base.
+          if (!localDirty && !check.divergedSameGeneration) {
+            const summary = `Synced: +${report.added} added, ${report.updated} updated, ${report.deleted} deleted${report.conflicts.length ? `, ${report.conflicts.length} conflict(s)` : ''}.`;
+            let backupState: string | null = null;
+            if (nextState.webdavEnabled) {
+              const mirrored = await mirrorToWebDav(nextState, read.text, applied.generation);
+              if (mirrored.etag) nextState.lastEtag = mirrored.etag;
+              backupState = mirrored.ok ? `Backup mirror: ${mirrored.detail}.` : `Backup mirror failed: ${mirrored.detail}`;
+            }
+            nextState.status = {
+              lastSyncedAt: new Date(now).toISOString(),
+              route: routeLabel,
+              result: summary,
+              backupState,
+              needsReconnect: false,
+              lastReport: report,
+            };
+            await saveState(nextState);
+            deps.onStatusChange?.(nextState);
+            return { ok: true, code: 'ok', message: summary, report, changed, envelopeText: read.text };
+          }
         }
       }
 
-      const packed = await packSyncEnvelope(nextDoc, nextState, key, nextState.base?.orderKeys);
+      const nextKeys = report ? nextState.base?.orderKeys : currentLocalKeys;
+      const packed = await packSyncEnvelope(nextDoc, nextState, key, nextKeys);
       await writeSyncFileAtomic(handle, packed.envelopeText);
       const envHash = await sha256Hex(packed.envelopeText);
       nextState.lastGeneration = packed.generation;
@@ -385,6 +430,9 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       let nextState = structuredClone(state);
       let report: MergeReport | null = null;
       let changed = false;
+      const currentLocalKeys = reconcileOrderKeys(localDoc, state.base?.orderKeys);
+      const localDirty = await hasLocalChangesSinceBase(localDoc, state.base, currentLocalKeys);
+      let divergedSameGen = false;
 
       if (!got.empty) {
         const check = await inspectSyncFileText(got.text, state.lastGeneration, state.lastEnvelopeHash);
@@ -397,9 +445,30 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           });
           return { ok: false, code: check.kind, message: msg };
         }
+        divergedSameGen = Boolean(check.divergedSameGeneration);
         const isSameAsLast = state.lastEnvelopeHash !== null && check.hash === state.lastEnvelopeHash;
+        if (isSameAsLast && !localDirty) {
+          const summary = 'Already up to date.';
+          nextState.lastEtag = got.etag ?? state.lastEtag;
+          nextState.status = {
+            ...state.status,
+            lastSyncedAt: new Date(now).toISOString(),
+            route: 'webdav',
+            result: summary,
+            needsReconnect: false,
+          };
+          await saveState(nextState);
+          deps.onStatusChange?.(nextState);
+          return { ok: true, code: 'ok', message: summary, report: null, changed: false };
+        }
         if (!isSameAsLast) {
-          const applied = await applyRemoteEnvelope(got.text, localDoc, state, { keyMaterial: key }, { now });
+          const applied = await applyRemoteEnvelope(
+            got.text,
+            localDoc,
+            state,
+            { keyMaterial: key },
+            { now, allowSameGeneration: true },
+          );
           if (!applied.ok) {
             await updateStatus(state, {
               route: 'webdav',
@@ -430,10 +499,31 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             }
             deps.onUndoAvailable?.(preMerge, report);
           }
+          if (!localDirty && !divergedSameGen) {
+            nextState.lastEtag = got.etag ?? state.lastEtag;
+            let backupState: string | null = null;
+            if (nextState.fileEnabled) {
+              const mirrored = await mirrorToFile(got.text);
+              backupState = mirrored.ok ? `Backup mirror: ${mirrored.detail}.` : `Backup mirror failed: ${mirrored.detail}`;
+            }
+            const summary = `Synced (WebDAV): +${report.added} added, ${report.updated} updated, ${report.deleted} deleted${report.conflicts.length ? `, ${report.conflicts.length} conflict(s)` : ''}.`;
+            nextState.status = {
+              lastSyncedAt: new Date(now).toISOString(),
+              route: 'webdav',
+              result: summary,
+              backupState,
+              needsReconnect: false,
+              lastReport: report,
+            };
+            await saveState(nextState);
+            deps.onStatusChange?.(nextState);
+            return { ok: true, code: 'ok', message: summary, report, changed, envelopeText: got.text };
+          }
         }
       }
 
-      const packed = await packSyncEnvelope(nextDoc, nextState, key, nextState.base?.orderKeys);
+      const nextKeys = report ? nextState.base?.orderKeys : currentLocalKeys;
+      const packed = await packSyncEnvelope(nextDoc, nextState, key, nextKeys);
       const put = await webdavPut(cfg, packed.envelopeText, {
         etag: got.etag,
         expectedGeneration: nextState.lastGeneration,
@@ -502,10 +592,86 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     return { ok: false, code: 'no-file', message: 'Turn on Route 1 (sync file) or Route 2 (WebDAV) first.' };
   };
 
+  const reencryptActiveTarget = async (newKey: SyncKeyMaterial): Promise<SyncRunOutcome> => {
+    if (running) return { ok: false, code: 'error', message: 'A sync is already running.' };
+    running = true;
+    try {
+      const state = await loadState();
+      const doc = deps.getDoc();
+      const now = Date.now();
+      const currentKeys = reconcileOrderKeys(doc, state.base?.orderKeys);
+      const packed = await packSyncEnvelope(doc, state, newKey, currentKeys);
+      let wrotePrimary = false;
+      let nextEtag = state.lastEtag;
+
+      if (state.primaryRoute === 'webdav' && state.webdavEnabled) {
+        const cfg = await getWebDavConfig();
+        if (!cfg) return { ok: false, code: 'error', message: 'WebDAV is not configured.' };
+        const put = await webdavPut(cfg, packed.envelopeText, {
+          etag: state.lastEtag,
+          expectedGeneration: state.lastGeneration,
+          fetchImpl,
+        });
+        if (!put.ok) return { ok: false, code: 'error', message: put.error };
+        nextEtag = put.etag;
+        wrotePrimary = true;
+        if (state.fileEnabled) await mirrorToFile(packed.envelopeText);
+      } else if (state.fileEnabled) {
+        const handle = await getHandle();
+        if (!handle) return { ok: false, code: 'no-file', message: 'No sync file selected.' };
+        const perm = await queryHandlePermission(handle, 'readwrite');
+        if (perm !== 'granted') {
+          return { ok: false, code: 'permission', message: 'Write permission lost. Reconnect the sync file before changing passphrase.' };
+        }
+        await writeSyncFileAtomic(handle, packed.envelopeText);
+        wrotePrimary = true;
+        if (state.webdavEnabled) {
+          const mirrored = await mirrorToWebDav(state, packed.envelopeText, packed.generation);
+          if (mirrored.etag) nextEtag = mirrored.etag;
+        }
+      } else if (state.webdavEnabled) {
+        const cfg = await getWebDavConfig();
+        if (!cfg) return { ok: false, code: 'error', message: 'WebDAV is not configured.' };
+        const put = await webdavPut(cfg, packed.envelopeText, {
+          etag: state.lastEtag,
+          expectedGeneration: state.lastGeneration,
+          fetchImpl,
+        });
+        if (!put.ok) return { ok: false, code: 'error', message: put.error };
+        nextEtag = put.etag;
+        wrotePrimary = true;
+      }
+
+      if (wrotePrimary) {
+        const envHash = await sha256Hex(packed.envelopeText);
+        const nextState: SyncState = {
+          ...state,
+          lastGeneration: packed.generation,
+          lastEnvelopeHash: envHash,
+          lastEtag: nextEtag,
+          base: await computeBaseSnapshot(doc, packed.generation, packed.orderKeys),
+          status: {
+            ...state.status,
+            lastSyncedAt: new Date(now).toISOString(),
+            result: 'Passphrase updated and sync file re-encrypted.',
+          },
+        };
+        await saveState(nextState);
+        deps.onStatusChange?.(nextState);
+      }
+      return { ok: true, code: 'ok', message: 'Passphrase updated and sync file re-encrypted.', envelopeText: packed.envelopeText };
+    } catch (err) {
+      return { ok: false, code: 'error', message: (err as Error).message || 'Could not re-encrypt sync file.' };
+    } finally {
+      running = false;
+    }
+  };
+
   return {
     runFileSync,
     runWebDavSync,
     runSyncNow,
+    reencryptActiveTarget,
     exportManualEnvelope,
     importManualEnvelope,
     scheduleAutoSync,

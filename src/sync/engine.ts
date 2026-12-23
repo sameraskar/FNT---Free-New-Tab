@@ -1,6 +1,12 @@
 import type { Doc } from '../types';
 import { decryptSyncEnvelope, encryptSyncPayload, parseEnvelopeShape } from './crypto';
-import { buildSyncPayload, canonicalStringify, hydrateAndValidateSyncPayload, sha256Hex } from './payload';
+import {
+  buildSyncPayload,
+  canonicalStringify,
+  hydrateAndValidateSyncPayload,
+  reconcileOrderKeys,
+  sha256Hex,
+} from './payload';
 import { computeBaseSnapshot, mergeDocuments } from './merge';
 import type { MergeReport, SyncKeyMaterial, SyncOrderKeys, SyncState } from './types';
 
@@ -18,7 +24,8 @@ export async function packSyncEnvelope(
   orderKeys?: SyncOrderKeys,
 ): Promise<PackSyncResult> {
   const generation = Math.max(0, state.lastGeneration) + 1;
-  const payload = await buildSyncPayload(doc, orderKeys ?? state.base?.orderKeys);
+  const resolvedOrderKeys = orderKeys ?? reconcileOrderKeys(doc, state.base?.orderKeys);
+  const payload = await buildSyncPayload(doc, resolvedOrderKeys);
   const plaintext = canonicalStringify(payload);
   const envelope = await encryptSyncPayload(plaintext, keyMaterial, {
     generation,
@@ -43,7 +50,7 @@ export type ApplyRemoteResult =
   | {
       ok: false;
       error: string;
-      code: 'oversized' | 'malformed' | 'unsupported' | 'wrong-passphrase' | 'corrupted' | 'replay' | 'invalid-payload';
+      code: 'oversized' | 'malformed' | 'unsupported' | 'wrong-passphrase' | 'corrupted' | 'replay' | 'same-generation-conflict' | 'invalid-payload';
     };
 
 export async function applyRemoteEnvelope(
@@ -56,21 +63,27 @@ export async function applyRemoteEnvelope(
   const shape = parseEnvelopeShape(rawText);
   if (!shape.ok) return shape;
 
+  const incomingHash = await sha256Hex(rawText);
   // Reject replayed older envelopes before decrypting or merging.
+  if (shape.envelope.generation < state.lastGeneration) {
+    return {
+      ok: false,
+      code: 'replay',
+      error: `Rejected older sync envelope (generation ${shape.envelope.generation}, expected at least ${state.lastGeneration}).`,
+    };
+  }
+  // Explicit guard when caller disallows merging a diverged same-generation envelope.
   if (
-    shape.envelope.generation < state.lastGeneration ||
-    (!options.allowSameGeneration &&
-      shape.envelope.generation === state.lastGeneration &&
-      state.lastEnvelopeHash !== null &&
-      (await sha256Hex(rawText)) !== state.lastEnvelopeHash)
+    options.allowSameGeneration === false &&
+    shape.envelope.generation === state.lastGeneration &&
+    state.lastEnvelopeHash !== null &&
+    incomingHash !== state.lastEnvelopeHash
   ) {
-    if (shape.envelope.generation < state.lastGeneration) {
-      return {
-        ok: false,
-        code: 'replay',
-        error: `Rejected older sync envelope (generation ${shape.envelope.generation}, expected at least ${state.lastGeneration}).`,
-      };
-    }
+    return {
+      ok: false,
+      code: 'same-generation-conflict',
+      error: `Remote envelope has the same generation (${shape.envelope.generation}) with different contents.`,
+    };
   }
 
   const decrypted = await decryptSyncEnvelope(rawText, resolver);
@@ -92,18 +105,18 @@ export async function applyRemoteEnvelope(
     return { ok: false, code: 'invalid-payload', error: hydrated.error };
   }
 
+  const localOrderKeys = reconcileOrderKeys(localDoc, state.base?.orderKeys);
   const merged = await mergeDocuments(localDoc, hydrated.doc, state.base, {
-    localOrderKeys: state.base?.orderKeys,
+    localOrderKeys,
     remoteOrderKeys: hydrated.orderKeys,
     now: options.now,
   });
 
-  const envelopeHash = await sha256Hex(rawText);
   const nextBase = await computeBaseSnapshot(merged.doc, decrypted.envelope.generation, merged.orderKeys);
   const nextState: SyncState = {
     ...state,
     lastGeneration: Math.max(state.lastGeneration, decrypted.envelope.generation),
-    lastEnvelopeHash: envelopeHash,
+    lastEnvelopeHash: incomingHash,
     base: nextBase,
     status: {
       ...state.status,
@@ -118,7 +131,7 @@ export async function applyRemoteEnvelope(
     report: merged.report,
     changed: merged.changed,
     keyMaterial: decrypted.keyMaterial,
-    envelopeHash,
+    envelopeHash: incomingHash,
     generation: decrypted.envelope.generation,
   };
 }

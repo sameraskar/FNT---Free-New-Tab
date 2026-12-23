@@ -147,13 +147,14 @@ export interface SyncFileCheck {
   kind: 'empty' | 'valid-envelope' | 'partial' | 'conflict-copy';
   hash: string | null;
   generation: number | null;
+  divergedSameGeneration?: boolean;
   reason?: string;
 }
 
 /**
  * Inspects raw text from a sync file before any decrypt/merge attempt.
  * Refuses truncated JSON (partial writes) and flags same-generation hash
- * divergence (conflict copy produced by a cloud drive client).
+ * divergence so the sync engine can safely merge concurrent offline edits.
  */
 export async function inspectSyncFileText(
   text: string,
@@ -195,19 +196,17 @@ export async function inspectSyncFileText(
   }
 
   const hash = await sha256Hex(trimmed);
-  if (
+  const divergedSameGeneration = Boolean(
     lastEnvelopeHash &&
     obj.generation === lastGeneration &&
-    hash !== lastEnvelopeHash
-  ) {
-    return {
-      kind: 'conflict-copy',
-      hash,
-      generation: obj.generation,
-      reason: 'Another device wrote a different sync envelope with the same generation number (possible conflict copy).',
-    };
-  }
-  return { kind: 'valid-envelope', hash, generation: obj.generation };
+    hash !== lastEnvelopeHash,
+  );
+  return {
+    kind: 'valid-envelope',
+    hash,
+    generation: obj.generation,
+    ...(divergedSameGeneration ? { divergedSameGeneration: true } : {}),
+  };
 }
 
 export async function readSyncFileFromHandle(handle: SyncFileHandleLike): Promise<
