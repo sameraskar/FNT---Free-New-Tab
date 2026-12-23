@@ -187,15 +187,19 @@ function openFolderOverlay(folder: Folder): void {
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   let dragged: string | null = null;
   let menu: HTMLElement | null = null;
+  let menuOpener: HTMLElement | null = null;
 
   // The title and the dials come from the store on every draw: a rename or a
   // delete that happened after this overlay opened must never leave it showing
   // a folder that no longer exists, or an old name.
   const liveFolder = () => store.get().folders.find((f) => f.id === folderId) ?? null;
 
-  const closeMenu = () => {
+  const closeMenu = (restoreFocus = false) => {
+    const prev = menuOpener;
     menu?.remove();
     menu = null;
+    menuOpener = null;
+    if (restoreFocus && prev?.isConnected) prev.focus();
   };
 
   // The overlay follows the document while it is open: a rename, a delete or a
@@ -210,8 +214,9 @@ function openFolderOverlay(folder: Folder): void {
     opener?.focus();
   };
 
-  const openMenu = (x: number, y: number, dial: Dial) => {
+  const openMenu = (x: number, y: number, dial: Dial, trigger?: HTMLElement | null) => {
     closeMenu();
+    menuOpener = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const box = el('div', { class: 'ctx-menu', role: 'menu', 'aria-label': `Actions for ${dial.title}` });
     const item = (label: string, run: () => void, cls = '') => {
       const b = el('button', { class: cls, type: 'button', role: 'menuitem', text: label });
@@ -288,11 +293,35 @@ function openFolderOverlay(folder: Folder): void {
         }),
         el('button', {
           class: 'btn btn-danger', type: 'button', text: 'Delete',
-          onclick: async () => {
-            const snap = captureFolderUndo(store.get(), folderId, true);
-            await mutate((d) => deleteFolder(d, folderId, true));
-            if (snap) showUndoToast('Folder deleted, dials moved out', () => mutate((d) => restoreFolderUndo(d, snap)));
-            close();
+          onclick: () => {
+            openDialog({
+              title: `Delete "${live.title}"?`,
+              lede: 'Choose what happens to the dials inside.',
+              actions: [
+                { label: 'Cancel', kind: 'ghost', onClick: () => undefined },
+                {
+                  label: 'Move dials out',
+                  onClick: () => {
+                    const snap = captureFolderUndo(store.get(), folderId, true);
+                    void mutate((d) => deleteFolder(d, folderId, true)).then(() => {
+                      if (snap) showUndoToast('Folder deleted, dials kept', () => mutate((d) => restoreFolderUndo(d, snap)));
+                    }, () => undefined);
+                    close();
+                  },
+                },
+                {
+                  label: 'Delete dials too',
+                  kind: 'danger',
+                  onClick: () => {
+                    const snap = captureFolderUndo(store.get(), folderId, false);
+                    void mutate((d) => deleteFolder(d, folderId, false)).then(() => {
+                      if (snap) showUndoToast('Folder and dials deleted', () => mutate((d) => restoreFolderUndo(d, snap)));
+                    }, () => undefined);
+                    close();
+                  },
+                },
+              ],
+            });
           },
         }),
         closeBtn));
@@ -310,13 +339,13 @@ function openFolderOverlay(folder: Folder): void {
       });
       node.addEventListener('contextmenu', (e) => {
         e.preventDefault();
-        openMenu(e.clientX, e.clientY, dial);
+        openMenu(e.clientX, e.clientY, dial, node);
       });
       node.addEventListener('keydown', (e) => {
         if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
           e.preventDefault();
           const r = node.getBoundingClientRect();
-          openMenu(r.left, r.top, dial);
+          openMenu(r.left, r.top, dial, node);
         }
       });
       node.addEventListener('dragstart', (e) => {
@@ -346,12 +375,24 @@ function openFolderOverlay(folder: Folder): void {
       // A dialog above this overlay owns Escape until it is closed: one press
       // must not tear the dialog and the overlay down together.
       if (isDialogOpen()) return;
-      if (menu) { closeMenu(); return; }
+      if (menu) { e.stopPropagation(); closeMenu(true); return; }
       e.stopPropagation();
       close();
       return;
     }
     if (e.key !== 'Tab') return;
+    // Trap Tab inside the open context menu first so keyboard users stay inside it.
+    if (menu) {
+      const menuBtns = [...menu.querySelectorAll<HTMLElement>('button:not([disabled])')];
+      if (menuBtns.length > 0) {
+        const first = menuBtns[0];
+        const last = menuBtns[menuBtns.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); return; }
+        if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); return; }
+        if (!menu.contains(document.activeElement)) { e.preventDefault(); first.focus(); return; }
+        return;
+      }
+    }
     // Focus stays inside the overlay while it is open, and returns to the dial
     // that opened it when it closes.
     const focusables = [...scrim.querySelectorAll<HTMLElement>('a[href], button, input, [tabindex]:not([tabindex="-1"])')]

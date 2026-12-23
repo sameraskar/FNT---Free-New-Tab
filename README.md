@@ -29,14 +29,15 @@ If you are moving from another new tab page, Settings can import a backup export
 
 Export your backup from Infinity New Tab, then import that same file in Free New Tab's Settings. Your dials come across with their icons, along with your notes and to-dos, in merge or replace mode, and the import report tells you exactly what was carried over and what was skipped. No account, no sign-in, and from then on everything lives locally in your browser.
 
-The same import path is planned for other popular new tab pages, so switching stays a one-file job.
+Settings also imports Netscape bookmarks HTML, Bonjourr JSON, generic CSV, generic JSON dial lists, and dial collections with a full preview before anything is saved.
 
 ## Features
 
 - **Speed dials**: add, edit, delete and reorder by drag and drop, with live reflow while you drag (the other dials move aside as you go), or drag a dial onto a folder to file it.
 - **Folders**: tiles with a mini preview of their contents, an overlay panel, rename and delete (you choose whether the dials inside are kept or removed), and reordering inside the folder.
-- **Dial style**: icon only (default) or boxed, with a configurable hover glow, icon size, spacing and label visibility.
-- **Right rail**: bookmarks, browsing history, top sites, installed apps and extensions, to-dos with an unfinished count badge, notes, and weather. See [The right rail](#the-right-rail).
+- **Dial style**: icon only (default) or boxed, with a configurable hover glow toggle and live hex colour picker (glow sits strictly under the icon artwork with no tile outline), icon size, spacing and label visibility.
+- **Appearance and focus mode**: OS theme following with manual Dark and Light override, `prefers-reduced-motion` support, and a focus mode toggle (`F` shortcut) that hides chrome and the Add dial tile while keeping search and dials stationary.
+- **Right rail**: bookmarks, browsing history, top sites, installed apps and extensions, to-dos with due dates, sorting, drag reorder, completed collapse and an unfinished count badge, notes, and weather. See [The right rail](#the-right-rail).
 - **Auto-hide sidebar**: the rail can be always visible, auto-hide behind a right-edge hot zone, or hidden, with the settings gear always reachable.
 - **Search**: 11 bundled search engines, an engine switcher beside the box, and custom engines via an `https://…/%s` template. No suggestions, so keystrokes stay on the page.
 - **Wallpapers**: original bundled images, gradients, solid colours, local uploads, plus blur, dark mask, daily change and random options. See [Wallpapers](#wallpapers).
@@ -106,7 +107,7 @@ One slim tab on the right edge holds your bookmarks, history, top sites, apps an
 Sync is completely optional and off by default. With sync off, nothing leaves your browser. With sync on, only AES-256-GCM end-to-end encrypted bytes leave your browser (PBKDF2-SHA256 with 600,000 iterations, random salt and IV per envelope, and replay protection). You create the passphrase yourself; Free New Tab never sees it and cannot recover it if lost. Wallpapers stay local on each device and are not synced.
 
 - **Route 1: Sync file (default).** Sync through a folder you already have, like Google Drive, OneDrive or Dropbox. No account, no sign-in. On Chromium browsers, Free New Tab writes atomically to the chosen file (and shows a reconnect button after a browser restart when write permission resets). On Firefox, automatic writes to a chosen folder file are not supported, so Route 1 uses an honest manual export and import flow with the exact same merge engine and report.
-- **Route 2: WebDAV (optional extra).** Sync through your own WebDAV server, for example Koofr or Nextcloud. You need an account there and an app password. Nobody has to add this. Permission is requested only for the exact origin you enter, at the moment you click Enable, and your app password stays in local browser storage only.
+- **Route 2: WebDAV (optional extra).** Sync through your own WebDAV server, for example Koofr or Nextcloud. Settings includes provider presets (Koofr preselected with a prefilled link), Nextcloud, and Other WebDAV, with numbered setup steps for creating an app password. Permission is requested only for the exact origin you enter, at the moment you click Enable, and your app password stays in local browser storage only.
 
 When both routes are enabled, one route is designated primary and performs the merge, while the second mirrors the same encrypted envelope as a backup. Every sync that changes your page records a merge report and shows an undo toast.
 
@@ -170,7 +171,7 @@ Issues and pull requests are welcome. Keep the privacy rules intact: no new netw
 
 To publish a new version:
 
-1. Bump `version` in `package.json`. That is the only place the version is defined; the build stamps it into both manifests.
+1. Bump `version` in `package.json` and both version entries in `package-lock.json`. The build stamps that version into both manifests.
 2. Add a matching `## [x.y.z]` section to `CHANGELOG.md`.
 3. Push to `main`.
 

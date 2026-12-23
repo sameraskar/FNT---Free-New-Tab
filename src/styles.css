@@ -5,6 +5,7 @@
   --muted: rgba(242, 244, 246, 0.62);
   --faint: rgba(242, 244, 246, 0.54);
   --accent: #4f8df7;
+  --accent-btn: #2563eb;
   --accent-soft: rgba(79, 141, 247, 0.16);
   --line: rgba(242, 244, 246, 0.12);
   --line-strong: rgba(242, 244, 246, 0.22);
@@ -237,7 +238,7 @@ button {
 .search-submit {
   padding: 8px 14px;
   border-radius: 11px;
-  background: var(--accent);
+  background: var(--accent-btn);
   color: #fff;
   font-size: 13px;
   font-weight: 600;
@@ -285,7 +286,7 @@ main { flex: 1; }
   transition: border-color 160ms var(--ease), color 160ms var(--ease), background 160ms var(--ease);
 }
 .btn:hover { color: var(--fg); border-color: var(--line-strong); }
-.btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.btn-primary { background: var(--accent-btn); border-color: var(--accent-btn); color: #fff; font-weight: 600; }
 .btn-primary:hover { color: #fff; filter: brightness(1.06); }
 .btn-danger { color: #ff8b80; border-color: rgba(255, 139, 128, 0.35); }
 .btn-danger:hover { color: #ffb0a8; border-color: rgba(255, 139, 128, 0.6); }
@@ -1025,6 +1026,7 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
   --muted: rgba(24, 28, 34, 0.72);
   --faint: rgba(24, 28, 34, 0.6);
   --accent: #1d5fd1;
+  --accent-btn: #1d5fd1;
   --accent-soft: rgba(29, 95, 209, 0.14);
   --line: rgba(24, 28, 34, 0.14);
   --line-strong: rgba(24, 28, 34, 0.26);
@@ -1057,6 +1059,23 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
   color: #9e1c1c;
   background: rgba(190, 35, 35, 0.12);
   border-color: rgba(158, 28, 28, 0.4);
+}
+:root[data-theme="light"] .btn-danger {
+  color: #b42318;
+  border-color: rgba(180, 35, 24, 0.45);
+}
+:root[data-theme="light"] .btn-danger:hover {
+  color: #912018;
+  border-color: rgba(145, 32, 24, 0.7);
+}
+:root[data-theme="light"] .dialog .error,
+:root[data-theme="light"] .ctx-menu button.danger,
+:root[data-theme="light"] .sync-status-line .error {
+  color: #b42318;
+}
+:root[data-theme="light"] .ctx-menu button.danger:hover {
+  color: #912018;
+  background: rgba(180, 35, 24, 0.08);
 }
 
 /* ---------- focus mode ---------- */
@@ -1321,6 +1340,10 @@ body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
   .brand { display: none; }
   #search-slot { grid-column: 1; }
   .topbar-actions { grid-column: 2; }
+  body[data-focus-mode="true"] .topbar-actions .btn-compact,
+  body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
+    display: none;
+  }
   .search { margin-top: 0; }
   .grid-wrap { margin-top: 20px; }
   .grid { --cols: 4 !important; gap: 18px 12px; }

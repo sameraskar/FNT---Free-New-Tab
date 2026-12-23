@@ -416,7 +416,7 @@ function contextMenu(x: number, y: number, items: Array<{ label: string; onClick
   closeContextMenus();
   const menu = el('div', { class: 'ctx-menu', role: 'menu' });
   for (const item of items) {
-    menu.append(el('button', { type: 'button', role: 'menuitem', text: item.label, style: item.danger ? 'color:#ff9d94' : '', onclick: item.onClick }));
+    menu.append(el('button', { type: 'button', role: 'menuitem', text: item.label, class: item.danger ? 'danger' : '', onclick: item.onClick }));
   }
   document.body.append(menu);
   const rect = menu.getBoundingClientRect();
