@@ -110,8 +110,8 @@ test('sync coordinator handles initial write, permission loss reconnect state, p
   assert.equal(docA.dials.length, 1);
   handle.setContent(savedGoodFile);
 
-  // Simulate another browser adding a dial into the same sync file.
-  let docB = structuredClone(docA);
+  // Simulate another browser adding a dial into the same sync file (starting fresh without Alpha).
+  let docB = createDefaultDoc(false);
   const dB = addDial(docB, 'https://beta.example/', 'Beta');
   let stateB = { ...createEmptySyncState(), fileEnabled: true };
   const coordB = createSyncCoordinator({
@@ -122,10 +122,11 @@ test('sync coordinator handles initial write, permission loss reconnect state, p
     saveState: async (next) => { stateB = next; },
     getKeyMaterial: async () => key,
   });
-  // Device B merges from file first (gets Alpha), then writes generation 2 with Alpha + Beta.
+  // Device B merges Alpha from file, keeps Beta, and writes gen 2 with Alpha + Beta.
   const syncB = await coordB.runFileSync(key, 'file');
   assert.equal(syncB.ok, true);
-  assert.ok(syncB.report.added >= 1 || docB.dials.some((d) => d.id === dA.id));
+  assert.equal(syncB.report.added, 1, 'Device B actually merged Alpha from Device A');
+  assert.ok(docB.dials.some((d) => d.id === dA.id));
   assert.ok(docB.dials.some((d) => d.id === dB.id));
 
   // Device A syncs again: receives Beta and triggers undo toast callback with pre-merge doc.

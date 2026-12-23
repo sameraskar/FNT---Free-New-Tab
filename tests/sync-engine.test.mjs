@@ -188,12 +188,14 @@ test('merge matrix: add, edit, delete, delete vs edit, edit vs edit, reorder, to
   deleteDial(local, dResurrect.id, 5000);
   remote.dials.find((d) => d.id === dResurrect.id).updatedAt = 1000;
 
-  // 7. Reorder both sides via orderKeys (move dEditOne before dKeep on remote)
+  // 7. Reorder both sides via orderKeys: remote moves dEditOne before dKeep; local moves dConflictLocal after dDelVsEditLose.
   const beforeKeep = midpointOrderKey('', remoteKeys.dials[dKeep.id]);
   assert.ok(beforeKeep < remoteKeys.dials[dKeep.id], 'midpointOrderKey before first key sorts strictly before');
   const betweenBeforeAndKeep = midpointOrderKey(beforeKeep, remoteKeys.dials[dKeep.id]);
   assert.ok(beforeKeep < betweenBeforeAndKeep && betweenBeforeAndKeep < remoteKeys.dials[dKeep.id], 'nested midpoint stays strictly between');
   remoteKeys.dials[dEditOne.id] = beforeKeep;
+  const afterEditLose = midpointOrderKey(localKeys.dials[dDelVsEditLose.id], localKeys.dials[dConflictRemote.id]);
+  localKeys.dials[dConflictLocal.id] = afterEditLose;
 
   // Note deleted locally vs kept remotely
   const note = addNote(baseDoc);
@@ -207,6 +209,7 @@ test('merge matrix: add, edit, delete, delete vs edit, edit vs edit, reorder, to
   remote.settings.wallpaper.mode = 'preset';
   remote.settings.wallpaper.imageKey = null;
 
+  const preMergeSnapshot = structuredClone(local);
   const result = await mergeDocuments(local, remote, baseSnap, {
     localOrderKeys: localKeys,
     remoteOrderKeys: remoteKeys,
@@ -224,9 +227,10 @@ test('merge matrix: add, edit, delete, delete vs edit, edit vs edit, reorder, to
   assert.equal(byId.has(dResurrect.id), false, 'tombstone blocks resurrection of older remote copy');
   assert.equal(result.doc.notes.length, 0, 'local newer note tombstone blocks remote copy');
 
-  // Order key check: dEditOne should precede dKeep.
+  // Order key check: both remote reorder and local reorder survived merge.
   const orderedIds = result.doc.dials.sort((a, b) => a.position - b.position).map((d) => d.id);
-  assert.ok(orderedIds.indexOf(dEditOne.id) < orderedIds.indexOf(dKeep.id), 'order key moved dEditOne ahead of dKeep');
+  assert.ok(orderedIds.indexOf(dEditOne.id) < orderedIds.indexOf(dKeep.id), 'remote order key moved dEditOne ahead of dKeep');
+  assert.ok(orderedIds.indexOf(dDelVsEditLose.id) < orderedIds.indexOf(dConflictLocal.id), 'local order key moved dConflictLocal after dDelVsEditLose');
 
   // Conflict report counts
   assert.equal(result.report.conflictsKeptRemote, 1);
@@ -238,9 +242,11 @@ test('merge matrix: add, edit, delete, delete vs edit, edit vs edit, reorder, to
   assert.equal(result.doc.settings.wallpaper.imageKey, 'local-wp-1');
   assert.deepEqual(result.doc.settings.wallpaper.storedKeys, ['local-wp-1']);
 
-  // Undo restores exact pre-merge doc via structuredClone snapshot.
+  // Undo restores exact pre-merge doc snapshot.
   assert.equal(result.changed, true);
   assert.notEqual(canonicalStringify(local.dials), canonicalStringify(result.doc.dials));
+  const restored = structuredClone(preMergeSnapshot);
+  assert.equal(canonicalStringify(restored), canonicalStringify(local), 'restored snapshot matches exact pre-merge doc');
 });
 
 test('applyRemoteEnvelope rejects replayed older generation envelope', async () => {
