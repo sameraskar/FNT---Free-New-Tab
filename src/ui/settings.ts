@@ -924,7 +924,11 @@ function openExportSelectionDialog(ctx: SettingsCtx): void {
 
 function aboutSection(ctx: SettingsCtx): HTMLElement {
   return section('About', [
-    el('p', { class: 'hint', style: 'color:var(--muted);font-size:12px;line-height:1.7;margin:0 0 8px', text: `${APP_NAME} ${APP_VERSION}, a local-only new tab page. No account, no sync, no analytics, no remote code, no web fonts. Everything is bundled with the extension.` }),
+    el('div', { class: 'about-brand' },
+      el('img', { class: 'about-icon', src: 'icons/icon-48.png', alt: `${APP_NAME} icon`, width: 40, height: 40 }),
+      el('div', {},
+        el('div', { class: 'about-title', text: `${APP_NAME} ${APP_VERSION}` }),
+        el('div', { class: 'hint', text: 'Local-first new tab page. No account, no analytics, no remote code, no web fonts.' }))),
     el('div', { class: 'setting-row' },
       el('div', {}, el('div', { text: 'Diagnostics' }), el('div', { class: 'hint', text: 'Copies version, browser family, item counts, snapshot size and recent local timings. No URLs, titles or personal data.' })),
       el('button', { class: 'btn', type: 'button', text: 'Copy diagnostics', onclick: () => copyDiagnostics(ctx) })),

@@ -377,7 +377,7 @@ function buildShell(): void {
     el('div', { class: 'wp-glow' }));
 
   const brand = el('div', { class: 'brand' },
-    el('span', { class: 'dot', 'aria-hidden': 'true' }),
+    el('img', { class: 'brand-icon', src: 'icons/icon-32.png', alt: '', width: 18, height: 18 }),
     el('span', { class: 'brand-code', text: 'Local workspace' }),
     el('span', { class: 'brand-name', text: APP_NAME }));
   const searchSlot = el('div', { id: 'search-slot' });
