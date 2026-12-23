@@ -946,7 +946,8 @@ function aboutSection(ctx: SettingsCtx): HTMLElement {
     el('ul', { class: 'about-list' },
       el('li', { text: 'geocoding-api.open-meteo.com: city search, only after you open Weather and search.' }),
       el('li', { text: 'api.open-meteo.com: forecast, only after you add a city. Cached for 30 minutes.' }),
-      el('li', { text: 'The site behind a dial you add: when no icon is cached or stored, the page tries that site\'s own favicon and apple-touch-icon files, using plain HTTP only if the dial itself is plain HTTP.' })),
+      el('li', { text: 'The site behind a dial you add: when no icon is cached or stored, the page tries that site\'s own favicon and apple-touch-icon files, using plain HTTP only if the dial itself is plain HTTP.' }),
+      el('li', { text: 'Your own WebDAV server (optional extra): only if you enable Route 2 WebDAV sync and grant permission for that exact origin. Only encrypted sync bytes are sent.' })),
     el('p', { class: 'hint', style: 'color:var(--muted);font-size:12px;line-height:1.7;margin:10px 0 0', text: 'One deliberate exception: when you import a legacy backup with the icon option ticked (or click Refresh icons), this page downloads the icon images linked in that backup from the addresses literally written in the file you chose, which can be any http or https host. They are stored locally in this browser. There is no background or automatic fetching of any kind.' }),
     el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:10px 0 0', text: 'Bookmarks, history, top sites and installed apps are read through browser APIs only after you grant the matching optional permission.' }),
   ]);

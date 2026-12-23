@@ -1,0 +1,274 @@
+import { SYNC_MAX_ENVELOPE_BYTES } from './types';
+
+export const WEBDAV_CONFIG_KEY = 'sync.webdav.v1';
+
+export interface WebDavConfig {
+  url: string;
+  username: string;
+  /** Stored only in local extension storage; never placed in envelopes, docs or logs. */
+  appPassword: string;
+}
+
+declare const chrome: any;
+declare const browser: any;
+
+function getExtStorage(): {
+  get: (k: string) => Promise<Record<string, unknown>>;
+  set: (obj: Record<string, unknown>) => Promise<void>;
+  remove: (k: string) => Promise<void>;
+} | null {
+  const g = globalThis as any;
+  return g.chrome?.storage?.local ?? g.browser?.storage?.local ?? null;
+}
+
+let memoryConfig: WebDavConfig | null = null;
+
+function isValidHttpUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function normalizeConfig(raw: unknown): WebDavConfig | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.url !== 'string' || !isValidHttpUrl(obj.url)) return null;
+  if (typeof obj.username !== 'string' || typeof obj.appPassword !== 'string') return null;
+  return {
+    url: obj.url.trim(),
+    username: obj.username,
+    appPassword: obj.appPassword,
+  };
+}
+
+export async function loadWebDavConfig(): Promise<WebDavConfig | null> {
+  const st = getExtStorage();
+  if (st) {
+    const got = await st.get(WEBDAV_CONFIG_KEY);
+    return normalizeConfig(got?.[WEBDAV_CONFIG_KEY]);
+  }
+  return memoryConfig ? { ...memoryConfig } : null;
+}
+
+export async function saveWebDavConfig(cfg: WebDavConfig): Promise<void> {
+  const clean = normalizeConfig(cfg);
+  if (!clean) throw new Error('Enter a valid http or https WebDAV file URL, username and app password.');
+  const st = getExtStorage();
+  if (st) {
+    await st.set({ [WEBDAV_CONFIG_KEY]: clean });
+    return;
+  }
+  memoryConfig = { ...clean };
+}
+
+export async function clearWebDavConfig(): Promise<void> {
+  memoryConfig = null;
+  const st = getExtStorage();
+  if (st) await st.remove(WEBDAV_CONFIG_KEY);
+}
+
+function encodeBasicAuth(username: string, appPassword: string): string {
+  const bytes = new TextEncoder().encode(`${username}:${appPassword}`);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+  return `Basic ${btoa(bin)}`;
+}
+
+export type WebDavErrorCode = 'auth' | 'url' | 'precondition' | 'tls' | 'cors' | 'oversized' | 'error';
+
+export type WebDavGetResult =
+  | { ok: true; empty: boolean; text: string; etag: string | null }
+  | { ok: false; code: WebDavErrorCode; status?: number; error: string };
+
+export type WebDavPutResult =
+  | { ok: true; etag: string | null; usedFallback: boolean }
+  | { ok: false; code: WebDavErrorCode; status?: number; error: string };
+
+function mapNetworkError(err: unknown): { code: WebDavErrorCode; error: string } {
+  const msg = String((err as Error | null)?.message ?? err ?? '');
+  if (/cert|ssl|tls|self.signed|handshake/i.test(msg)) {
+    return {
+      code: 'tls',
+      error: 'HTTPS/TLS connection failed. Check that the server certificate is valid and the URL starts with https://.',
+    };
+  }
+  if (/cors|failed to fetch|networkerror|network request failed|load failed/i.test(msg) || err instanceof TypeError) {
+    return {
+      code: 'cors',
+      error: 'Could not reach the WebDAV server (CORS or network error). Check the URL, server CORS headers, and site permission.',
+    };
+  }
+  return {
+    code: 'error',
+    error: 'WebDAV request failed. Check your server URL and connection.',
+  };
+}
+
+function mapHttpError(status: number, action: 'read' | 'write'): { code: WebDavErrorCode; error: string } {
+  if (status === 401 || status === 403) {
+    return {
+      code: 'auth',
+      error: 'WebDAV rejected the login (wrong username or app password). Check your credentials and make sure you used an app password.',
+    };
+  }
+  if (status === 412) {
+    return {
+      code: 'precondition',
+      error: 'The remote sync file changed on the server before upload finished. Sync again to merge the latest copy.',
+    };
+  }
+  if (status === 404 || status === 405 || status === 409) {
+    return {
+      code: 'url',
+      error: `WebDAV ${action} failed (HTTP ${status}). Check that the full file URL is correct and its parent folder already exists.`,
+    };
+  }
+  return {
+    code: 'error',
+    error: `WebDAV ${action} failed with HTTP ${status}. Check the server status and WebDAV URL.`,
+  };
+}
+
+function parseGenerationFromEnvelopeText(text: string): number | null {
+  try {
+    const parsed = JSON.parse(text) as { generation?: unknown; kind?: unknown };
+    if (parsed?.kind !== 'sync-envelope') return null;
+    return typeof parsed.generation === 'number' && Number.isInteger(parsed.generation) ? parsed.generation : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function webdavGet(
+  cfg: WebDavConfig,
+  fetchImpl: typeof fetch = fetch,
+): Promise<WebDavGetResult> {
+  if (!isValidHttpUrl(cfg.url)) {
+    return { ok: false, code: 'url', error: 'WebDAV URL must start with https:// or http://.' };
+  }
+  let res: Response;
+  try {
+    res = await fetchImpl(cfg.url, {
+      method: 'GET',
+      headers: {
+        Authorization: encodeBasicAuth(cfg.username, cfg.appPassword),
+        Accept: 'application/json',
+      },
+      cache: 'no-store',
+    });
+  } catch (err) {
+    const mapped = mapNetworkError(err);
+    return { ok: false, code: mapped.code, error: mapped.error };
+  }
+
+  if (res.status === 404) {
+    return { ok: true, empty: true, text: '', etag: null };
+  }
+  if (!res.ok) {
+    const mapped = mapHttpError(res.status, 'read');
+    return { ok: false, code: mapped.code, status: res.status, error: mapped.error };
+  }
+  const text = await res.text();
+  if (new TextEncoder().encode(text).byteLength > SYNC_MAX_ENVELOPE_BYTES) {
+    return { ok: false, code: 'oversized', error: 'Remote WebDAV sync file exceeds the 16 MB safety limit.' };
+  }
+  return {
+    ok: true,
+    empty: text.trim().length === 0,
+    text,
+    etag: res.headers.get('etag') ?? res.headers.get('ETag') ?? null,
+  };
+}
+
+export async function webdavPut(
+  cfg: WebDavConfig,
+  envelopeText: string,
+  opts: {
+    etag?: string | null;
+    expectedGeneration?: number;
+    fetchImpl?: typeof fetch;
+  } = {},
+): Promise<WebDavPutResult> {
+  if (!isValidHttpUrl(cfg.url)) {
+    return { ok: false, code: 'url', error: 'WebDAV URL must start with https:// or http://.' };
+  }
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const auth = encodeBasicAuth(cfg.username, cfg.appPassword);
+
+  const doPut = async (includeIfMatch: boolean): Promise<Response> => {
+    const headers: Record<string, string> = {
+      Authorization: auth,
+      'Content-Type': 'application/json',
+    };
+    if (includeIfMatch && opts.etag) headers['If-Match'] = opts.etag;
+    return fetchImpl(cfg.url, {
+      method: 'PUT',
+      headers,
+      body: envelopeText,
+    });
+  };
+
+  if (opts.etag) {
+    let res: Response;
+    try {
+      res = await doPut(true);
+    } catch (err) {
+      const mapped = mapNetworkError(err);
+      return { ok: false, code: mapped.code, error: mapped.error };
+    }
+    if (res.ok) {
+      return {
+        ok: true,
+        etag: res.headers.get('etag') ?? res.headers.get('ETag') ?? null,
+        usedFallback: false,
+      };
+    }
+    if (res.status === 412) {
+      const mapped = mapHttpError(412, 'write');
+      return { ok: false, code: mapped.code, status: 412, error: mapped.error };
+    }
+    if (res.status !== 400 && res.status !== 501) {
+      const mapped = mapHttpError(res.status, 'write');
+      return { ok: false, code: mapped.code, status: res.status, error: mapped.error };
+    }
+    // Server rejected If-Match (400/501): fall through to generation check.
+  }
+
+  // Fallback: verify remote generation before issuing plain PUT.
+  if (typeof opts.expectedGeneration === 'number') {
+    const check = await webdavGet(cfg, fetchImpl);
+    if (!check.ok) {
+      return { ok: false, code: check.code, status: check.status, error: check.error };
+    }
+    if (!check.empty) {
+      const remoteGen = parseGenerationFromEnvelopeText(check.text);
+      if (remoteGen !== null && remoteGen > opts.expectedGeneration) {
+        return {
+          ok: false,
+          code: 'precondition',
+          error: `Remote WebDAV file already has a newer generation (${remoteGen}). Sync again to merge before uploading.`,
+        };
+      }
+    }
+  }
+
+  let fallbackRes: Response;
+  try {
+    fallbackRes = await doPut(false);
+  } catch (err) {
+    const mapped = mapNetworkError(err);
+    return { ok: false, code: mapped.code, error: mapped.error };
+  }
+  if (!fallbackRes.ok) {
+    const mapped = mapHttpError(fallbackRes.status, 'write');
+    return { ok: false, code: mapped.code, status: fallbackRes.status, error: mapped.error };
+  }
+  return {
+    ok: true,
+    etag: fallbackRes.headers.get('etag') ?? fallbackRes.headers.get('ETag') ?? null,
+    usedFallback: true,
+  };
+}

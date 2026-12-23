@@ -1,0 +1,263 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createDefaultDoc } from '../.test-build/data/defaults.js';
+import { addDial } from '../.test-build/data/ops.js';
+import { deriveMasterKey } from '../.test-build/sync/crypto.js';
+import { createEmptySyncState } from '../.test-build/sync/types.js';
+import { createSyncCoordinator } from '../.test-build/sync/coordinator.js';
+import { packSyncEnvelope } from '../.test-build/sync/engine.js';
+import {
+  clearWebDavConfig,
+  loadWebDavConfig,
+  saveWebDavConfig,
+  webdavGet,
+  webdavPut,
+} from '../.test-build/sync/webdav.js';
+import { originPatternFor, hasOriginPermission, requestOriginPermission } from '../.test-build/platform/index.js';
+
+const APP_SECRET = 'koofr-app-password-super-secret-999';
+const CFG = {
+  url: 'https://dav.example.com/remote.php/dav/files/alex/free-new-tab-sync.json',
+  username: 'alex@example.com',
+  appPassword: APP_SECRET,
+};
+
+let keyPromise = null;
+const getKey = () => (keyPromise ??= deriveMasterKey('webdav test sync passphrase!'));
+
+test('webdavGet and webdavPut request shapes, If-Match ETag, 412, and generation fallback', async () => {
+  const calls = [];
+  const mockFetch = async (url, init) => {
+    calls.push({ url, method: init.method, headers: init.headers, body: init.body });
+    if (init.method === 'GET') {
+      return new Response('{"kind":"sync-envelope","generation":2}', {
+        status: 200,
+        headers: { ETag: '"abc-123"' },
+      });
+    }
+    if (init.method === 'PUT' && init.headers['If-Match'] === '"abc-123"') {
+      return new Response(null, { status: 204, headers: { ETag: '"abc-456"' } });
+    }
+    return new Response('', { status: 412 });
+  };
+
+  const got = await webdavGet(CFG, mockFetch);
+  assert.equal(got.ok, true);
+  assert.equal(got.etag, '"abc-123"');
+  assert.equal(calls[0].method, 'GET');
+  assert.ok(calls[0].headers.Authorization.startsWith('Basic '));
+
+  const putOk = await webdavPut(CFG, '{"kind":"sync-envelope","generation":3}', {
+    etag: '"abc-123"',
+    expectedGeneration: 2,
+    fetchImpl: mockFetch,
+  });
+  assert.equal(putOk.ok, true);
+  assert.equal(putOk.etag, '"abc-456"');
+  assert.equal(putOk.usedFallback, false);
+  assert.equal(calls[1].headers['If-Match'], '"abc-123"');
+
+  // 412 Precondition Failed surfaces clearly.
+  const put412 = await webdavPut(CFG, '{}', {
+    etag: '"stale-etag"',
+    fetchImpl: async () => new Response('', { status: 412 }),
+  });
+  assert.equal(put412.ok, false);
+  assert.equal(put412.code, 'precondition');
+
+  // Generation fallback blocks overwrite when server already has a higher generation.
+  const fallbackBlocked = await webdavPut(CFG, '{}', {
+    etag: null,
+    expectedGeneration: 1,
+    fetchImpl: async (_url, init) => {
+      if (init.method === 'GET') {
+        return new Response('{"kind":"sync-envelope","generation":5}', { status: 200 });
+      }
+      throw new Error('PUT must not run when remote generation is newer');
+    },
+  });
+  assert.equal(fallbackBlocked.ok, false);
+  assert.equal(fallbackBlocked.code, 'precondition');
+
+  // Server rejecting If-Match with 501 falls back to GET generation check + plain PUT.
+  const fallbackMethods = [];
+  const fallbackOk = await webdavPut(CFG, '{"kind":"sync-envelope","generation":3}', {
+    etag: '"v2"',
+    expectedGeneration: 2,
+    fetchImpl: async (_url, init) => {
+      fallbackMethods.push({ method: init.method, ifMatch: init.headers['If-Match'] });
+      if (init.method === 'PUT' && init.headers['If-Match']) return new Response('', { status: 501 });
+      if (init.method === 'GET') return new Response('{"kind":"sync-envelope","generation":2}', { status: 200 });
+      return new Response('', { status: 201, headers: { ETag: '"v3"' } });
+    },
+  });
+  assert.equal(fallbackOk.ok, true);
+  assert.equal(fallbackOk.usedFallback, true);
+  assert.deepEqual(fallbackMethods.map((m) => m.method), ['PUT', 'GET', 'PUT']);
+  assert.equal(fallbackMethods[2].ifMatch, undefined);
+});
+
+test('webdav maps 401, 405, TLS and CORS failures to clear actionable messages', async () => {
+  const err401 = await webdavGet(CFG, async () => new Response('', { status: 401 }));
+  assert.equal(err401.ok, false);
+  assert.equal(err401.code, 'auth');
+  assert.match(err401.error, /app password/i);
+
+  const err405 = await webdavGet(CFG, async () => new Response('', { status: 405 }));
+  assert.equal(err405.ok, false);
+  assert.equal(err405.code, 'url');
+  assert.match(err405.error, /URL/i);
+
+  const errTls = await webdavGet(CFG, async () => { throw new Error('SSL certificate problem: self-signed'); });
+  assert.equal(errTls.ok, false);
+  assert.equal(errTls.code, 'tls');
+  assert.match(errTls.error, /TLS|HTTPS|certificate/i);
+
+  const errCors = await webdavGet(CFG, async () => { throw new TypeError('Failed to fetch'); });
+  assert.equal(errCors.ok, false);
+  assert.equal(errCors.code, 'cors');
+  assert.match(errCors.error, /CORS|network/i);
+});
+
+test('origin permission helper targets exact origin and is never requested automatically', async () => {
+  assert.equal(originPatternFor(CFG.url), 'https://dav.example.com/*');
+  assert.equal(originPatternFor('ftp://dav.example.com/file'), null);
+  assert.equal(originPatternFor('javascript:alert(1)'), null);
+
+  const g = globalThis;
+  const savedChrome = g.chrome;
+  const requested = [];
+  const checked = [];
+  try {
+    g.chrome = {
+      runtime: { id: 'ext-1' },
+      permissions: {
+        contains: async (req) => { checked.push(req); return false; },
+        request: async (req) => { requested.push(req); return true; },
+      },
+    };
+    assert.equal(await hasOriginPermission(CFG.url), false);
+    assert.equal(requested.length, 0, 'contains never requests permission');
+    assert.equal(await requestOriginPermission(CFG.url), true);
+    assert.deepEqual(requested, [{ origins: ['https://dav.example.com/*'] }]);
+  } finally {
+    if (savedChrome === undefined) delete g.chrome;
+    else g.chrome = savedChrome;
+  }
+});
+
+test('dual-route sync merges ONLY from primary, mirrors to secondary, and never merges from backup on primary failure', async () => {
+  const key = await getKey();
+  let localDoc = createDefaultDoc(false);
+  addDial(localDoc, 'https://local.example/', 'Local');
+
+  // Prepare different remote envelopes on Route 1 (file) vs Route 2 (WebDAV)
+  const fileDoc = createDefaultDoc(false);
+  addDial(fileDoc, 'https://from-file.example/', 'FromFile');
+  const fileEnv = await packSyncEnvelope(fileDoc, createEmptySyncState(), key);
+
+  const davDoc = createDefaultDoc(false);
+  addDial(davDoc, 'https://from-dav.example/', 'FromDav');
+  const davEnv = await packSyncEnvelope(davDoc, createEmptySyncState(), key);
+
+  let fileContent = fileEnv.envelopeText;
+  let davContent = davEnv.envelopeText;
+  const handle = {
+    name: 'sync.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return new File([fileContent], 'sync.json', { type: 'application/json' }); },
+    async createWritable() {
+      let buf = '';
+      return {
+        async write(data) { buf = String(data); },
+        async close() { fileContent = buf; },
+      };
+    },
+  };
+
+  let state = {
+    ...createEmptySyncState(),
+    fileEnabled: true,
+    webdavEnabled: true,
+    primaryRoute: 'file',
+  };
+
+  const coord = createSyncCoordinator({
+    getDoc: () => localDoc,
+    replaceDoc: async (next) => { localDoc = next; return true; },
+    getHandle: async () => handle,
+    loadState: async () => state,
+    saveState: async (next) => { state = next; },
+    getKeyMaterial: async () => key,
+    getWebDavConfig: async () => CFG,
+    fetchImpl: async (_url, init) => {
+      if (init.method === 'GET') {
+        return new Response(davContent, { status: 200, headers: { ETag: '"e1"' } });
+      }
+      davContent = String(init.body);
+      return new Response(null, { status: 204, headers: { ETag: '"e2"' } });
+    },
+  });
+
+  // Primary = file: merges FromFile, does NOT merge FromDav, mirrors same envelope to WebDAV.
+  const run1 = await coord.runSyncNow(key);
+  assert.equal(run1.ok, true);
+  assert.ok(localDoc.dials.some((d) => d.title === 'FromFile'), 'merged from primary (file)');
+  assert.equal(localDoc.dials.some((d) => d.title === 'FromDav'), false, 'did NOT merge from secondary (WebDAV)');
+  assert.equal(davContent, fileContent, 'secondary mirrored exact same encrypted envelope');
+  assert.ok(state.status.backupState?.includes('Backup mirror'), 'backup mirror status recorded');
+
+  // Primary failure: reports primary failure AND backup state, never merges from backup.
+  let davOnlyDoc = createDefaultDoc(false);
+  addDial(davOnlyDoc, 'https://backup-only.example/', 'BackupOnly');
+  const davOnlyEnv = await packSyncEnvelope(davOnlyDoc, state, key);
+  davContent = davOnlyEnv.envelopeText;
+  const brokenHandle = { ...handle, async queryPermission() { return 'prompt'; } };
+  const coordFail = createSyncCoordinator({
+    getDoc: () => localDoc,
+    replaceDoc: async (next) => { localDoc = next; return true; },
+    getHandle: async () => brokenHandle,
+    loadState: async () => state,
+    saveState: async (next) => { state = next; },
+    getKeyMaterial: async () => key,
+    getWebDavConfig: async () => CFG,
+    fetchImpl: async () => new Response(davContent, { status: 200 }),
+  });
+  const failRun = await coordFail.runSyncNow(key);
+  assert.equal(failRun.ok, false);
+  assert.equal(failRun.code, 'permission');
+  assert.equal(localDoc.dials.some((d) => d.title === 'BackupOnly'), false, 'never merged from backup on primary failure');
+  assert.ok(state.status.backupState?.includes('did not merge from backup'));
+});
+
+test('webdav app password stays in local config only and never enters envelopes, state or logs', async () => {
+  const key = await getKey();
+  const logged = [];
+  const origLog = console.log;
+  const origWarn = console.warn;
+  const origError = console.error;
+  console.log = (...args) => logged.push(args.join(' '));
+  console.warn = (...args) => logged.push(args.join(' '));
+  console.error = (...args) => logged.push(args.join(' '));
+  try {
+    await saveWebDavConfig(CFG);
+    const loaded = await loadWebDavConfig();
+    assert.equal(loaded.appPassword, APP_SECRET);
+
+    const doc = createDefaultDoc(false);
+    let state = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav' };
+    const packed = await packSyncEnvelope(doc, state, key);
+    assert.equal(packed.envelopeText.includes(APP_SECRET), false, 'app password never in envelope');
+
+    await webdavGet(CFG, async () => new Response('', { status: 401 }));
+    await webdavGet(CFG, async () => { throw new TypeError('Failed to fetch'); });
+    assert.equal(JSON.stringify(state).includes(APP_SECRET), false, 'app password never in sync state');
+    assert.equal(logged.join('\n').includes(APP_SECRET), false, 'app password never logged');
+  } finally {
+    console.log = origLog;
+    console.warn = origWarn;
+    console.error = origError;
+    await clearWebDavConfig();
+  }
+});

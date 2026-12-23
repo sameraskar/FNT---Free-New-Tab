@@ -45,10 +45,12 @@ function manifestFor(browser) {
   if (browser === 'chromium') {
     base.permissions = ['storage', 'favicon'];
     base.optional_permissions = ['bookmarks', 'history', 'management', 'topSites'];
+    base.optional_host_permissions = ['https://*/*', 'http://*/*'];
     base.background = { service_worker: 'background.js' };
   } else {
     base.permissions = ['storage'];
     base.optional_permissions = ['bookmarks', 'history', 'management', 'topSites'];
+    base.optional_host_permissions = ['https://*/*', 'http://*/*'];
     base.background = { scripts: ['background.js'] };
     base.browser_specific_settings = {
       gecko: { ...GECKO, data_collection_permissions: { required: [...GECKO.data_collection_permissions.required] } },

@@ -456,6 +456,12 @@ test('C16: top sites and every panel reader stays in optional_permissions', asyn
     for (const perm of ['bookmarks', 'history', 'management']) {
       assert.ok(manifest.optional_permissions.includes(perm), `${target}: ${perm} stays optional`);
     }
+    assert.deepEqual(
+      manifest.optional_host_permissions,
+      ['https://*/*', 'http://*/*'],
+      `${target}: only optional wildcard host permissions are declared`,
+    );
+    assert.equal(manifest.host_permissions, undefined, `${target}: no install-time host permissions`);
     assert.equal(manifest.offline_enabled, undefined, `${target}: offline_enabled is not claimed`);
     assert.equal(
       manifest.content_security_policy.extension_pages,

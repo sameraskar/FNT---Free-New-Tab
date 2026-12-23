@@ -56,7 +56,7 @@ test('icons.ts never fetches anything, let alone a dial target URL', () => {
 });
 
 test('every fetch call site in src is an allowed one (weather or import-time icon download)', () => {
-  const allowed = new Set([join(SRC, 'ui/weather.ts'), join(SRC, 'data/icon-import.ts')]);
+  const allowed = new Set([join(SRC, 'ui/weather.ts'), join(SRC, 'data/icon-import.ts'), join(SRC, 'sync/webdav.ts')]);
   const offenders = [];
   for (const file of sourceFiles(SRC)) {
     // Standalone fetch( only: fetchImpl( is the injectable import-time downloader.

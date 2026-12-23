@@ -12,6 +12,7 @@ import { sha256Hex } from './payload';
 import { computeBaseSnapshot } from './merge';
 import { loadRememberedSyncKey, loadSyncState, saveSyncState } from './state';
 import type { MergeReport, SyncKeyMaterial, SyncState } from './types';
+import { loadWebDavConfig, webdavGet, webdavPut, type WebDavConfig } from './webdav';
 
 export interface SyncCoordinatorDeps {
   getDoc: () => Doc;
@@ -26,6 +27,8 @@ export interface SyncCoordinatorDeps {
   mirrorEnvelope?: (envelopeText: string, generation: number) => Promise<{ ok: boolean; detail: string }>;
   /** Optional WebDAV primary runner (used in Group E when primaryRoute === 'webdav'). */
   runWebDavPrimary?: (keyMaterial: SyncKeyMaterial) => Promise<SyncRunOutcome>;
+  getWebDavConfig?: () => Promise<WebDavConfig | null>;
+  fetchImpl?: typeof fetch;
 }
 
 export interface SyncRunOutcome {
@@ -45,8 +48,51 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
   const saveState = deps.saveState ?? saveSyncState;
   const getKeyMaterial = deps.getKeyMaterial ?? loadRememberedSyncKey;
 
+  const getWebDavConfig = deps.getWebDavConfig ?? loadWebDavConfig;
+  const fetchImpl = deps.fetchImpl;
+
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
+
+  const mirrorToWebDav = async (
+    state: SyncState,
+    envelopeText: string,
+    generation: number,
+  ): Promise<{ ok: boolean; detail: string; etag?: string | null }> => {
+    if (deps.mirrorEnvelope) {
+      return deps.mirrorEnvelope(envelopeText, generation);
+    }
+    const cfg = await getWebDavConfig();
+    if (!cfg) return { ok: false, detail: 'WebDAV is not configured.' };
+    const put = await webdavPut(cfg, envelopeText, {
+      etag: state.lastEtag,
+      expectedGeneration: generation,
+      fetchImpl,
+    });
+    if (!put.ok) return { ok: false, detail: put.error };
+    return { ok: true, detail: 'WebDAV backup updated', etag: put.etag };
+  };
+
+  const mirrorToFile = async (
+    envelopeText: string,
+  ): Promise<{ ok: boolean; detail: string }> => {
+    const handle = await getHandle();
+    if (!handle) return { ok: false, detail: 'No sync file selected.' };
+    const perm = await queryHandlePermission(handle, 'readwrite');
+    if (perm !== 'granted') return { ok: false, detail: 'Sync file needs reconnect (write permission lost).' };
+    try {
+      await writeSyncFileAtomic(handle, envelopeText);
+      return { ok: true, detail: 'Sync file backup updated' };
+    } catch (err) {
+      return { ok: false, detail: (err as Error).message || 'Could not write sync file backup.' };
+    }
+  };
+
+  const backupStateWhenPrimaryFailed = (state: SyncState, primary: 'file' | 'webdav'): string | null => {
+    if (primary === 'file' && state.webdavEnabled) return 'WebDAV backup mirror not updated (primary sync file failed; did not merge from backup).';
+    if (primary === 'webdav' && state.fileEnabled) return 'Sync file backup mirror not updated (primary WebDAV failed; did not merge from backup).';
+    return null;
+  };
 
   const updateStatus = async (state: SyncState, patch: Partial<SyncState['status']>): Promise<SyncState> => {
     const next: SyncState = {
@@ -77,8 +123,9 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         if (!state.fileEnabled && !state.webdavEnabled) return;
         const key = await getKeyMaterial();
         if (!key) return;
-        if (state.primaryRoute === 'webdav' && state.webdavEnabled && deps.runWebDavPrimary) {
-          await deps.runWebDavPrimary(key);
+        if (state.primaryRoute === 'webdav' && state.webdavEnabled) {
+          if (deps.runWebDavPrimary) await deps.runWebDavPrimary(key);
+          else await runWebDavSync(key);
           return;
         }
         if (state.fileEnabled) {
@@ -89,11 +136,14 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             await updateStatus(state, {
               route: 'file',
               needsReconnect: true,
+              backupState: backupStateWhenPrimaryFailed(state, 'file'),
               result: 'Write permission lost. Click Reconnect sync file.',
             });
             return;
           }
           await runFileSync(key, 'file');
+        } else if (state.webdavEnabled) {
+          await runWebDavSync(key);
         }
       })();
     }, delayMs);
@@ -124,6 +174,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         await updateStatus(state, {
           route: routeLabel,
           needsReconnect: read.code === 'permission',
+          backupState: backupStateWhenPrimaryFailed(state, 'file'),
           result: read.error,
         });
         return {
@@ -136,12 +187,12 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       const check = await inspectSyncFileText(read.text, state.lastGeneration, state.lastEnvelopeHash);
       if (check.kind === 'partial') {
         const msg = check.reason ?? 'Sync file is incomplete; skipped merge.';
-        await updateStatus(state, { route: routeLabel, needsReconnect: false, result: msg });
+        await updateStatus(state, { route: routeLabel, needsReconnect: false, backupState: backupStateWhenPrimaryFailed(state, 'file'), result: msg });
         return { ok: false, code: 'partial', message: msg };
       }
       if (check.kind === 'conflict-copy') {
         const msg = check.reason ?? 'Detected a conflict copy in the sync file.';
-        await updateStatus(state, { route: routeLabel, needsReconnect: false, result: msg });
+        await updateStatus(state, { route: routeLabel, needsReconnect: false, backupState: backupStateWhenPrimaryFailed(state, 'file'), result: msg });
         return { ok: false, code: 'conflict-copy', message: msg };
       }
 
@@ -189,9 +240,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       nextState.base = await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys);
 
       let backupState: string | null = null;
-      if (nextState.webdavEnabled && deps.mirrorEnvelope) {
-        const mirrored = await deps.mirrorEnvelope(packed.envelopeText, packed.generation);
-        backupState = mirrored.ok ? `Backup mirror updated (${mirrored.detail}).` : `Backup mirror failed: ${mirrored.detail}`;
+      if (nextState.webdavEnabled) {
+        const mirrored = await mirrorToWebDav(nextState, packed.envelopeText, packed.generation);
+        if (mirrored.etag) nextState.lastEtag = mirrored.etag;
+        backupState = mirrored.ok ? `Backup mirror: ${mirrored.detail}.` : `Backup mirror failed: ${mirrored.detail}`;
       }
 
       const summary = report
@@ -297,8 +349,163 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     };
   };
 
+  const runWebDavSync = async (keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => {
+    if (running) return { ok: false, code: 'error', message: 'A sync is already running.' };
+    running = true;
+    try {
+      const state = await loadState();
+      const key = keyOverride ?? await getKeyMaterial();
+      if (!key) {
+        await updateStatus(state, { route: 'webdav', result: 'Enter your sync passphrase to continue.' });
+        return { ok: false, code: 'no-key', message: 'Enter your sync passphrase to continue.' };
+      }
+      const cfg = await getWebDavConfig();
+      if (!cfg) {
+        await updateStatus(state, {
+          route: 'webdav',
+          backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
+          result: 'WebDAV is not configured yet.',
+        });
+        return { ok: false, code: 'error', message: 'WebDAV is not configured yet.' };
+      }
+
+      const got = await webdavGet(cfg, fetchImpl);
+      if (!got.ok) {
+        await updateStatus(state, {
+          route: 'webdav',
+          backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
+          result: got.error,
+        });
+        return { ok: false, code: 'error', message: got.error };
+      }
+
+      const localDoc = deps.getDoc();
+      const now = Date.now();
+      let nextDoc = localDoc;
+      let nextState = structuredClone(state);
+      let report: MergeReport | null = null;
+      let changed = false;
+
+      if (!got.empty) {
+        const check = await inspectSyncFileText(got.text, state.lastGeneration, state.lastEnvelopeHash);
+        if (check.kind === 'partial' || check.kind === 'conflict-copy') {
+          const msg = check.reason ?? 'Remote WebDAV file could not be safely merged.';
+          await updateStatus(state, {
+            route: 'webdav',
+            backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
+            result: msg,
+          });
+          return { ok: false, code: check.kind, message: msg };
+        }
+        const isSameAsLast = state.lastEnvelopeHash !== null && check.hash === state.lastEnvelopeHash;
+        if (!isSameAsLast) {
+          const applied = await applyRemoteEnvelope(got.text, localDoc, state, { keyMaterial: key }, { now });
+          if (!applied.ok) {
+            await updateStatus(state, {
+              route: 'webdav',
+              backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
+              result: applied.error,
+            });
+            return {
+              ok: false,
+              code: applied.code === 'replay' ? 'replay' : applied.code === 'wrong-passphrase' ? 'wrong-passphrase' : 'error',
+              message: applied.error,
+            };
+          }
+          report = applied.report;
+          changed = applied.changed;
+          nextDoc = applied.doc;
+          nextState = structuredClone(applied.nextState);
+          if (changed) {
+            const preMerge = structuredClone(localDoc);
+            const saved = await deps.replaceDoc(nextDoc);
+            if (!saved) {
+              const msg = 'Could not save the merged document locally.';
+              await updateStatus(state, {
+                route: 'webdav',
+                backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
+                result: msg,
+              });
+              return { ok: false, code: 'error', message: msg };
+            }
+            deps.onUndoAvailable?.(preMerge, report);
+          }
+        }
+      }
+
+      const packed = await packSyncEnvelope(nextDoc, nextState, key, nextState.base?.orderKeys);
+      const put = await webdavPut(cfg, packed.envelopeText, {
+        etag: got.etag,
+        expectedGeneration: nextState.lastGeneration,
+        fetchImpl,
+      });
+      if (!put.ok) {
+        await updateStatus(state, {
+          route: 'webdav',
+          backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
+          result: put.error,
+        });
+        return { ok: false, code: 'error', message: put.error };
+      }
+
+      const envHash = await sha256Hex(packed.envelopeText);
+      nextState.lastGeneration = packed.generation;
+      nextState.lastEnvelopeHash = envHash;
+      nextState.lastEtag = put.etag;
+      nextState.base = await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys);
+
+      let backupState: string | null = null;
+      if (nextState.fileEnabled) {
+        const mirrored = await mirrorToFile(packed.envelopeText);
+        backupState = mirrored.ok ? `Backup mirror: ${mirrored.detail}.` : `Backup mirror failed: ${mirrored.detail}`;
+      }
+
+      const summary = report
+        ? `Synced (WebDAV): +${report.added} added, ${report.updated} updated, ${report.deleted} deleted${report.conflicts.length ? `, ${report.conflicts.length} conflict(s)` : ''}.`
+        : 'Synced (WebDAV).';
+      nextState.status = {
+        lastSyncedAt: new Date(now).toISOString(),
+        route: 'webdav',
+        result: summary,
+        backupState,
+        needsReconnect: false,
+        lastReport: report ?? state.status.lastReport ?? null,
+      };
+      await saveState(nextState);
+      deps.onStatusChange?.(nextState);
+      return { ok: true, code: 'ok', message: summary, report, changed, envelopeText: packed.envelopeText };
+    } catch (err) {
+      const msg = (err as Error).message || 'WebDAV sync failed.';
+      const state = await loadState();
+      await updateStatus(state, {
+        route: 'webdav',
+        backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
+        result: msg,
+      });
+      return { ok: false, code: 'error', message: msg };
+    } finally {
+      running = false;
+    }
+  };
+
+  const runSyncNow = async (keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => {
+    const state = await loadState();
+    if (state.primaryRoute === 'webdav' && state.webdavEnabled) {
+      return runWebDavSync(keyOverride);
+    }
+    if (state.fileEnabled) {
+      return runFileSync(keyOverride, 'file');
+    }
+    if (state.webdavEnabled) {
+      return runWebDavSync(keyOverride);
+    }
+    return { ok: false, code: 'no-file', message: 'Turn on Route 1 (sync file) or Route 2 (WebDAV) first.' };
+  };
+
   return {
     runFileSync,
+    runWebDavSync,
+    runSyncNow,
     exportManualEnvelope,
     importManualEnvelope,
     scheduleAutoSync,

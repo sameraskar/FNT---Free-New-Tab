@@ -50,6 +50,36 @@ export async function requestPermission(name: PermName): Promise<boolean> {
   }
 }
 
+export function originPatternFor(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    return `${parsed.origin}/*`;
+  } catch {
+    return null;
+  }
+}
+
+export async function hasOriginPermission(rawUrl: string): Promise<boolean> {
+  const pattern = originPatternFor(rawUrl);
+  if (!pattern || !api?.permissions?.contains) return false;
+  try {
+    return Boolean(await api.permissions.contains({ origins: [pattern] }));
+  } catch {
+    return false;
+  }
+}
+
+export async function requestOriginPermission(rawUrl: string): Promise<boolean> {
+  const pattern = originPatternFor(rawUrl);
+  if (!pattern || !api?.permissions?.request) return false;
+  try {
+    return Boolean(await api.permissions.request({ origins: [pattern] }));
+  } catch {
+    return false;
+  }
+}
+
 export function faviconUrl(url: string, size = 64): string | null {
   // Firefox has no `favicon` permission or `_favicon` endpoint: a candidate built
   // from it would never resolve there, so never offer it on that browser.
