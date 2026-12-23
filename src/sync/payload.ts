@@ -1,0 +1,223 @@
+import type { Dial, Doc } from '../types';
+import { sanitizeIconData, validateDoc } from '../data/doc';
+import { MAX_ICON_DATA_URL_CHARS } from '../data/icon-cap';
+import { migrateRawDoc } from '../data/migrate';
+import {
+  EMPTY_SYNC_ORDER_KEYS,
+  SYNC_FORMAT_VERSION,
+  type StrippedSyncDial,
+  type SyncOrderKeys,
+  type SyncPayload,
+} from './types';
+
+function isObj(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** Deterministic JSON serialisation with sorted object keys. */
+export function canonicalStringify(value: unknown): string {
+  if (value === undefined) return 'null';
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalStringify(item)).join(',')}]`;
+  }
+  if (isObj(value)) {
+    const keys = Object.keys(value)
+      .filter((k) => value[k] !== undefined)
+      .sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalStringify(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export async function sha256Hex(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const RANK_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+const RANK_BASE = RANK_ALPHABET.length;
+
+export function makeOrderKey(index: number): string {
+  const n = (Math.max(0, Math.floor(index)) + 1) * 1000;
+  return `${String(n).padStart(8, '0')}`;
+}
+
+export function ensureOrderKeys(doc: Doc, existing?: SyncOrderKeys): SyncOrderKeys {
+  const out: SyncOrderKeys = {
+    dials: {},
+    folders: {},
+    todos: {},
+  };
+
+  const dialGroups = new Map<string, Dial[]>();
+  for (const d of doc.dials) {
+    const g = d.folderId ?? '__root__';
+    const arr = dialGroups.get(g) ?? [];
+    arr.push(d);
+    dialGroups.set(g, arr);
+  }
+  for (const group of dialGroups.values()) {
+    group.sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
+    group.forEach((d, idx) => {
+      out.dials[d.id] = existing?.dials[d.id] ?? makeOrderKey(idx);
+    });
+  }
+
+  [...doc.folders]
+    .sort((a, b) => a.position - b.position || a.id.localeCompare(b.id))
+    .forEach((f, idx) => {
+      out.folders[f.id] = existing?.folders[f.id] ?? makeOrderKey(idx);
+    });
+
+  [...doc.todos]
+    .sort((a, b) => a.position - b.position || a.id.localeCompare(b.id))
+    .forEach((t, idx) => {
+      out.todos[t.id] = existing?.todos[t.id] ?? makeOrderKey(idx);
+    });
+
+  return out;
+}
+
+/** Computes a lexicographic order key strictly between `before` and `after`. */
+export function midpointOrderKey(before?: string, after?: string): string {
+  const a = before ?? '';
+  const b = after ?? '';
+  let prefix = '';
+  let unconstrainedAbove = false;
+  const maxLen = Math.max(a.length, b.length) + 16;
+  for (let i = 0; i < maxLen; i += 1) {
+    const ca = i < a.length ? Math.max(0, RANK_ALPHABET.indexOf(a[i])) : 0;
+    const cb = !unconstrainedAbove && i < b.length
+      ? Math.max(0, RANK_ALPHABET.indexOf(b[i]))
+      : RANK_BASE;
+    if (ca === cb) {
+      prefix += RANK_ALPHABET[ca];
+      continue;
+    }
+    if (cb - ca > 1) {
+      const mid = Math.floor((ca + cb) / 2);
+      return prefix + RANK_ALPHABET[mid];
+    }
+    // cb - ca === 1: lock in ca and continue past `a` with no upper bound.
+    prefix += RANK_ALPHABET[ca];
+    unconstrainedAbove = true;
+  }
+  return `${prefix}V`;
+}
+
+export async function buildSyncPayload(doc: Doc, existingOrderKeys?: SyncOrderKeys): Promise<SyncPayload> {
+  const clone = structuredClone(doc);
+  const icons: Record<string, string> = {};
+  const strippedDials: StrippedSyncDial[] = [];
+
+  for (const dial of clone.dials) {
+    let iconHash: string | undefined;
+    if (dial.iconData) {
+      const safeIcon = sanitizeIconData(dial.iconData);
+      if (safeIcon && safeIcon.length <= MAX_ICON_DATA_URL_CHARS) {
+        iconHash = await sha256Hex(safeIcon);
+        icons[iconHash] = safeIcon;
+      }
+    }
+    strippedDials.push({
+      id: dial.id,
+      title: dial.title,
+      url: dial.url,
+      folderId: dial.folderId,
+      position: dial.position,
+      iconType: dial.iconType,
+      ...(iconHash ? { iconHash } : {}),
+      ...(dial.iconSource ? { iconSource: dial.iconSource } : {}),
+      ...(dial.sourceIconUrl ? { sourceIconUrl: dial.sourceIconUrl } : {}),
+      ...(dial.color ? { color: dial.color } : {}),
+      createdAt: dial.createdAt,
+      updatedAt: dial.updatedAt,
+    });
+  }
+
+  // Wallpapers stay local and are excluded from sync payloads.
+  if (clone.settings.wallpaper.mode === 'image') {
+    clone.settings.wallpaper.mode = 'preset';
+  }
+  clone.settings.wallpaper.imageKey = null;
+  clone.settings.wallpaper.storedKeys = [];
+  clone.settings.wallpaper.storedAvgColors = {};
+  clone.settings.wallpaper.lastRotatedAt = null;
+  clone.settings.lastExportAt = null;
+
+  const orderKeys = ensureOrderKeys(doc, existingOrderKeys);
+  const { dials: _d, wallpaperMeta: _w, ...rest } = clone;
+  return {
+    formatVersion: SYNC_FORMAT_VERSION,
+    doc: {
+      ...rest,
+      dials: strippedDials,
+      wallpaperMeta: null,
+    },
+    icons,
+    orderKeys,
+  };
+}
+
+export async function hydrateAndValidateSyncPayload(
+  raw: unknown,
+): Promise<{ ok: true; doc: Doc; orderKeys: SyncOrderKeys } | { ok: false; error: string }> {
+  if (!isObj(raw)) return { ok: false, error: 'Sync payload is not a JSON object.' };
+  if (raw.formatVersion !== SYNC_FORMAT_VERSION) {
+    return { ok: false, error: `Unsupported sync payload version: ${String(raw.formatVersion)}.` };
+  }
+  if (!isObj(raw.doc) || !Array.isArray(raw.doc.dials) || !Array.isArray(raw.doc.folders)) {
+    return { ok: false, error: 'Sync payload is missing document dials or folders.' };
+  }
+  const rawIcons = isObj(raw.icons) ? raw.icons : {};
+  const verifiedIcons = new Map<string, string>();
+  for (const [hash, value] of Object.entries(rawIcons)) {
+    if (typeof value !== 'string') continue;
+    const safe = sanitizeIconData(value);
+    if (!safe || safe.length > MAX_ICON_DATA_URL_CHARS) continue;
+    const actualHash = await sha256Hex(safe);
+    if (actualHash === hash) verifiedIcons.set(hash, safe);
+  }
+
+  const rehydratedDials = raw.doc.dials.map((item) => {
+    if (!isObj(item)) return item;
+    const { iconHash, ...rest } = item;
+    const iconData = typeof iconHash === 'string' ? verifiedIcons.get(iconHash) : undefined;
+    return {
+      ...rest,
+      ...(iconData ? { iconData } : {}),
+    };
+  });
+
+  const candidateDoc = {
+    ...raw.doc,
+    dials: rehydratedDials,
+    wallpaperMeta: null,
+  };
+  const migrated = migrateRawDoc(candidateDoc);
+  if (!migrated.ok) {
+    return { ok: false, error: migrated.error };
+  }
+  const checked = validateDoc(migrated.doc);
+  if (!checked.ok || !checked.doc) {
+    return { ok: false, error: checked.error ?? 'Inbound sync payload failed validation.' };
+  }
+
+  const rawKeys = isObj(raw.orderKeys) ? raw.orderKeys : EMPTY_SYNC_ORDER_KEYS;
+  const pickMap = (src: unknown): Record<string, string> => {
+    if (!isObj(src)) return {};
+    const res: Record<string, string> = {};
+    for (const [k, v] of Object.entries(src)) {
+      if (typeof v === 'string') res[k] = v;
+    }
+    return res;
+  };
+  const orderKeys: SyncOrderKeys = {
+    dials: pickMap(rawKeys.dials),
+    folders: pickMap(rawKeys.folders),
+    todos: pickMap(rawKeys.todos),
+  };
+
+  return { ok: true, doc: checked.doc, orderKeys: ensureOrderKeys(checked.doc, orderKeys) };
+}

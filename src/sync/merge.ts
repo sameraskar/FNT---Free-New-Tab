@@ -1,0 +1,500 @@
+import type { Dial, Doc, Folder, Note, Settings, Todo, Tombstone, TombstoneKind } from '../types';
+import { TOMBSTONE_MAX_AGE_MS, TOMBSTONE_MAX_COUNT, pruneTombstones } from '../data/ops';
+import { validateDoc } from '../data/doc';
+import { canonicalStringify, ensureOrderKeys, sha256Hex } from './payload';
+import type { MergeReport, SyncBaseSnapshot, SyncConflict, SyncOrderKeys } from './types';
+
+function entityCompareShape<T extends { position?: number }>(entity: T): unknown {
+  const copy = structuredClone(entity) as Record<string, unknown>;
+  // Order is compared via orderKeys, not array position.
+  delete copy.position;
+  return copy;
+}
+
+function hashMapFor<T extends { id: string }>(items: ReadonlyArray<T>, syncFn: (e: T) => string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const item of items) out[item.id] = syncFn(item);
+  return out;
+}
+
+function syncSettingsShape(settings: Settings): Record<string, unknown> {
+  const copy = structuredClone(settings) as unknown as Record<string, unknown>;
+  const wp = (copy.wallpaper ?? {}) as Record<string, unknown>;
+  delete wp.imageKey;
+  delete wp.storedKeys;
+  delete wp.storedAvgColors;
+  delete wp.lastRotatedAt;
+  if (wp.mode === 'image') wp.mode = 'preset';
+  delete copy.lastExportAt;
+  return copy;
+}
+
+export async function computeBaseSnapshot(
+  doc: Doc,
+  generation: number,
+  orderKeys?: SyncOrderKeys,
+): Promise<SyncBaseSnapshot> {
+  const hashObj = async (v: unknown) => sha256Hex(canonicalStringify(v));
+  const dials: Record<string, string> = {};
+  for (const d of doc.dials) dials[d.id] = await hashObj(entityCompareShape(d));
+  const folders: Record<string, string> = {};
+  for (const f of doc.folders) folders[f.id] = await hashObj(entityCompareShape(f));
+  const todos: Record<string, string> = {};
+  for (const t of doc.todos) todos[t.id] = await hashObj(entityCompareShape(t));
+  const notes: Record<string, string> = {};
+  for (const n of doc.notes) notes[n.id] = await hashObj(n);
+  return {
+    generation,
+    dials,
+    folders,
+    todos,
+    notes,
+    orderKeys: ensureOrderKeys(doc, orderKeys),
+    settingsHash: await hashObj(syncSettingsShape(doc.settings)),
+  };
+}
+
+function tombstoneMap(list: ReadonlyArray<Tombstone>): Map<string, Tombstone> {
+  const map = new Map<string, Tombstone>();
+  for (const t of list) {
+    const key = `${t.kind}:${t.id}`;
+    const prev = map.get(key);
+    if (!prev || t.deletedAt > prev.deletedAt) map.set(key, t);
+  }
+  return map;
+}
+
+function mergeOrderKey(
+  id: string,
+  localKey: string | undefined,
+  remoteKey: string | undefined,
+  baseKey: string | undefined,
+  preferRemote: boolean,
+): string | undefined {
+  if (localKey === remoteKey) return localKey;
+  if (localKey && !remoteKey) return localKey;
+  if (!localKey && remoteKey) return remoteKey;
+  if (baseKey !== undefined) {
+    const localChanged = localKey !== baseKey;
+    const remoteChanged = remoteKey !== baseKey;
+    if (localChanged && !remoteChanged) return localKey;
+    if (remoteChanged && !localChanged) return remoteKey;
+  }
+  return preferRemote ? remoteKey : localKey;
+}
+
+interface EntityMergeResult<T> {
+  items: T[];
+  orderKeys: Record<string, string>;
+}
+
+function mergeEntityCollection<T extends { id: string; updatedAt: number; position?: number }>(
+  kind: TombstoneKind,
+  labelOf: (item: T) => string,
+  localItems: ReadonlyArray<T>,
+  remoteItems: ReadonlyArray<T>,
+  baseHashes: Record<string, string> | undefined,
+  localHashes: Record<string, string>,
+  remoteHashes: Record<string, string>,
+  tombstones: Map<string, Tombstone>,
+  localOrder: Record<string, string>,
+  remoteOrder: Record<string, string>,
+  baseOrder: Record<string, string>,
+  report: MergeReport,
+  nextTombstones: Tombstone[],
+): EntityMergeResult<T> {
+  const localById = new Map(localItems.map((e) => [e.id, e]));
+  const remoteById = new Map(remoteItems.map((e) => [e.id, e]));
+  const ids = new Set<string>([...localById.keys(), ...remoteById.keys()]);
+  for (const t of tombstones.values()) {
+    if (t.kind === kind) ids.add(t.id);
+  }
+
+  const out: T[] = [];
+  const outOrder: Record<string, string> = {};
+
+  for (const id of ids) {
+    const local = localById.get(id);
+    const remote = remoteById.get(id);
+    const tomb = tombstones.get(`${kind}:${id}`);
+    const baseHash = baseHashes?.[id];
+
+    // Both deleted (or only tombstone exists)
+    if (!local && !remote) {
+      if (tomb) nextTombstones.push(tomb);
+      continue;
+    }
+
+    // Delete vs edit: compare tombstone.deletedAt vs surviving entity.updatedAt
+    if (local && !remote) {
+      if (tomb) {
+        if (tomb.deletedAt >= local.updatedAt) {
+          report.deleted += 1;
+          nextTombstones.push(tomb);
+          continue;
+        }
+        // Local edit is strictly newer than tombstone -> keep local edit, remove tombstone.
+        out.push(structuredClone(local));
+        if (localOrder[id]) outOrder[id] = localOrder[id];
+        continue;
+      }
+      if (baseHash !== undefined) {
+        // Existed at base and vanished remotely without explicit tombstone: treat as remote delete.
+        const remoteDeletedAt = 0;
+        if (localHashes[id] === baseHash && remoteDeletedAt === 0) {
+          report.deleted += 1;
+          nextTombstones.push({ id, kind, deletedAt: Date.now() });
+          continue;
+        }
+      }
+      out.push(structuredClone(local));
+      if (localOrder[id]) outOrder[id] = localOrder[id];
+      continue;
+    }
+
+    if (!local && remote) {
+      if (tomb) {
+        if (tomb.deletedAt >= remote.updatedAt) {
+          // Tombstone blocks resurrection of older remote copy.
+          nextTombstones.push(tomb);
+          continue;
+        }
+        // Remote edit is strictly newer than tombstone -> accept remote edit.
+        out.push(structuredClone(remote));
+        if (remoteOrder[id]) outOrder[id] = remoteOrder[id];
+        report.added += 1;
+        continue;
+      }
+      if (baseHash !== undefined && remoteHashes[id] === baseHash) {
+        // Existed at base and was deleted locally; keep deleted.
+        nextTombstones.push({ id, kind, deletedAt: Date.now() });
+        continue;
+      }
+      out.push(structuredClone(remote));
+      if (remoteOrder[id]) outOrder[id] = remoteOrder[id];
+      report.added += 1;
+      continue;
+    }
+
+    // Both exist locally and remotely
+    const l = local!;
+    const r = remote!;
+    // Even if both objects exist, a strictly newer tombstone wins over both.
+    if (tomb && tomb.deletedAt > l.updatedAt && tomb.deletedAt > r.updatedAt) {
+      report.deleted += 1;
+      nextTombstones.push(tomb);
+      continue;
+    }
+
+    const lHash = localHashes[id];
+    const rHash = remoteHashes[id];
+    const lChanged = baseHash === undefined ? true : lHash !== baseHash;
+    const rChanged = baseHash === undefined ? true : rHash !== baseHash;
+
+    let winner: T;
+    let preferRemoteOrder = false;
+
+    if (lHash === rHash) {
+      winner = structuredClone(l);
+      preferRemoteOrder = r.updatedAt > l.updatedAt;
+    } else if (lChanged && !rChanged) {
+      winner = structuredClone(l);
+      preferRemoteOrder = false;
+    } else if (rChanged && !lChanged) {
+      winner = structuredClone(r);
+      preferRemoteOrder = true;
+      report.updated += 1;
+    } else {
+      // Both changed: newer updatedAt wins; loser listed in conflict report.
+      if (r.updatedAt > l.updatedAt) {
+        winner = structuredClone(r);
+        preferRemoteOrder = true;
+        report.updated += 1;
+        report.conflictsKeptRemote += 1;
+        report.conflicts.push({
+          kind,
+          id,
+          label: labelOf(r),
+          kept: 'remote',
+          localUpdatedAt: l.updatedAt,
+          remoteUpdatedAt: r.updatedAt,
+          reason: 'Edited on both devices; kept newer remote version.',
+        });
+      } else {
+        winner = structuredClone(l);
+        preferRemoteOrder = false;
+        report.conflictsKeptLocal += 1;
+        report.conflicts.push({
+          kind,
+          id,
+          label: labelOf(l),
+          kept: 'local',
+          localUpdatedAt: l.updatedAt,
+          remoteUpdatedAt: r.updatedAt,
+          reason: 'Edited on both devices; kept local version.',
+        });
+      }
+    }
+
+    const mergedKey = mergeOrderKey(id, localOrder[id], remoteOrder[id], baseOrder[id], preferRemoteOrder);
+    if (mergedKey) outOrder[id] = mergedKey;
+    out.push(winner);
+  }
+
+  return { items: out, orderKeys: outOrder };
+}
+
+function sortByOrderKey<T extends { id: string; position: number }>(
+  items: T[],
+  orderKeys: Record<string, string>,
+): void {
+  items.sort((a, b) => {
+    const ka = orderKeys[a.id] ?? '';
+    const kb = orderKeys[b.id] ?? '';
+    if (ka !== kb) return ka < kb ? -1 : 1;
+    if (a.position !== b.position) return a.position - b.position;
+    return a.id.localeCompare(b.id);
+  });
+  items.forEach((item, i) => {
+    item.position = i;
+  });
+}
+
+export interface MergeDocumentsResult {
+  doc: Doc;
+  orderKeys: SyncOrderKeys;
+  report: MergeReport;
+  changed: boolean;
+}
+
+export async function mergeDocuments(
+  local: Doc,
+  remote: Doc,
+  base: SyncBaseSnapshot | null,
+  options: {
+    localOrderKeys?: SyncOrderKeys;
+    remoteOrderKeys?: SyncOrderKeys;
+    now?: number;
+  } = {},
+): Promise<MergeDocumentsResult> {
+  const now = options.now ?? Date.now();
+  const report: MergeReport = {
+    at: new Date(now).toISOString(),
+    added: 0,
+    updated: 0,
+    deleted: 0,
+    conflictsKeptLocal: 0,
+    conflictsKeptRemote: 0,
+    conflicts: [],
+  };
+
+  const hashObj = async (v: unknown) => sha256Hex(canonicalStringify(v));
+  const localOrderKeys = ensureOrderKeys(local, options.localOrderKeys);
+  const remoteOrderKeys = ensureOrderKeys(remote, options.remoteOrderKeys);
+  const baseOrderKeys = base?.orderKeys ?? { dials: {}, folders: {}, todos: {} };
+
+  const localDialHashes: Record<string, string> = {};
+  for (const d of local.dials) localDialHashes[d.id] = await hashObj(entityCompareShape(d));
+  const remoteDialHashes: Record<string, string> = {};
+  for (const d of remote.dials) remoteDialHashes[d.id] = await hashObj(entityCompareShape(d));
+
+  const localFolderHashes: Record<string, string> = {};
+  for (const f of local.folders) localFolderHashes[f.id] = await hashObj(entityCompareShape(f));
+  const remoteFolderHashes: Record<string, string> = {};
+  for (const f of remote.folders) remoteFolderHashes[f.id] = await hashObj(entityCompareShape(f));
+
+  const localTodoHashes: Record<string, string> = {};
+  for (const t of local.todos) localTodoHashes[t.id] = await hashObj(entityCompareShape(t));
+  const remoteTodoHashes: Record<string, string> = {};
+  for (const t of remote.todos) remoteTodoHashes[t.id] = await hashObj(entityCompareShape(t));
+
+  const localNoteHashes: Record<string, string> = {};
+  for (const n of local.notes) localNoteHashes[n.id] = await hashObj(n);
+  const remoteNoteHashes: Record<string, string> = {};
+  for (const n of remote.notes) remoteNoteHashes[n.id] = await hashObj(n);
+
+  const combinedTombstones = tombstoneMap([...(local.tombstones ?? []), ...(remote.tombstones ?? [])]);
+  const nextTombstones: Tombstone[] = [];
+
+  const mergedFolders = mergeEntityCollection<Folder>(
+    'folder',
+    (f) => f.title,
+    local.folders,
+    remote.folders,
+    base?.folders,
+    localFolderHashes,
+    remoteFolderHashes,
+    combinedTombstones,
+    localOrderKeys.folders,
+    remoteOrderKeys.folders,
+    baseOrderKeys.folders,
+    report,
+    nextTombstones,
+  );
+  sortByOrderKey(mergedFolders.items, mergedFolders.orderKeys);
+  const validFolderIds = new Set(mergedFolders.items.map((f) => f.id));
+
+  const mergedDials = mergeEntityCollection<Dial>(
+    'dial',
+    (d) => d.title,
+    local.dials,
+    remote.dials,
+    base?.dials,
+    localDialHashes,
+    remoteDialHashes,
+    combinedTombstones,
+    localOrderKeys.dials,
+    remoteOrderKeys.dials,
+    baseOrderKeys.dials,
+    report,
+    nextTombstones,
+  );
+  for (const d of mergedDials.items) {
+    if (d.folderId && !validFolderIds.has(d.folderId)) d.folderId = null;
+  }
+  // Sort dials per folder using merged order keys.
+  const dialGroups = new Map<string, Dial[]>();
+  for (const d of mergedDials.items) {
+    const g = d.folderId ?? '__root__';
+    const arr = dialGroups.get(g) ?? [];
+    arr.push(d);
+    dialGroups.set(g, arr);
+  }
+  const reorderedDials: Dial[] = [];
+  for (const group of dialGroups.values()) {
+    sortByOrderKey(group, mergedDials.orderKeys);
+    reorderedDials.push(...group);
+  }
+
+  const mergedTodos = mergeEntityCollection<Todo>(
+    'todo',
+    (t) => t.text,
+    local.todos,
+    remote.todos,
+    base?.todos,
+    localTodoHashes,
+    remoteTodoHashes,
+    combinedTombstones,
+    localOrderKeys.todos,
+    remoteOrderKeys.todos,
+    baseOrderKeys.todos,
+    report,
+    nextTombstones,
+  );
+  sortByOrderKey(mergedTodos.items, mergedTodos.orderKeys);
+
+  const mergedNotes = mergeEntityCollection<Note>(
+    'note',
+    (n) => n.title || 'Untitled note',
+    local.notes,
+    remote.notes,
+    base?.notes,
+    localNoteHashes,
+    remoteNoteHashes,
+    combinedTombstones,
+    {},
+    {},
+    {},
+    report,
+    nextTombstones,
+  );
+  mergedNotes.items.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+
+  // Merge settings while preserving device-local wallpaper blobs and lastExportAt.
+  const localSettingsHash = await hashObj(syncSettingsShape(local.settings));
+  const remoteSettingsHash = await hashObj(syncSettingsShape(remote.settings));
+  const localDocTs = Date.parse(local.updatedAt) || 0;
+  const remoteDocTs = Date.parse(remote.updatedAt) || 0;
+
+  let mergedSettings: Settings = structuredClone(local.settings);
+  const settingsChangedLocal = base ? localSettingsHash !== base.settingsHash : true;
+  const settingsChangedRemote = base ? remoteSettingsHash !== base.settingsHash : true;
+
+  if (localSettingsHash !== remoteSettingsHash) {
+    const takeRemote =
+      (settingsChangedRemote && !settingsChangedLocal) ||
+      (settingsChangedRemote && settingsChangedLocal && remoteDocTs > localDocTs);
+    if (takeRemote) {
+      mergedSettings = {
+        ...structuredClone(remote.settings),
+        lastExportAt: local.settings.lastExportAt,
+        wallpaper: {
+          ...structuredClone(remote.settings.wallpaper),
+          mode: local.settings.wallpaper.mode === 'image' ? 'image' : remote.settings.wallpaper.mode,
+          imageKey: local.settings.wallpaper.imageKey,
+          storedKeys: local.settings.wallpaper.storedKeys ?? [],
+          storedAvgColors: local.settings.wallpaper.storedAvgColors ?? {},
+          lastRotatedAt: local.settings.wallpaper.lastRotatedAt ?? null,
+          avgColor: local.settings.wallpaper.mode === 'image'
+            ? local.settings.wallpaper.avgColor
+            : remote.settings.wallpaper.avgColor,
+        },
+      };
+      report.updated += 1;
+    }
+  }
+
+  // Merge weather cities by id.
+  const cityMap = new Map(local.weatherCities.map((c) => [c.id, c]));
+  for (const c of remote.weatherCities) {
+    if (!cityMap.has(c.id)) cityMap.set(c.id, structuredClone(c));
+  }
+
+  const nextDoc: Doc = {
+    schemaVersion: local.schemaVersion,
+    settings: mergedSettings,
+    dials: reorderedDials,
+    folders: mergedFolders.items,
+    todos: mergedTodos.items,
+    notes: mergedNotes.items,
+    tombstones: nextTombstones.filter((t) => t.deletedAt >= now - TOMBSTONE_MAX_AGE_MS).slice(0, TOMBSTONE_MAX_COUNT),
+    weatherCities: [...cityMap.values()],
+    wallpaperMeta: local.wallpaperMeta,
+    updatedAt: new Date(now).toISOString(),
+    deviceId: local.deviceId,
+    revision: Math.max(local.revision, remote.revision) + 1,
+  };
+  pruneTombstones(nextDoc, now);
+  const checked = validateDoc(nextDoc);
+  const safeDoc = checked.ok && checked.doc ? checked.doc : nextDoc;
+
+  const finalOrderKeys: SyncOrderKeys = {
+    dials: mergedDials.orderKeys,
+    folders: mergedFolders.orderKeys,
+    todos: mergedTodos.orderKeys,
+  };
+
+  const localCmpHash = await hashObj({
+    d: hashMapFor(local.dials, (d) => `${d.id}:${d.position}:${d.folderId ?? ''}:${localDialHashes[d.id]}`),
+    f: hashMapFor(local.folders, (f) => `${f.id}:${f.position}:${localFolderHashes[f.id]}`),
+    t: hashMapFor(local.todos, (t) => `${t.id}:${t.position}:${localTodoHashes[t.id]}`),
+    n: hashMapFor(local.notes, (n) => `${n.id}:${localNoteHashes[n.id]}`),
+    s: localSettingsHash,
+  });
+  const afterCmpHash = await hashObj({
+    d: hashMapFor(safeDoc.dials, (d) => `${d.id}:${d.position}:${d.folderId ?? ''}`),
+    f: hashMapFor(safeDoc.folders, (f) => `${f.id}:${f.position}`),
+    t: hashMapFor(safeDoc.todos, (t) => `${t.id}:${t.position}`),
+    n: hashMapFor(safeDoc.notes, (n) => `${n.id}:${n.updatedAt}`),
+    s: await hashObj(syncSettingsShape(safeDoc.settings)),
+  });
+  const changed =
+    report.added > 0 ||
+    report.updated > 0 ||
+    report.deleted > 0 ||
+    canonicalStringify(localOrderKeys) !== canonicalStringify(ensureOrderKeys(safeDoc, finalOrderKeys)) ||
+    localCmpHash !== afterCmpHash && (
+      local.dials.length !== safeDoc.dials.length ||
+      local.folders.length !== safeDoc.folders.length ||
+      local.todos.length !== safeDoc.todos.length ||
+      local.notes.length !== safeDoc.notes.length ||
+      localSettingsHash !== await hashObj(syncSettingsShape(safeDoc.settings))
+    );
+
+  return {
+    doc: safeDoc,
+    orderKeys: ensureOrderKeys(safeDoc, finalOrderKeys),
+    report,
+    changed,
+  };
+}
