@@ -4,6 +4,30 @@ All notable changes to Free New Tab are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-23
+
+This release adds optional end-to-end encrypted sync (sync file default route and optional WebDAV extra), a new extension icon, hover glow fixes with a live colour picker, and focus mode polish.
+
+### Added
+
+- Transport-independent encrypted sync engine using AES-256-GCM, PBKDF2-SHA256 (600,000 iterations), per-envelope random salt and IV, associated data binding format version and generation, and replay rejection.
+- Passphrase creation dialog that explains in plain language that passphrases cannot be recovered, requires typing twice with a minimum length and strength hint, gates Create on an explicit saved checkbox, offers a Download recovery note button (passphrase omitted unless ticked), and keeps Remember on this device unticked by default.
+- Canonical sync payload with icons deduplicated by content hash and local wallpapers excluded.
+- Three-way per-entity merge with `id`, `updatedAt`, tombstones, order keys, merge report dialog (added, updated, deleted, conflicts kept local/remote), and an undo toast to revert the last merge.
+- Route 1 (default): sync through a folder you already have (Google Drive, OneDrive or Dropbox) using the File System Access API on Chromium with IndexedDB handle persistence, reconnect button after restart, atomic writes, debounced auto-sync, and partial/conflict-copy detection. Firefox uses an honest manual export/import flow with the same merge engine and report.
+- Route 2 (optional extra): WebDAV sync (for example Koofr or Nextcloud) with local-only app password storage, ETag/`If-Match` conditional PUT with generation fallback, clear errors for 401/403, URL, TLS and CORS issues, and dual-route primary-merge plus secondary-mirror backup mode.
+- Hover glow colour picker with live preview and reset to default in Settings, validated as a hex colour.
+- New extension icon exported at 16, 32, 48 and 128 px with transparent corners from `assets/icon-source.png`, plus regenerated store assets in `store-assets/`.
+
+### Fixed
+
+- Hover glow no longer fills the transparent rounded-square tile outline. The glow now sits strictly under the icon artwork in both icon-only and boxed modes.
+- Focus mode keeps the search bar and dial grid in their exact normal positions and hides the Add dial tile while active.
+
+### Permissions
+
+- Added `optional_host_permissions: ["https://*/*", "http://*/*"]` in both Chromium and Firefox manifests. No host permission is requested at install; permission is requested for the exact origin only when the user enables Route 2 (WebDAV).
+
 ## [1.1.0] - 2026-12-22
 
 This release delivers stages 0 to 4: local diagnostics, schema migration and data hardening, faster startup with lazy-loaded panels, new bookmark and dial importers with preview, skippable fresh-install onboarding, and daily-driver features with zero new permissions and no new network calls.

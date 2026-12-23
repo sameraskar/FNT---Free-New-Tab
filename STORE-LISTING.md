@@ -14,22 +14,23 @@ A private, local-first new tab page with speed dials, folders and notes. No acco
 
 Free New Tab replaces your new tab page with a calm, fast start page that works entirely offline.
 
-Your dials, folders, to-dos, notes and settings stay on your own computer. There is no account to create, no sync service, no analytics, no telemetry and no advertising. The developer never receives your data.
+Your dials, folders, to-dos, notes and settings stay on your own computer. There is no account to create, no server of ours, no analytics, no telemetry and no advertising. The developer never receives your data.
 
 Features:
 
 - Speed dials with live-reflow drag and drop. The other dials move aside while you drag, so you always see where one will land.
 - Folders with a mini preview of their contents and a full panel for the dials inside.
-- Icon-only or boxed dials, with a configurable hover glow.
-- A right rail for bookmarks, history, top sites, apps and extensions, to-dos with a count badge, notes and weather.
-- Sidebar setting with always visible, auto-hide and hidden modes.
+- Icon-only or boxed dials, with a customisable hover glow colour that sits cleanly under the icon only (no tile outline).
+- A right rail for bookmarks, history, top sites, apps and extensions, to-dos with due dates and a count badge, notes and weather.
+- Sidebar setting with always visible, auto-hide and hidden modes, plus a focus mode shortcut.
 - Search with 11 bundled engines, an engine switcher and custom engines. No suggestions, so keystrokes stay on the page.
-- Original wallpapers, gradients, solid colours and local uploads, with blur, dark mask, daily change and random selection.
+- Original wallpapers, gradients, solid colours and local uploads, with blur, dark mask, daily change, random selection and local rotation.
+- Optional end-to-end encrypted sync (AES-256-GCM): Route 1 syncs through a folder you already have (Google Drive, OneDrive or Dropbox; manual file export/import on Firefox). Route 2 is an optional WebDAV extra for your own server (such as Koofr or Nextcloud).
 - Weather after you add a city, using Open-Meteo with no location tracking.
 - Backup export and import in the extension's own format, with optional passphrase encryption.
-- Import of your dials, notes and icons from a backup exported by another new tab page.
+- Import of your dials, notes and icons from Netscape HTML, Bonjourr JSON, CSV, JSON dial lists, or a legacy backup.
 
-Privacy in one line: the only network requests are a weather lookup after you add a city, favicon image loads from sites you added, and icon downloads from a backup you chose to import.
+Privacy in one line: with sync off, the only network requests are a weather lookup after you add a city, favicon image loads from sites you added, and icon downloads from a backup you chose to import. With sync on, only encrypted bytes leave your browser to your own folder or WebDAV server.
 
 Your data is yours. Export it at any time from Settings.
 
@@ -43,25 +44,25 @@ Productivity
 - Firefox Add-ons (addons.mozilla.org): a free AMO developer account, at least one screenshot, and listing details. First submission goes through Mozilla review; the packaged zip is the upload.
 - Chrome Web Store: developer account with a one-time registration fee, screenshots at 1280 x 800, a 1280 x 800 or 640 x 400 promotional image, a 440 x 280 small promo tile and a privacy practices form.
 
-### Source images
+### Generated store assets (`store-assets/`)
 
-The images in `docs/screenshots/` are the source for every store listing, and the same files are used in `README.md`. Fit each one onto the store's 1280 x 800 canvas (crop or pad, never stretch) before uploading.
+| File | Size | Listing use |
+|---|---|---|
+| `store-assets/store-icon-300x300.png` | 300 x 300 | Store icon (transparent corners) |
+| `store-assets/promo-440x280.png` | 440 x 280 | Small promotional tile |
+| `store-assets/promo-640x400.png` | 640 x 400 | Medium promotional image |
+| `store-assets/promo-1280x800.png` | 1280 x 800 | Large promotional image |
+
+### Source screenshots (`docs/screenshots/`)
+
+The images in `docs/screenshots/` are the existing screenshots used in `README.md`. Refresh 1280 x 800 live captures from the 1.2.0 unpacked build before uploading to show the new icon, glow picker, focus mode, and Sync settings section.
 
 | File | What it shows | Listing use |
 |---|---|---|
 | `docs/screenshots/hero-nature.png` | Dial grid over a photo wallpaper | Large screenshot, first slot |
-| `docs/screenshots/hero-solid.png` | Dial grid over a flat solid colour | Large screenshot |
 | `docs/screenshots/hero-gradient.png` | Dial grid over a gradient wallpaper | Large screenshot |
-| `docs/screenshots/hero-rail.png` | Full page with the right rail pinned open | Large screenshot showing the rail |
 | `docs/screenshots/panel-bookmarks.png` | Bookmarks panel | Feature screenshot |
 | `docs/screenshots/panel-history.png` | History panel | Feature screenshot |
-| `docs/screenshots/panel-top-sites.png` | Top sites panel | Feature screenshot |
-| `docs/screenshots/panel-apps.png` | Apps and extensions panel | Feature screenshot |
-| `docs/screenshots/panel-todos.png` | To-dos panel | Feature screenshot |
-| `docs/screenshots/panel-notes.png` | Notes panel | Feature screenshot |
-| `docs/screenshots/panel-weather.png` | Weather panel | Feature screenshot |
-
-The panel shots are also suitable for the smaller feature slots in each store's form, and `hero-nature.png` is the best candidate for the 1280 x 800 or 640 x 400 promotional image if you do not want a separate design.
 
 ## Privacy policy URL
 
@@ -75,4 +76,5 @@ The stores ask for a public URL. Use the `PRIVACY.md` file on the GitHub reposit
 - Bookmarks, history and top sites are read locally through browser APIs and are never transmitted.
 - Weather requests go to Open-Meteo only after the user adds a city.
 - Icon images are loaded from sites the user added, and from links inside a backup file the user chose to import.
+- Optional sync sends only AES-256-GCM encrypted bytes to a file folder or WebDAV server chosen by the user. WebDAV host access uses `optional_host_permissions` requested only when the user enables Route 2.
 - The extension is used for a single purpose: replacing the new tab page.

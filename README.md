@@ -1,6 +1,10 @@
+<p align="center">
+  <img src="assets/icons/icon-128.png" width="96" height="96" alt="Free New Tab icon">
+</p>
+
 # Free New Tab
 
-A private, local-first new tab page. No account, no tracking, and your data never leaves your browser: speed dials, folders, notes, bookmarks and settings are stored on your own computer, and the full backup file is yours to keep.
+A private, local-first new tab page. No account, no tracking, and with sync off nothing leaves your browser: speed dials, folders, notes, bookmarks and settings are stored on your own computer. Optional end-to-end encrypted sync lets you keep browsers in step using a folder you already have or your own WebDAV server.
 
 ![Free New Tab on a nature photo wallpaper: a search box above a grid of speed dial icons](docs/screenshots/hero-nature.png)
 
@@ -36,6 +40,7 @@ The same import path is planned for other popular new tab pages, so switching st
 - **Auto-hide sidebar**: the rail can be always visible, auto-hide behind a right-edge hot zone, or hidden, with the settings gear always reachable.
 - **Search**: 11 bundled search engines, an engine switcher beside the box, and custom engines via an `https://…/%s` template. No suggestions, so keystrokes stay on the page.
 - **Wallpapers**: original bundled images, gradients, solid colours, local uploads, plus blur, dark mask, daily change and random options. See [Wallpapers](#wallpapers).
+- **Optional encrypted sync**: keep browsers in sync with end-to-end AES-256-GCM encryption through Route 1 (a sync file in a folder you already have, such as Google Drive, OneDrive or Dropbox; manual export/import on Firefox) or Route 2 (your own WebDAV server, optional extra). See [Sync](#sync).
 - **Backup**: export and import your own JSON backup, optionally encrypted with AES-GCM from a passphrase you choose, and import a backup exported from another new tab page, including its dial icons.
 - **To-dos and notes**: stored locally, surviving browser restarts.
 
@@ -96,6 +101,15 @@ One slim tab on the right edge holds your bookmarks, history, top sites, apps an
 
 **Weather.** Add a city and the panel shows the current conditions and forecast from Open-Meteo. There is no API key, no account and no geolocation request: you type the city yourself, and results are cached for 30 minutes.
 
+## Sync
+
+Sync is completely optional and off by default. With sync off, nothing leaves your browser. With sync on, only AES-256-GCM end-to-end encrypted bytes leave your browser (PBKDF2-SHA256 with 600,000 iterations, random salt and IV per envelope, and replay protection). You create the passphrase yourself; Free New Tab never sees it and cannot recover it if lost. Wallpapers stay local on each device and are not synced.
+
+- **Route 1: Sync file (default).** Sync through a folder you already have, like Google Drive, OneDrive or Dropbox. No account, no sign-in. On Chromium browsers, Free New Tab writes atomically to the chosen file (and shows a reconnect button after a browser restart when write permission resets). On Firefox, automatic writes to a chosen folder file are not supported, so Route 1 uses an honest manual export and import flow with the exact same merge engine and report.
+- **Route 2: WebDAV (optional extra).** Sync through your own WebDAV server, for example Koofr or Nextcloud. You need an account there and an app password. Nobody has to add this. Permission is requested only for the exact origin you enter, at the moment you click Enable, and your app password stays in local browser storage only.
+
+When both routes are enabled, one route is designated primary and performs the merge, while the second mirrors the same encrypted envelope as a backup. Every sync that changes your page records a merge report and shows an undo toast.
+
 ## Network calls the extension can make
 
 This is the complete list. Nothing else is contacted, ever.
@@ -103,6 +117,7 @@ This is the complete list. Nothing else is contacted, ever.
 1. **Open-Meteo, weather only, and only after you add a city.** `geocoding-api.open-meteo.com` for city search and `api.open-meteo.com` for the forecast. Results are cached for 30 minutes. There is no geolocation, no weather request before you add a city, and no API key.
 2. **Favicon and apple-touch-icon probing.** For a dial you added, the page tries `/favicon.ico`, `/apple-touch-icon.png` and `/apple-touch-icon-precomposed.png` on that dial's own origin, loaded as images. In Chromium-based browsers it then falls back to the browser's own favicon cache; Firefox has no such endpoint and skips that step. If nothing resolves, the dial shows a letter tile. A dial's HTML is never fetched, so there are no CORS errors.
 3. **Icon downloads during a backup import.** If you choose a legacy backup and leave the icon option ticked, the icon images whose links are written inside that file you selected are downloaded once and stored locally. Nothing is fetched in the background or on a schedule, and imported backups are never used to contact a vendor service.
+4. **Optional WebDAV sync (Route 2 only).** If you explicitly enable Route 2 and grant permission for that origin, Free New Tab sends GET and PUT requests carrying only the encrypted sync envelope to the single WebDAV URL you entered.
 
 No analytics, no telemetry, no remote code, no CDN, no web fonts.
 
@@ -143,11 +158,10 @@ The toolchain uses `tsc` and Node's built-in test runner rather than a bundler a
 
 ## Your data
 
-Everything lives in your browser. A single versioned JSON document (`schemaVersion: 1`) holds settings, dials, folders, to-dos, notes, weather cities, wallpaper metadata, a generated device id, a revision counter and a modification date. It is written to the extension's local storage; icons are stored inline in that document as data URLs, and wallpaper images are kept as blobs in IndexedDB. Nothing is sent anywhere. Export from Settings gives you that document as a plain or passphrase-encrypted JSON file that belongs to you; an encrypted file cannot be recovered without its passphrase, while the data already in the browser is unaffected.
+Everything lives in your browser. A single versioned JSON document (`schemaVersion: 2`) holds settings, dials, folders, to-dos, notes, deletion tombstones, weather cities, wallpaper metadata, a generated device id, a revision counter and a modification date. It is written to the extension's local storage; icons are stored inline in that document as capped data URLs, and wallpaper images are kept as blobs in IndexedDB. With sync turned off, nothing is sent anywhere. With sync turned on, only encrypted bytes leave your browser to the folder or WebDAV server you choose. Export from Settings gives you that document as a plain or passphrase-encrypted JSON file that belongs to you; an encrypted file cannot be recovered without its passphrase, while the data already in the browser is unaffected.
 
 ## Roadmap
 
-- No sync is planned. The browser's own `storage.sync` allows about 100 KB in total, which cannot hold a page with uploaded icons, so sync would need a design of its own before it could be promised.
 - No accounts, no servers, no analytics. That is not a roadmap item; it is the product.
 
 ## Contributing

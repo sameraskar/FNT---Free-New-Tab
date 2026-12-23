@@ -4,16 +4,26 @@ Free New Tab collects no personal data. The developer does not receive, store or
 
 There is no server belonging to this project, no account, no analytics, no telemetry, no advertising and no remote code.
 
-All data you create (dials, folders, to-dos, notes, weather cities, wallpaper choices and settings) is stored locally in your own browser. It leaves your browser only when you export a backup file yourself, and that file is written to your computer, not uploaded.
+All data you create (dials, folders, to-dos, notes, weather cities, wallpaper choices and settings) is stored locally in your own browser.
+
+With sync turned off, nothing leaves your browser except when you export a backup file yourself (written to your computer, not uploaded).
+
+With optional sync turned on, only AES-256-GCM end-to-end encrypted bytes leave your browser, to a destination you choose and control:
+
+- **Route 1 (sync file, default):** written to a file inside a folder you already have (for example Google Drive, OneDrive or Dropbox). On Firefox, this is a manual export and import of the same encrypted file.
+- **Route 2 (WebDAV, optional extra):** uploaded to your own WebDAV server (for example Koofr or Nextcloud) after you grant site permission for that exact origin only. Your WebDAV app password is stored locally in your browser only and is never placed inside the encrypted sync file.
+
+Wallpapers always stay local on each device and are not synced.
 
 The extension makes network requests only in these cases, each started by your own action:
 
 1. Weather lookups to Open-Meteo (`geocoding-api.open-meteo.com` and `api.open-meteo.com`) after you add a city to the Weather panel.
 2. Favicon and apple-touch-icon image loads from the origin of a site you added as a dial, to show its icon.
 3. Icon image downloads from links contained in a backup file you chose to import, only when you leave the icon download option enabled.
+4. Optional WebDAV sync requests to the single server URL you configure, only after you enable Route 2 and grant origin permission.
 
 No other hosts are contacted. No browsing history, bookmark or top-site data is ever transmitted; those panels read the browser's own local APIs only.
 
 Questions or reports: please open an issue at the project's GitHub repository.
 
-Last updated: 3 December 2026.
+Last updated: 23 December 2026.
