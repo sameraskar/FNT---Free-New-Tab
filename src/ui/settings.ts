@@ -24,6 +24,7 @@ import { DEFAULT_GLOW_COLOR } from '../data/defaults';
 import { getLastBootTiming, readStoredTimings } from '../boot-timing';
 import { buildDiagnosticsText } from '../data/diagnostics';
 import { openImportFilePreview } from './import-preview';
+import { buildSyncSection } from './sync-settings';
 
 interface SettingsCtx {
   getDoc: () => Doc;
@@ -42,6 +43,8 @@ interface SettingsCtx {
   readRecoveryCopies?: () => Promise<Array<{ preservedAt: string; raw: unknown }>>;
   /** Removes every kept copy. Resolves false when it could not be removed. */
   deleteRecoveryCopy?: () => Promise<boolean>;
+  scheduleAutoSync?: () => void;
+  cancelAutoSync?: () => void;
 }
 
 export function openSettings(ctx: SettingsCtx): void {
@@ -166,6 +169,13 @@ export function openSettings(ctx: SettingsCtx): void {
       wallpaperSection(ctx, draw),
       searchSection(ctx, draw),
       weatherSection(ctx, draw),
+      buildSyncSection({
+        getDoc: ctx.getDoc,
+        replaceDoc: ctx.replaceDoc,
+        rerenderAll: ctx.rerenderAll,
+        scheduleAutoSync: ctx.scheduleAutoSync,
+        cancelAutoSync: ctx.cancelAutoSync,
+      }),
       backupSection(ctx, draw),
       aboutSection(ctx),
     );
@@ -712,7 +722,7 @@ export function exportOversizeWarning(bytes: number): string | null {
 
 function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
   const s = ctx.getDoc().settings;
-  const input = el('input', { type: 'file', accept: '.json,application/json', hidden: true });
+  const input = el('input', { type: 'file', accept: '.json,application/json', 'aria-label': 'Restore backup file', hidden: true });
   const legacyInput = el('input', { type: 'file', accept: '.infinity,application/json', hidden: true });
   const listInput = el('input', { type: 'file', accept: '.html,.htm,.json,.csv,text/html,text/csv,application/json', hidden: true });
 

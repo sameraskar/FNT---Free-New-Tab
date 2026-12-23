@@ -1288,6 +1288,20 @@ body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
   flex-wrap: wrap;
   font-size: 12px;
 }
+.sync-status-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 8px;
+}
 
 /* mobile */
 @media (max-width: 720px) {

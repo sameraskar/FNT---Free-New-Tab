@@ -1644,8 +1644,8 @@ test('U6: restoring a backup while saves are paused succeeds and saves resume', 
     const restored = createDefaultDoc();
     restored.dials.push({ ...restored.dials[0], id: 'd-restored', title: 'Restored', url: 'https://restored.example/' });
     const backing = exportDoc(restored);
-    const input = settings.querySelector('input[type="file"][accept=".json,application/json"]')
-      ?? domDoc.querySelector('input[type="file"][accept=".json,application/json"]');
+    const input = settings.querySelector('input[aria-label="Restore backup file"]')
+      ?? domDoc.querySelector('input[aria-label="Restore backup file"]');
     assert.ok(input, 'restore file input present');
     Object.defineProperty(input, 'files', { configurable: true, value: [{ size: backing.length, text: async () => backing }] });
     input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));

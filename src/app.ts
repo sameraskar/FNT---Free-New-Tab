@@ -43,6 +43,7 @@ import { reclaimableWallpaperKeys, referencedWallpaperKeys } from './data/reclai
 import { downloadText, notifyBackground, openUrl } from './platform/index';
 import { confirmDialog, el, icon, isDialogOpen, isOverlayOpen, openDialog, showUndoToast } from './ui/dom';
 import { showLoadFailedBanner, showRecoveryScreen } from './ui/recovery';
+import { createSyncCoordinator } from './sync/coordinator';
 
 let store: DocStore;
 
@@ -104,6 +105,7 @@ function mutate(fn: (doc: Doc) => void, message?: string, options?: SaveOptions)
     .then(() => store.save(fn, options))
     .then(() => {
       rerender();
+      syncCoordinator?.scheduleAutoSync();
       if (message) void import('./ui/dom').then(({ toast }) => toast(message));
     })
     .catch((err) => {
@@ -135,6 +137,7 @@ const adapter = createStorage();
 
 let search: ReturnType<typeof createSearch> | null = null;
 let rail: RailHandle | null = null;
+let syncCoordinator: ReturnType<typeof createSyncCoordinator> | null = null;
 /** Held until the authoritative document is in memory, so a save can never overwrite it. */
 let bootGate: Promise<void> = Promise.resolve();
 let releaseBoot: () => void = () => undefined;
@@ -517,6 +520,8 @@ function openSettingsPanel(): void {
         return false;
       }
     },
+    scheduleAutoSync: () => syncCoordinator?.scheduleAutoSync(),
+    cancelAutoSync: () => syncCoordinator?.cancelScheduledSync(),
   });
   }, () => { settingsLoading = false; });
 }
@@ -987,6 +992,26 @@ export async function boot(): Promise<void> {
 
     bindSystemThemeListener();
     bindGlobalShortcuts();
+    if (!syncCoordinator) {
+      syncCoordinator = createSyncCoordinator({
+        getDoc: () => store.get(),
+        replaceDoc: async (doc) => {
+          try {
+            await store.replace(doc);
+            rerender();
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        onUndoAvailable: (prevDoc) => {
+          showUndoToast('Sync merged changes', async () => {
+            await store.replace(prevDoc);
+            rerender();
+          });
+        },
+      });
+    }
     checkWallpaperRotation();
     startRotationTimer();
 
