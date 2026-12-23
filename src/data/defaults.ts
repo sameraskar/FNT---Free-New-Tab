@@ -1,6 +1,8 @@
 import type { Doc, Settings, Dial } from '../types';
 import { SCHEMA_VERSION } from '../config';
 
+export const DEFAULT_GLOW_COLOR = '#468cff';
+
 export const DEFAULT_SETTINGS: Settings = {
   columns: 6,
   rows: 3,
@@ -10,6 +12,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showLabels: true,
   roundedIcons: true,
   hoverGlow: true,
+  hoverGlowColor: DEFAULT_GLOW_COLOR,
   sidebarMode: 'auto',
   showSearch: true,
   searchEngineId: 'google',

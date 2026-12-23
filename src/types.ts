@@ -105,6 +105,7 @@ export interface Settings {
   showLabels: boolean;
   roundedIcons: boolean;
   hoverGlow: boolean;
+  hoverGlowColor?: string;
   sidebarMode: SidebarMode;
   showSearch: boolean;
   searchEngineId: string;

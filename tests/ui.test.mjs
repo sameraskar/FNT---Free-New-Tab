@@ -1393,7 +1393,7 @@ test('item 12: the colour picker previews on input and saves only on change', as
   await boot();
   const doc = domDoc;
   const settings = await openSettingsDialog();
-  const picker = settings.querySelector('input[type="color"]');
+  const picker = settings.querySelector('input[aria-label="Solid background colour"]');
   assert.ok(picker, 'colour picker present');
   const preview = settings.querySelector('[data-role="color-preview"]');
   const before = store['doc.v1']?.settings?.wallpaper?.color ?? null;
@@ -1427,7 +1427,7 @@ test('item 11: a to-do message is sent only when to-dos change', async () => {
     // A save that leaves to-dos alone sends nothing.
     doc.querySelector('.topbar [aria-label="Settings"]').click();
     const settings = await waitFor(() => doc.querySelector('.dialog.wide'), 2000, 'settings dialog');
-    const picker = settings.querySelector('input[type="color"]');
+    const picker = settings.querySelector('input[aria-label="Solid background colour"]');
     picker.value = '#654321';
     picker.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
     await waitFor(() => store['doc.v1']?.settings?.wallpaper?.color === '#654321', 2000, 'colour saved');
@@ -1557,7 +1557,7 @@ test('N13: cancelling the colour picker restores the saved swatch and value', as
   dom.window.localStorage.clear();
   await boot();
   const settings = await openSettingsDialog();
-  const picker = settings.querySelector('input[type="color"]');
+  const picker = settings.querySelector('input[aria-label="Solid background colour"]');
   const preview = settings.querySelector('[data-role="color-preview"]');
   const savedValue = picker.value;
   const savedBackground = preview.style.background;

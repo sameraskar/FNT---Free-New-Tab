@@ -1,7 +1,7 @@
 import type { Dial, Doc, Folder } from './types';
 import { APP_NAME } from './config';
 import { createStorage, DocStore, SaveBlockedError, SaveConflictError, StorageWriteError, type SanitizeNotice, type SaveOptions } from './data/store';
-import { createDefaultDoc } from './data/defaults';
+import { DEFAULT_GLOW_COLOR, createDefaultDoc } from './data/defaults';
 import {
   addFolder,
   captureDialUndo,
@@ -92,6 +92,7 @@ function applyTheme(): void {
   root.style.setProperty('--gap', `${s.spacing}px`);
   root.style.setProperty('--icon-size', `${s.iconSize}px`);
   root.style.setProperty('--icon-radius', s.roundedIcons ? '18px' : '6px');
+  root.style.setProperty('--glow-color', s.hoverGlowColor || DEFAULT_GLOW_COLOR);
   const grid = document.getElementById('grid');
   if (grid) grid.style.setProperty('--cols', String(s.columns));
   const searchWrap = document.getElementById('search-slot');

@@ -180,8 +180,8 @@ test('hover glow setting drives the grid state and never applies by default', ()
 
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   assert.match(css, /\.grid\[data-hover-glow="on"\]\[data-dial-style="icon"\] \.dial[^{]*hover[^{]*\.dial-tile img/);
-  assert.ok(css.includes('drop-shadow(0 0 6px rgba(70, 140, 255, 0.85))'), 'tight rim shadow');
-  assert.ok(css.includes('drop-shadow(0 0 20px rgba(70, 140, 255, 0.45))'), 'soft bloom shadow');
+  assert.ok(css.includes('drop-shadow(0 0 6px color-mix(in srgb, var(--glow-color, #468cff) 85%, transparent))'), 'tight rim shadow');
+  assert.ok(css.includes('drop-shadow(0 0 20px color-mix(in srgb, var(--glow-color, #468cff) 45%, transparent))'), 'soft bloom shadow');
 });
 
 test('reorderRootDial is a stable pure operation', () => {

@@ -1,5 +1,5 @@
 import type { Dial, Doc, Folder, Note, Settings, Todo, Tombstone, TombstoneKind, WeatherCity } from '../types';
-import { DEFAULT_SETTINGS, createDefaultDoc, letterColor } from './defaults';
+import { DEFAULT_GLOW_COLOR, DEFAULT_SETTINGS, createDefaultDoc, letterColor } from './defaults';
 import { BUILTIN_ENGINES, validateTemplate } from './engines';
 import { SCHEMA_VERSION } from '../config';
 
@@ -96,6 +96,17 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
   if (raw.dialStyle === 'icon' || raw.dialStyle === 'boxed') s.dialStyle = raw.dialStyle;
   if (typeof raw.roundedIcons === 'boolean') s.roundedIcons = raw.roundedIcons;
   if (typeof raw.hoverGlow === 'boolean') s.hoverGlow = raw.hoverGlow;
+  if (typeof raw.hoverGlowColor === 'string') {
+    const trimmedGlow = raw.hoverGlowColor.trim();
+    if (HEX_COLOR.test(trimmedGlow)) {
+      s.hoverGlowColor = trimmedGlow;
+    } else {
+      s.hoverGlowColor = DEFAULT_GLOW_COLOR;
+      counts.colorsSanitised += 1;
+    }
+  } else {
+    s.hoverGlowColor = DEFAULT_GLOW_COLOR;
+  }
   if (raw.sidebarMode === 'always' || raw.sidebarMode === 'auto' || raw.sidebarMode === 'hidden') {
     s.sidebarMode = raw.sidebarMode;
   }

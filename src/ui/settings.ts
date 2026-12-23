@@ -20,6 +20,7 @@ import {
 import { clearWeatherCache } from './weather';
 import { clearFaviconCache } from './grid';
 import { clearIconCache, resolveDialIcon } from './icons';
+import { DEFAULT_GLOW_COLOR } from '../data/defaults';
 import { getLastBootTiming, readStoredTimings } from '../boot-timing';
 import { buildDiagnosticsText } from '../data/diagnostics';
 import { openImportFilePreview } from './import-preview';
@@ -83,7 +84,8 @@ export function openSettings(ctx: SettingsCtx): void {
         toggleRow('Hover glow', s.hoverGlow !== false, async (v) => {
           await ctx.mutate((d) => { d.settings.hoverGlow = v; });
           ctx.rerenderAll();
-        }, 'A blue glow behind the icon artwork on hover and keyboard focus.'),
+        }, 'Glow under the icon artwork on hover and keyboard focus.'),
+        glowColorRow(ctx, s.hoverGlowColor ?? DEFAULT_GLOW_COLOR, draw),
         sidebarRow(s.sidebarMode, async (v) => {
           await ctx.mutate((d) => { d.settings.sidebarMode = v; });
           ctx.rerenderAll();
@@ -257,6 +259,53 @@ function toggleRow(label: string, checked: boolean, onChange: (v: boolean) => Pr
   return el('div', { class: 'setting-row' },
     el('div', {}, el('div', { text: label }), hint ? el('div', { class: 'hint', text: hint }) : null),
     btn);
+}
+
+function glowColorRow(ctx: SettingsCtx, savedColor: string, redraw: () => void): HTMLElement {
+  const picker = el('input', {
+    type: 'color',
+    value: savedColor,
+    'aria-label': 'Hover glow colour',
+    style: 'width:44px;height:30px;background:none;border:1px solid var(--line);border-radius:8px',
+  }) as HTMLInputElement;
+  const preview = el('span', {
+    class: 'swatch',
+    'aria-hidden': 'true',
+    'data-role': 'glow-color-preview',
+    style: `background:${savedColor};width:28px;height:28px;border-radius:7px`,
+  });
+  const applyPreview = (hex: string) => {
+    preview.style.background = hex;
+    document.documentElement.style.setProperty('--glow-color', hex);
+  };
+  picker.addEventListener('input', () => applyPreview(picker.value));
+  const revertPreview = () => {
+    if (!picker.isConnected) return;
+    picker.value = savedColor;
+    applyPreview(savedColor);
+  };
+  picker.addEventListener('cancel', revertPreview);
+  picker.addEventListener('blur', revertPreview);
+  picker.addEventListener('change', async () => {
+    const next = picker.value;
+    await ctx.mutate((d) => { d.settings.hoverGlowColor = next; });
+    ctx.rerenderAll();
+    redraw();
+  });
+  const resetBtn = el('button', {
+    class: 'btn',
+    type: 'button',
+    text: 'Reset',
+    'aria-label': 'Reset hover glow colour to default',
+    onclick: async () => {
+      await ctx.mutate((d) => { d.settings.hoverGlowColor = DEFAULT_GLOW_COLOR; });
+      ctx.rerenderAll();
+      redraw();
+    },
+  });
+  return el('div', { class: 'setting-row' },
+    el('div', {}, el('div', { text: 'Hover glow colour' }), el('div', { class: 'hint', text: 'Applies live to the glow under icons only.' })),
+    el('div', { class: 'control' }, preview, picker, resetBtn));
 }
 
 function themeRow(
