@@ -9,6 +9,7 @@ import {
   sha256Hex,
 } from './payload';
 import { computeBaseSnapshot, mergeDocuments } from './merge';
+import { computeKeyVerifier } from './state';
 import type { MergeReport, SyncBaseSnapshot, SyncKeyMaterial, SyncOrderKeys, SyncState } from './types';
 
 export function mergeAncestorHashes(
@@ -181,6 +182,7 @@ export async function applyRemoteEnvelope(
     knownAncestors: mergeAncestorHashes([incomingHash, state.lastEnvelopeHash], state.knownAncestors, hydrated.ancestorHashes),
     lastVaultSalt: decrypted.keyMaterial.vaultSalt,
     lastKdfIterations: decrypted.keyMaterial.iterations,
+    lastKeyVerifier: await computeKeyVerifier(decrypted.keyMaterial),
     status: {
       ...state.status,
       lastReport: merged.report,

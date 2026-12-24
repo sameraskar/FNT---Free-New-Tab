@@ -823,3 +823,63 @@ test('M1a and M1b: multi-step and asymmetric offline divergence preserve local e
     assert.ok(applied.doc.dials.some((d) => d.title === 'LegacyRemote'), 'legacy remote dial merges in');
   }
 });
+
+test('M3: undoing a synced remote deletion bumps updatedAt and propagates cleanly to both devices', async () => {
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const key = await getKeyMaterial();
+  const box = { text: '' };
+  const makeHandle = () => ({
+    name: 'sync.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return new File([box.text], 'sync.json', { type: 'application/json' }); },
+    async createWritable() {
+      let buf = '';
+      return { async write(d) { buf = String(d); }, async close() { box.text = buf; } };
+    },
+  });
+
+  let docR = createDefaultDoc(false);
+  docR.dials = [];
+  const victim = addDial(docR, 'https://keepme.example/', 'KeepMe');
+  victim.createdAt = 1000;
+  victim.updatedAt = 1000;
+  let stateR = { ...createEmptySyncState(), fileEnabled: true };
+  const cR = createSyncCoordinator({
+    getDoc: () => docR,
+    replaceDoc: async (d) => { docR = d; return true; },
+    getHandle: async () => makeHandle(),
+    loadState: async () => stateR,
+    saveState: async (st) => { stateR = st; },
+    getKeyMaterial: async () => key,
+  });
+  await cR.runFileSync(key, 'file'); // Gen 1
+
+  let docL = structuredClone(docR);
+  let stateL = structuredClone(stateR);
+  const cL = createSyncCoordinator({
+    getDoc: () => docL,
+    replaceDoc: async (d) => { docL = d; return true; },
+    getHandle: async () => makeHandle(),
+    loadState: async () => stateL,
+    saveState: async (st) => { stateL = st; },
+    getKeyMaterial: async () => key,
+  });
+
+  // Device R deletes KeepMe at ts=5000 and writes Gen 2.
+  deleteDial(docR, victim.id, 5000);
+  await cR.runFileSync(key, 'file');
+
+  // Device L syncs (KeepMe deleted), then user confirms Undo merge and syncs L -> R -> L.
+  await cL.runFileSync(key, 'file');
+  assert.equal(docL.dials.some((d) => d.id === victim.id), false);
+  const undone = await cL.undoLastMerge();
+  assert.equal(undone.ok, true);
+  assert.equal(docL.dials.some((d) => d.id === victim.id), true);
+
+  await cL.runFileSync(key, 'file'); // pushes restored KeepMe with bumped updatedAt
+  await cR.runFileSync(key, 'file'); // R must accept restored KeepMe (not block with old tombstone)
+  await cL.runFileSync(key, 'file'); // L round-trips cleanly
+  assert.equal(docL.dials.some((d) => d.id === victim.id), true, 'L still has KeepMe after round-trip');
+  assert.equal(docR.dials.some((d) => d.id === victim.id), true, 'R restored KeepMe after confirmed undo');
+});

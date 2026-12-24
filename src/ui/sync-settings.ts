@@ -13,6 +13,7 @@ import {
 } from '../sync/file-route';
 import {
   clearRememberedSyncKey,
+  computeKeyVerifier,
   loadRememberedSyncKey,
   loadSyncState,
   persistSyncKeyPreference,
@@ -233,6 +234,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           rememberKey: unlocked.rememberOnDevice,
           lastVaultSalt: dec.keyMaterial.vaultSalt,
           lastKdfIterations: dec.keyMaterial.iterations,
+          lastKeyVerifier: await computeKeyVerifier(dec.keyMaterial),
         });
       } catch (err) {
         toast(reportErr(err, 'Could not save sync key preference.'));
@@ -254,6 +256,12 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
         decodeBase64(st.lastVaultSalt),
         st.lastKdfIterations ?? SYNC_PBKDF2_ITERATIONS,
       );
+      const verifier = await computeKeyVerifier(derived);
+      // M4b: verify derived key against stored non-secret verifier so typos cannot be saved or exported.
+      if (st.lastKeyVerifier && verifier !== st.lastKeyVerifier) {
+        toast('Wrong passphrase. Check your spelling and try again.');
+        return null;
+      }
       try {
         await persistSyncKeyPreference(derived, unlocked.rememberOnDevice);
         const latest = await loadSyncState();
@@ -262,6 +270,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           rememberKey: unlocked.rememberOnDevice,
           lastVaultSalt: derived.vaultSalt,
           lastKdfIterations: derived.iterations,
+          lastKeyVerifier: verifier,
         });
       } catch (err) {
         toast(reportErr(err, 'Could not save sync key preference.'));
@@ -279,6 +288,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
         rememberKey: created.rememberOnDevice,
         lastVaultSalt: created.keyMaterial.vaultSalt,
         lastKdfIterations: created.keyMaterial.iterations,
+        lastKeyVerifier: await computeKeyVerifier(created.keyMaterial),
       });
     } catch (err) {
       toast(reportErr(err, 'Could not save sync key preference.'));
@@ -516,6 +526,9 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
     }
 
     // Passphrase controls
+    const hasExistingPassphrase = Boolean(
+      state.fileEnabled || state.webdavEnabled || state.lastGeneration > 0 || state.lastVaultSalt,
+    );
     const keyRow = el('div', { class: 'setting-row', style: 'margin-top:10px' },
       el('div', {},
         el('div', { text: 'Sync passphrase' }),
@@ -523,17 +536,25 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           class: 'hint',
           text: key
             ? (state.rememberKey ? 'Unlocked (derived key remembered on this device).' : 'Unlocked for this browser session only.')
-            : 'Locked. Create or unlock your passphrase to sync.',
+            : (hasExistingPassphrase ? 'Locked. Unlock your passphrase to sync.' : 'Locked. Create or unlock your passphrase to sync.'),
         })),
       el('div', { class: 'control' },
         el('button', {
           class: 'btn',
           type: 'button',
-          text: key ? 'Change passphrase' : 'Set up passphrase',
+          text: key ? 'Change passphrase' : (hasExistingPassphrase ? 'Unlock passphrase' : 'Set up passphrase'),
           onclick: async () => {
             try {
               const cur = await loadSyncState();
               const hasActiveTarget = cur.fileEnabled || cur.webdavEnabled;
+              // M4a: when locked with an existing target/passphrase, unlock instead of offering Create.
+              if (!key && (hasActiveTarget || cur.lastGeneration > 0 || cur.lastVaultSalt)) {
+                const existingText = await readAnyActiveEnvelopeText(cur);
+                const unlocked = await ensureKeyForFile(existingText);
+                if (unlocked) toast('Sync passphrase unlocked');
+                await render();
+                return;
+              }
               const prevKey = await loadRememberedSyncKey();
               let effectivePrevKey = prevKey;
               const prevRemember = cur.rememberKey;
@@ -556,11 +577,13 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               // N4: reload state AFTER pre-sync so we never overwrite advanced ETag/generation.
               const postSyncState = await loadSyncState();
               await persistSyncKeyPreference(created.keyMaterial, created.rememberOnDevice);
+              const newVerifier = await computeKeyVerifier(created.keyMaterial);
               const saved = await safeSaveState({
                 ...postSyncState,
                 rememberKey: created.rememberOnDevice,
                 lastVaultSalt: created.keyMaterial.vaultSalt,
                 lastKdfIterations: created.keyMaterial.iterations,
+                lastKeyVerifier: newVerifier,
               });
               if (!saved) {
                 const latest = await loadSyncState();
@@ -570,6 +593,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                   rememberKey: prevRemember,
                   lastVaultSalt: effectivePrevKey?.vaultSalt ?? latest.lastVaultSalt ?? null,
                   lastKdfIterations: effectivePrevKey?.iterations ?? latest.lastKdfIterations ?? null,
+                  lastKeyVerifier: effectivePrevKey ? await computeKeyVerifier(effectivePrevKey) : (latest.lastKeyVerifier ?? null),
                 });
                 await render();
                 return;
@@ -584,6 +608,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                     rememberKey: prevRemember,
                     lastVaultSalt: effectivePrevKey?.vaultSalt ?? latest.lastVaultSalt ?? null,
                     lastKdfIterations: effectivePrevKey?.iterations ?? latest.lastKdfIterations ?? null,
+                    lastKeyVerifier: effectivePrevKey ? await computeKeyVerifier(effectivePrevKey) : (latest.lastKeyVerifier ?? null),
                   });
                   toast(`Passphrase not changed: ${reenc.message}`);
                   await render();

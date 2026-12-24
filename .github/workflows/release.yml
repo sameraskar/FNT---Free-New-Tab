@@ -24,6 +24,8 @@ jobs:
         run: npm ci
       - name: Test
         run: npm test
+      - name: Test (reversed order)
+        run: npm run test:reversed
       - name: Build both packages
         run: npm run build
       - name: Read version

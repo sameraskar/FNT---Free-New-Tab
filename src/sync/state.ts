@@ -5,6 +5,15 @@ import {
   type SyncRouteKind,
   type SyncState,
 } from './types';
+import { sha256Hex } from './payload';
+
+/**
+ * Computes a non-secret one-way verifier tag for checking typed passphrases
+ * when no readable remote envelope is currently available (M4b).
+ */
+export async function computeKeyVerifier(key: SyncKeyMaterial): Promise<string> {
+  return sha256Hex(`fnt-key-verifier:v1:${key.vaultSalt}:${key.masterKeyB64}`);
+}
 
 export const SYNC_STATE_KEY = 'sync.state.v1';
 export const SYNC_KEY_STORAGE_KEY = 'sync.key.v1';
@@ -129,6 +138,7 @@ function normalizeState(raw: unknown): SyncState {
     lastKdfIterations: typeof raw.lastKdfIterations === 'number' && Number.isFinite(raw.lastKdfIterations) && raw.lastKdfIterations >= 600_000
       ? Math.floor(raw.lastKdfIterations)
       : null,
+    lastKeyVerifier: typeof raw.lastKeyVerifier === 'string' && raw.lastKeyVerifier.length > 0 ? raw.lastKeyVerifier : null,
     fileEnabled: raw.fileEnabled === true,
     webdavEnabled: raw.webdavEnabled === true,
     primaryRoute: route,

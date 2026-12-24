@@ -510,3 +510,137 @@ test('N12: storage.onChanged refreshes cachedSyncEnabled immediately', async () 
     else delete g.chrome;
   }
 });
+
+test('M2: contended navigator.locks and thrown callback always reset running so later sync succeeds', async () => {
+  const key = await deriveMasterKey('m2-weblock-reset-passphrase!');
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let lockBusy = true;
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {
+      locks: {
+        request: async (_name, _opts, cb) => cb(lockBusy ? null : {}),
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    let content = '';
+    const handle = {
+      name: 'sync.json',
+      async queryPermission() { return 'granted'; },
+      async requestPermission() { return 'granted'; },
+      async getFile() { return new File([content], 'sync.json', { type: 'application/json' }); },
+      async createWritable() {
+        let buf = '';
+        return { async write(d) { buf = String(d); }, async close() { content = buf; } };
+      },
+    };
+    let doc = createDefaultDoc(false);
+    let state = { ...createEmptySyncState(), fileEnabled: true };
+    const coord = createSyncCoordinator({
+      getDoc: () => doc,
+      replaceDoc: async (next) => { doc = next; return true; },
+      getHandle: async () => handle,
+      loadState: async () => state,
+      saveState: async (next) => { state = next; },
+      getKeyMaterial: async () => key,
+    });
+
+    const contended = await coord.runFileSync(key, 'file');
+    assert.equal(contended.ok, false);
+    assert.match(contended.message, /already running/i);
+
+    lockBusy = false;
+    const afterRelease = await coord.runFileSync(key, 'file');
+    assert.equal(afterRelease.ok, true, 'sync succeeds once Web Lock is released');
+
+    // Also verify a throwing callback inside withCrossTabLock releases running cleanly.
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        locks: {
+          request: async () => { throw new Error('lock boom'); },
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+    await assert.rejects(() => coord.runFileSync(key, 'file'), /lock boom/);
+
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        locks: {
+          request: async (_name, _opts, cb) => cb({}),
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+    const afterThrow = await coord.runFileSync(key, 'file');
+    assert.equal(afterThrow.ok, true, 'sync succeeds after thrown lock error');
+  } finally {
+    if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav);
+    else delete globalThis.navigator;
+  }
+});
+
+test('M5: WebDAV mirror clears stale lastEtag when PUT returns 204 No Content with no ETag header', async () => {
+  const key = await deriveMasterKey('m5-204-no-etag-passphrase!');
+  let fileContent = '';
+  const handle = {
+    name: 'sync.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return new File([fileContent], 'sync.json', { type: 'application/json' }); },
+    async createWritable() {
+      let buf = '';
+      return { async write(d) { buf = String(d); }, async close() { fileContent = buf; } };
+    },
+  };
+  let davBody = '';
+  let serverEtag = '"e1"';
+  let status412Count = 0;
+  const fetchImpl = async (_u, init = {}) => {
+    const m = (init.method ?? 'GET').toUpperCase();
+    if (m === 'GET') {
+      return new Response(davBody, { status: davBody ? 200 : 404, headers: davBody ? { ETag: serverEtag } : {} });
+    }
+    const im = init.headers?.['If-Match'];
+    if (im && im !== serverEtag) {
+      status412Count += 1;
+      return new Response('', { status: 412 });
+    }
+    davBody = String(init.body ?? '');
+    serverEtag = `"e${Number(serverEtag.replace(/\D/g, '')) + 1}"`;
+    return new Response(null, { status: 204 });
+  };
+  let doc = createDefaultDoc(false);
+  doc.dials = [];
+  addDial(doc, 'https://1.example/', 'D1');
+  let state = {
+    ...createEmptySyncState(),
+    fileEnabled: true,
+    webdavEnabled: true,
+    primaryRoute: 'file',
+    lastEtag: '"e1"',
+  };
+  const coord = createSyncCoordinator({
+    getDoc: () => doc,
+    replaceDoc: async (next) => { doc = next; return true; },
+    getHandle: async () => handle,
+    loadState: async () => state,
+    saveState: async (next) => { state = next; },
+    getKeyMaterial: async () => key,
+    getWebDavConfig: async () => ({ url: 'https://dav.example.com/s.json', username: 'u', appPassword: 'p' }),
+    fetchImpl,
+  });
+
+  await coord.runFileSync(key, 'file');
+  assert.equal(state.lastEtag, null, '204 without ETag clears stale lastEtag');
+  addDial(doc, 'https://2.example/', 'D2');
+  await coord.runFileSync(key, 'file');
+  addDial(doc, 'https://3.example/', 'D3');
+  await coord.runFileSync(key, 'file');
+  assert.equal(status412Count, 0, 'follow-up mirror syncs avoid spurious 412 errors');
+});

@@ -1197,7 +1197,7 @@ test('B11: retried boots add no duplicate document listeners and keep one extern
   await new Promise((resolve) => setTimeout(resolve, 60));
   const dup = addedTypes.filter((t) => t === 'keydown' || t === 'click');
   assert.deepEqual(dup, [], `a retried boot adds no document keydown or click listener: ${dup.join(',')}`);
-  assert.ok(listenersBefore <= 2, `at most one doc store and one sync state listener: ${listenersBefore}`);
+  assert.ok(listenersBefore >= 1 && listenersBefore <= 2, `between one doc store and one sync state listener: ${listenersBefore}`);
   assert.equal(storageListeners.size, listenersBefore, `retried boots add no duplicate storage listeners: ${storageListeners.size} vs ${listenersBefore}`);
 });
 
@@ -1740,4 +1740,5 @@ test('F-28 remainder: folder overlay traps context menu keyboard focus and heade
   // clears dbConnection via req.onerror rather than throwing later when indexedDB is absent.
   await new Promise((r) => setTimeout(r, 30));
   void openFolderOverlay;
+  restoreUiGlobals();
 });

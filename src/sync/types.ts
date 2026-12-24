@@ -121,6 +121,7 @@ export interface SyncState {
   knownAncestors?: string[];
   lastVaultSalt?: string | null;
   lastKdfIterations?: number | null;
+  lastKeyVerifier?: string | null;
   fileEnabled: boolean;
   webdavEnabled: boolean;
   primaryRoute: SyncRouteKind;
@@ -144,6 +145,7 @@ export function createEmptySyncState(): SyncState {
     knownAncestors: [],
     lastVaultSalt: null,
     lastKdfIterations: null,
+    lastKeyVerifier: null,
     fileEnabled: false,
     webdavEnabled: false,
     primaryRoute: 'file',

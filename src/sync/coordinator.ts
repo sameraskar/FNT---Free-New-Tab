@@ -11,7 +11,7 @@ import {
 } from './file-route';
 import { canonicalStringify, reconcileOrderKeys, sha256Hex } from './payload';
 import { computeBaseSnapshot, hasLocalChangesSinceBase } from './merge';
-import { isSyncEnabledCached, loadRememberedSyncKey, loadSyncState, saveSyncState } from './state';
+import { computeKeyVerifier, isSyncEnabledCached, loadRememberedSyncKey, loadSyncState, saveSyncState } from './state';
 import type { MergeReport, SyncKeyMaterial, SyncState } from './types';
 import { loadWebDavConfig, webdavGet, webdavPut, type WebDavConfig } from './webdav';
 
@@ -127,6 +127,41 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     }
     cancelScheduledSync();
     const target = structuredClone(pendingUndo.preMergeDoc);
+    // M3: bump updatedAt and clear matching tombstones for items restored from
+    // preMergeDoc that the undone merge had deleted or overwritten, so a confirmed
+    // cross-device undo actually propagates instead of being blocked by tombstones.
+    const now = Date.now();
+    const maxTombDeleted = new Map<string, number>();
+    for (const t of cur.tombstones) {
+      const k = `${t.kind}:${t.id}`;
+      const prev = maxTombDeleted.get(k) ?? 0;
+      if (t.deletedAt > prev) maxTombDeleted.set(k, t.deletedAt);
+    }
+    const restoredKeys = new Set<string>();
+    const bumpRestored = <T extends { id: string; updatedAt: number }>(
+      kind: 'dial' | 'folder' | 'todo' | 'note',
+      preList: T[],
+      postList: T[],
+    ) => {
+      const postById = new Map(postList.map((item) => [item.id, item]));
+      for (const item of preList) {
+        const key = `${kind}:${item.id}`;
+        const postItem = postById.get(item.id);
+        const tombTs = maxTombDeleted.get(key) ?? 0;
+        if (!postItem || tombTs > 0 || postItem.updatedAt > item.updatedAt) {
+          item.updatedAt = Math.max(now, tombTs + 1, (postItem?.updatedAt ?? 0) + 1, item.updatedAt + 1);
+          restoredKeys.add(key);
+        }
+      }
+    };
+    bumpRestored('dial', target.dials, cur.dials);
+    bumpRestored('folder', target.folders, cur.folders);
+    bumpRestored('todo', target.todos, cur.todos);
+    bumpRestored('note', target.notes, cur.notes);
+    if (restoredKeys.size > 0) {
+      target.tombstones = target.tombstones.filter((t) => !restoredKeys.has(`${t.kind}:${t.id}`));
+      target.updatedAt = new Date(now).toISOString();
+    }
     const ok = await deps.replaceDoc(target);
     if (!ok) {
       return { ok: false, message: 'Could not restore the document before the last merge.' };
@@ -260,13 +295,22 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
 
   const busyOutcome: SyncRunOutcome = { ok: false, code: 'error', message: 'A sync is already running.' };
 
+  // M2: acquire and release `running` around the ENTIRE withCrossTabLock call so a
+  // contended Web Lock (callback invoked with null) or thrown error never wedges sync.
+  const runExclusiveSync = async (fn: () => Promise<SyncRunOutcome>): Promise<SyncRunOutcome> => {
+    if (running) return busyOutcome;
+    running = true;
+    try {
+      return await withCrossTabLock<SyncRunOutcome>(fn, busyOutcome);
+    } finally {
+      running = false;
+    }
+  };
+
   const runFileSync = async (
     keyOverride?: SyncKeyMaterial,
     routeLabel: 'file' | 'manual' = 'file',
-  ): Promise<SyncRunOutcome> => {
-    if (running) return busyOutcome;
-    running = true;
-    return withCrossTabLock(async () => {
+  ): Promise<SyncRunOutcome> => runExclusiveSync(async () => {
     try {
       pendingUndo = null;
       const state = await loadState();
@@ -404,7 +448,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             let backupState: string | null = null;
             if (nextState.webdavEnabled) {
               const mirrored = await mirrorToWebDav(nextState, read.text, applied.generation);
-              if (mirrored.etag) nextState.lastEtag = mirrored.etag;
+              if (mirrored.ok) nextState.lastEtag = mirrored.etag ?? null;
               backupState = mirrored.ok ? `Backup mirror: ${mirrored.detail}.` : `Backup mirror failed: ${mirrored.detail}`;
             }
             nextState.status = {
@@ -438,12 +482,13 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       nextState.knownAncestors = mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors, mergedRemoteAncestors);
       nextState.lastVaultSalt = key.vaultSalt;
       nextState.lastKdfIterations = key.iterations;
+      nextState.lastKeyVerifier = await computeKeyVerifier(key);
       nextState.base = { ...(await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys)), envelopeHash: envHash };
 
       let backupState: string | null = null;
       if (nextState.webdavEnabled) {
         const mirrored = await mirrorToWebDav(nextState, packed.envelopeText, packed.generation);
-        if (mirrored.etag) nextState.lastEtag = mirrored.etag;
+        if (mirrored.ok) nextState.lastEtag = mirrored.etag ?? null;
         backupState = mirrored.ok ? `Backup mirror: ${mirrored.detail}.` : `Backup mirror failed: ${mirrored.detail}`;
       }
 
@@ -470,136 +515,116 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         result: msg,
       });
       return { ok: false, code: 'error', message: msg };
-    } finally {
-      running = false;
     }
-    }, busyOutcome);
-  };
+  });
 
-  const exportManualEnvelope = async (keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => {
-    if (running) return busyOutcome;
-    running = true;
-    return withCrossTabLock<SyncRunOutcome>(async () => {
-    try {
-      pendingUndo = null;
-      const state = await loadState();
-      const key = keyOverride ?? await getKeyMaterial();
-      if (!key) return { ok: false, code: 'no-key', message: 'Set up or unlock your sync passphrase first.' };
-      const now = Date.now();
-      const doc = deps.getDoc();
-      // N7: reconcile current local order keys before packing manual export.
-      const currentKeys = reconcileOrderKeys(doc, state.base?.orderKeys);
-      const packed = await packSyncEnvelope(doc, state, key, currentKeys);
-      const envHash = await sha256Hex(packed.envelopeText);
-      const nextState: SyncState = {
-        ...state,
-        previousBase: nextPreviousBase(state, packed.generation),
-        lastGeneration: packed.generation,
-        lastEnvelopeHash: envHash,
-        knownAncestors: mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors),
-        lastVaultSalt: key.vaultSalt,
-        lastKdfIterations: key.iterations,
-        base: { ...(await computeBaseSnapshot(doc, packed.generation, packed.orderKeys)), envelopeHash: envHash },
-        status: {
-          ...state.status,
-          lastSyncedAt: new Date(now).toISOString(),
-          route: 'manual',
-          result: 'Exported encrypted sync file (manual).',
-          needsReconnect: false,
-        },
-      };
-      await saveState(nextState);
-      deps.onStatusChange?.(nextState);
-      return { ok: true, code: 'ok', message: 'Exported encrypted sync file.', envelopeText: packed.envelopeText };
-    } finally {
-      running = false;
+  const exportManualEnvelope = async (keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => runExclusiveSync(async () => {
+    pendingUndo = null;
+    const state = await loadState();
+    const key = keyOverride ?? await getKeyMaterial();
+    if (!key) return { ok: false, code: 'no-key', message: 'Set up or unlock your sync passphrase first.' };
+    const now = Date.now();
+    const doc = deps.getDoc();
+    // N7: reconcile current local order keys before packing manual export.
+    const currentKeys = reconcileOrderKeys(doc, state.base?.orderKeys);
+    const packed = await packSyncEnvelope(doc, state, key, currentKeys);
+    const envHash = await sha256Hex(packed.envelopeText);
+    const nextState: SyncState = {
+      ...state,
+      previousBase: nextPreviousBase(state, packed.generation),
+      lastGeneration: packed.generation,
+      lastEnvelopeHash: envHash,
+      knownAncestors: mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors),
+      lastVaultSalt: key.vaultSalt,
+      lastKdfIterations: key.iterations,
+      lastKeyVerifier: await computeKeyVerifier(key),
+      base: { ...(await computeBaseSnapshot(doc, packed.generation, packed.orderKeys)), envelopeHash: envHash },
+      status: {
+        ...state.status,
+        lastSyncedAt: new Date(now).toISOString(),
+        route: 'manual',
+        result: 'Exported encrypted sync file (manual).',
+        needsReconnect: false,
+      },
+    };
+    await saveState(nextState);
+    deps.onStatusChange?.(nextState);
+    return { ok: true, code: 'ok', message: 'Exported encrypted sync file.', envelopeText: packed.envelopeText };
+  });
+
+  const importManualEnvelope = async (text: string, keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => runExclusiveSync(async () => {
+    pendingUndo = null;
+    const state = await loadState();
+    const key = keyOverride ?? await getKeyMaterial();
+    if (!key) return { ok: false, code: 'no-key', message: 'Enter your sync passphrase to unlock this file.' };
+    const check = await inspectSyncFileText(text, state.lastGeneration, state.lastEnvelopeHash);
+    if (check.kind === 'empty') return { ok: false, code: 'partial', message: 'The selected sync file is empty.' };
+    if (check.kind === 'partial') return { ok: false, code: 'partial', message: check.reason ?? 'Sync file is incomplete.' };
+    if (check.kind === 'conflict-copy') {
+      return { ok: false, code: 'conflict-copy', message: check.reason ?? 'Conflict copy detected.' };
     }
-    }, busyOutcome);
-  };
-
-  const importManualEnvelope = async (text: string, keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => {
-    if (running) return busyOutcome;
-    running = true;
-    return withCrossTabLock<SyncRunOutcome>(async () => {
-    try {
-      pendingUndo = null;
-      const state = await loadState();
-      const key = keyOverride ?? await getKeyMaterial();
-      if (!key) return { ok: false, code: 'no-key', message: 'Enter your sync passphrase to unlock this file.' };
-      const check = await inspectSyncFileText(text, state.lastGeneration, state.lastEnvelopeHash);
-      if (check.kind === 'empty') return { ok: false, code: 'partial', message: 'The selected sync file is empty.' };
-      if (check.kind === 'partial') return { ok: false, code: 'partial', message: check.reason ?? 'Sync file is incomplete.' };
-      if (check.kind === 'conflict-copy') {
-        return { ok: false, code: 'conflict-copy', message: check.reason ?? 'Conflict copy detected.' };
-      }
-      const localDoc = deps.getDoc();
-      const now = Date.now();
-      const applied = await applyRemoteEnvelope(
-        text,
-        localDoc,
-        state,
-        { keyMaterial: key },
-        { now },
-      );
-      if (!applied.ok) {
-        await updateStatus(state, { route: 'manual', result: applied.error });
-        return {
-          ok: false,
-          code: applied.code === 'replay' ? 'replay' : applied.code === 'wrong-passphrase' ? 'wrong-passphrase' : 'error',
-          message: applied.error,
-        };
-      }
-      if (applied.changed) {
-        const preMerge = structuredClone(localDoc);
-        const saved = await deps.replaceDoc(applied.doc);
-        if (!saved) {
-          return { ok: false, code: 'error', message: 'Could not save merged document locally.' };
-        }
-        const afterDoc = deps.getDoc();
-        pendingUndo = {
-          preMergeDoc: structuredClone(preMerge),
-          postMergeRevision: afterDoc.revision,
-          postMergeHash: docUndoFingerprint(afterDoc),
-          at: new Date(now).toISOString(),
-        };
-        deps.onUndoAvailable?.(preMerge, applied.report);
-      }
-      const nextState: SyncState = {
-        ...state,
-        previousBase: state.base,
-        lastGeneration: Math.max(state.lastGeneration, applied.generation),
-        lastEnvelopeHash: check.hash,
-        knownAncestors: applied.nextState.knownAncestors,
-        lastVaultSalt: key.vaultSalt,
-        lastKdfIterations: key.iterations,
-        base: applied.nextState.base,
-        status: {
-          lastSyncedAt: new Date(now).toISOString(),
-          route: 'manual',
-          result: `Merged (manual): +${applied.report.added} added, ${applied.report.updated} updated, ${applied.report.deleted} deleted${applied.report.conflicts.length ? `, ${applied.report.conflicts.length} conflict(s)` : ''}.`,
-          needsReconnect: false,
-          lastReport: applied.report,
-        },
-      };
-      await saveState(nextState);
-      deps.onStatusChange?.(nextState);
+    const localDoc = deps.getDoc();
+    const now = Date.now();
+    const applied = await applyRemoteEnvelope(
+      text,
+      localDoc,
+      state,
+      { keyMaterial: key },
+      { now },
+    );
+    if (!applied.ok) {
+      await updateStatus(state, { route: 'manual', result: applied.error });
       return {
-        ok: true,
-        code: 'ok',
-        message: nextState.status.result,
-        report: applied.report,
-        changed: applied.changed,
+        ok: false,
+        code: applied.code === 'replay' ? 'replay' : applied.code === 'wrong-passphrase' ? 'wrong-passphrase' : 'error',
+        message: applied.error,
       };
-    } finally {
-      running = false;
     }
-    }, busyOutcome);
-  };
+    if (applied.changed) {
+      const preMerge = structuredClone(localDoc);
+      const saved = await deps.replaceDoc(applied.doc);
+      if (!saved) {
+        return { ok: false, code: 'error', message: 'Could not save merged document locally.' };
+      }
+      const afterDoc = deps.getDoc();
+      pendingUndo = {
+        preMergeDoc: structuredClone(preMerge),
+        postMergeRevision: afterDoc.revision,
+        postMergeHash: docUndoFingerprint(afterDoc),
+        at: new Date(now).toISOString(),
+      };
+      deps.onUndoAvailable?.(preMerge, applied.report);
+    }
+    const nextState: SyncState = {
+      ...state,
+      previousBase: state.base,
+      lastGeneration: Math.max(state.lastGeneration, applied.generation),
+      lastEnvelopeHash: check.hash,
+      knownAncestors: applied.nextState.knownAncestors,
+      lastVaultSalt: key.vaultSalt,
+      lastKdfIterations: key.iterations,
+      lastKeyVerifier: await computeKeyVerifier(key),
+      base: applied.nextState.base,
+      status: {
+        lastSyncedAt: new Date(now).toISOString(),
+        route: 'manual',
+        result: `Merged (manual): +${applied.report.added} added, ${applied.report.updated} updated, ${applied.report.deleted} deleted${applied.report.conflicts.length ? `, ${applied.report.conflicts.length} conflict(s)` : ''}.`,
+        needsReconnect: false,
+        lastReport: applied.report,
+      },
+    };
+    await saveState(nextState);
+    deps.onStatusChange?.(nextState);
+    return {
+      ok: true,
+      code: 'ok',
+      message: nextState.status.result,
+      report: applied.report,
+      changed: applied.changed,
+    };
+  });
 
-  const runWebDavSync = async (keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => {
-    if (running) return busyOutcome;
-    running = true;
-    return withCrossTabLock(async () => {
+  const runWebDavSync = async (keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => runExclusiveSync(async () => {
     try {
       pendingUndo = null;
       const state = await loadState();
@@ -778,6 +803,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       nextState.knownAncestors = mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors, mergedRemoteAncestors);
       nextState.lastVaultSalt = key.vaultSalt;
       nextState.lastKdfIterations = key.iterations;
+      nextState.lastKeyVerifier = await computeKeyVerifier(key);
       nextState.lastEtag = put.etag;
       nextState.base = { ...(await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys)), envelopeHash: envHash };
 
@@ -810,11 +836,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         result: msg,
       });
       return { ok: false, code: 'error', message: msg };
-    } finally {
-      running = false;
     }
-    }, busyOutcome);
-  };
+  });
 
   const runSyncNow = async (keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => {
     const state = await loadState();
@@ -830,10 +853,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     return { ok: false, code: 'no-file', message: 'Turn on Route 1 (sync file) or Route 2 (WebDAV) first.' };
   };
 
-  const reencryptActiveTarget = async (newKey: SyncKeyMaterial): Promise<SyncRunOutcome> => {
-    if (running) return busyOutcome;
-    running = true;
-    return withCrossTabLock<SyncRunOutcome>(async () => {
+  const reencryptActiveTarget = async (newKey: SyncKeyMaterial): Promise<SyncRunOutcome> => runExclusiveSync(async () => {
     try {
       pendingUndo = null;
       const state = await loadState();
@@ -877,7 +897,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         wrotePrimary = true;
         if (state.webdavEnabled) {
           const mirrored = await mirrorToWebDav(state, packed.envelopeText, packed.generation);
-          if (mirrored.etag) nextEtag = mirrored.etag;
+          if (mirrored.ok) nextEtag = mirrored.etag ?? null;
           if (mirrored.ok) {
             backupState = `Backup mirror: ${mirrored.detail}.`;
           } else {
@@ -912,6 +932,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           knownAncestors: mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors),
           lastVaultSalt: newKey.vaultSalt,
           lastKdfIterations: newKey.iterations,
+          lastKeyVerifier: await computeKeyVerifier(newKey),
           lastEtag: nextEtag,
           base: { ...(await computeBaseSnapshot(doc, packed.generation, packed.orderKeys)), envelopeHash: envHash },
           status: {
@@ -927,11 +948,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       return { ok: true, code: 'ok', message, envelopeText: packed.envelopeText };
     } catch (err) {
       return { ok: false, code: 'error', message: (err as Error).message || 'Could not re-encrypt sync file.' };
-    } finally {
-      running = false;
     }
-    }, busyOutcome);
-  };
+  });
 
   return {
     runFileSync,

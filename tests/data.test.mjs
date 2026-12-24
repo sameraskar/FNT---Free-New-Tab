@@ -27,6 +27,7 @@ function memoryAdapter() {
 }
 
 test('default document has exactly the four starter dials and no other data', () => {
+  assert.equal(globalThis.chrome, undefined, 'no sibling test file leaked globalThis.chrome');
   const doc = createDefaultDoc();
   assert.equal(doc.schemaVersion, 2);
   assert.equal(doc.dials.length, 4);

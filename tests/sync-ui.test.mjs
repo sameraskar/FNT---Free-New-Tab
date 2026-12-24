@@ -979,3 +979,139 @@ test('F-23 remainder: clicking Forget key when storage.local.set hits QuotaExcee
     );
   });
 });
+
+test('M4a and M4b: locked passphrase button opens Unlock, and lastKeyVerifier rejects typos on offline Export', async () => {
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { computeKeyVerifier, saveSyncState, clearRememberedSyncKey, loadRememberedSyncKey } = await import('../.test-build/sync/state.js');
+
+  const PASS = 'm4-real-passphrase-value!';
+  const realKey = await deriveMasterKey(PASS);
+  const verifier = await computeKeyVerifier(realKey);
+
+  await withSyncUiEnv({ grantOrigin: false }, null, async () => {
+    // M4a: locked session with fileEnabled: true -> button says "Unlock passphrase" and opens Unlock (not Create).
+    await saveSyncState({
+      ...createEmptySyncState(),
+      fileEnabled: true,
+      lastGeneration: 3,
+      lastVaultSalt: realKey.vaultSalt,
+      lastKdfIterations: realKey.iterations,
+      lastKeyVerifier: verifier,
+    });
+    await clearRememberedSyncKey();
+
+    let doc = createDefaultDoc(false);
+    const sec = buildSyncSection({
+      getDoc: () => doc,
+      replaceDoc: async (next) => { doc = next; return true; },
+      rerenderAll: () => undefined,
+    });
+    document.body.append(sec);
+
+    const unlockBtn = await waitFor(
+      () => [...sec.querySelectorAll('button')].find((b) => b.textContent === 'Unlock passphrase'),
+      2000,
+      'Unlock passphrase button when locked with active target',
+    );
+    unlockBtn.click();
+    const dlg = await waitFor(() => document.querySelector('.dialog'), 2000, 'unlock dialog on M4a');
+    assert.equal(dlg.getAttribute('aria-label'), 'Unlock sync passphrase');
+
+    // M4b: wrong passphrase (single typo) is rejected by lastKeyVerifier and never saved.
+    dlg.querySelector('input[type="password"]').value = 'm4-real-passphrase-valuX!';
+    [...dlg.querySelectorAll('button')].find((b) => b.textContent === 'Unlock').click();
+    await waitFor(
+      () => /wrong passphrase/i.test(document.querySelector('.toast')?.textContent ?? ''),
+      3000,
+      'wrong passphrase toast from verifier',
+    );
+    assert.equal(await loadRememberedSyncKey(), null, 'mistyped key was not stored');
+
+    // Correct passphrase unlocks cleanly.
+    document.querySelector('.toast')?.remove();
+    const unlockBtn2 = await waitFor(
+      () => [...sec.querySelectorAll('button')].find((b) => b.textContent === 'Unlock passphrase'),
+      2000,
+      'Unlock passphrase button retry',
+    );
+    unlockBtn2.click();
+    const dlg2 = await waitFor(() => document.querySelector('.dialog[aria-label="Unlock sync passphrase"]'), 2000, 'unlock dialog 2');
+    dlg2.querySelector('input[type="password"]').value = PASS;
+    [...dlg2.querySelectorAll('button')].find((b) => b.textContent === 'Unlock').click();
+    await waitFor(async () => (await loadRememberedSyncKey()) !== null, 3000, 'real key unlocked and stored');
+  });
+});
+
+test('N5 (M7): Enable WebDAV on empty remote (404) while Route 1 has an envelope opens Unlock and preserves primaryRoute', async () => {
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { saveSyncState, loadSyncState, clearRememberedSyncKey } = await import('../.test-build/sync/state.js');
+  const { saveSyncFileHandle, clearSyncFileHandle } = await import('../.test-build/sync/file-route.js');
+
+  const PASS = 'n5-empty-dav-passphrase!';
+  const existingKey = await deriveMasterKey(PASS);
+  const envText = (await packSyncEnvelope(createDefaultDoc(false), createEmptySyncState(), existingKey)).envelopeText;
+
+  await withSyncUiEnv(
+    { grantOrigin: true },
+    async () => new Response('', { status: 404 }),
+    async () => {
+      const g = globalThis;
+      const savedOpen = g.showOpenFilePicker;
+      const savedSave = g.showSaveFilePicker;
+      const handle = {
+        name: 'sync.json',
+        async queryPermission() { return 'granted'; },
+        async requestPermission() { return 'granted'; },
+        async getFile() { return new File([envText], 'sync.json', { type: 'application/json' }); },
+        async createWritable() { return { async write() {}, async close() {} }; },
+      };
+      g.showOpenFilePicker = async () => [handle];
+      g.showSaveFilePicker = async () => handle;
+      try {
+        await saveSyncFileHandle(handle);
+        await saveSyncState({
+          ...createEmptySyncState(),
+          fileEnabled: true,
+          webdavEnabled: false,
+          primaryRoute: 'file',
+          lastGeneration: 1,
+          lastVaultSalt: existingKey.vaultSalt,
+          lastKdfIterations: existingKey.iterations,
+        });
+        await clearRememberedSyncKey();
+
+        let doc = createDefaultDoc(false);
+        const section = buildSyncSection({
+          getDoc: () => doc,
+          replaceDoc: async (next) => { doc = next; return true; },
+          rerenderAll: () => undefined,
+        });
+        document.body.append(section);
+        const userInput = await waitFor(() => section.querySelector('input[aria-label="WebDAV username"]'), 2000, 'dav user input');
+        const passInput = section.querySelector('input[aria-label="WebDAV app password"]');
+        userInput.value = 'alice@koofr.eu';
+        userInput.dispatchEvent(new dom.window.Event('input'));
+        passInput.value = 'app-pass';
+        passInput.dispatchEvent(new dom.window.Event('input'));
+        [...section.querySelectorAll('button')].find((b) => b.textContent === 'Enable WebDAV').click();
+
+        const unlockDlg = await waitFor(() => document.querySelector('.dialog'), 2000, 'unlock dialog on empty WebDAV');
+        assert.equal(unlockDlg.getAttribute('aria-label'), 'Unlock sync passphrase');
+        [...unlockDlg.querySelectorAll('button')].find((b) => b.textContent === 'Cancel').click();
+        await waitFor(
+          () => /cancelled/i.test(section.querySelector('[data-route="webdav"] [role="alert"]')?.textContent ?? ''),
+          2000,
+          'cancel alert',
+        );
+        assert.equal((await loadSyncState()).primaryRoute, 'file', 'primaryRoute remains file');
+      } finally {
+        await clearSyncFileHandle();
+        if (savedOpen === undefined) delete g.showOpenFilePicker; else g.showOpenFilePicker = savedOpen;
+        if (savedSave === undefined) delete g.showSaveFilePicker; else g.showSaveFilePicker = savedSave;
+      }
+    },
+  );
+});
