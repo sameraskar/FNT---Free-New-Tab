@@ -1,6 +1,6 @@
 import type { Doc } from '../types';
 import { decryptSyncEnvelope, encryptSyncPayload, parseEnvelopeShape, utf8ByteLength } from './crypto';
-import { SYNC_MAX_ENVELOPE_BYTES } from './types';
+import { SYNC_MAX_ANCESTOR_HASHES, SYNC_MAX_ENVELOPE_BYTES } from './types';
 import {
   buildSyncPayload,
   canonicalStringify,
@@ -11,11 +11,29 @@ import {
 import { computeBaseSnapshot, mergeDocuments } from './merge';
 import type { MergeReport, SyncBaseSnapshot, SyncKeyMaterial, SyncOrderKeys, SyncState } from './types';
 
+export function mergeAncestorHashes(
+  ...lists: Array<ReadonlyArray<string | null | undefined> | undefined>
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const list of lists) {
+    if (!list) continue;
+    for (const h of list) {
+      if (typeof h !== 'string' || !h || seen.has(h)) continue;
+      seen.add(h);
+      out.push(h);
+      if (out.length >= SYNC_MAX_ANCESTOR_HASHES) return out;
+    }
+  }
+  return out;
+}
+
 export interface PackSyncResult {
   envelopeText: string;
   envelopeHash: string;
   generation: number;
   orderKeys: SyncOrderKeys;
+  ancestorHashes: string[];
 }
 
 export async function packSyncEnvelope(
@@ -23,10 +41,12 @@ export async function packSyncEnvelope(
   state: SyncState,
   keyMaterial: SyncKeyMaterial,
   orderKeys?: SyncOrderKeys,
+  extraAncestors?: ReadonlyArray<string | null | undefined>,
 ): Promise<PackSyncResult> {
   const generation = Math.max(0, state.lastGeneration) + 1;
   const resolvedOrderKeys = orderKeys ?? reconcileOrderKeys(doc, state.base?.orderKeys);
-  const payload = await buildSyncPayload(doc, resolvedOrderKeys);
+  const ancestorHashes = mergeAncestorHashes([state.lastEnvelopeHash], state.knownAncestors, extraAncestors);
+  const payload = await buildSyncPayload(doc, resolvedOrderKeys, ancestorHashes);
   const plaintext = canonicalStringify(payload);
   const envelope = await encryptSyncPayload(plaintext, keyMaterial, {
     generation,
@@ -37,7 +57,7 @@ export async function packSyncEnvelope(
     throw new Error('Encrypted sync envelope exceeds the 16 MB limit. Reduce large custom icons and try again.');
   }
   const envelopeHash = await sha256Hex(envelopeText);
-  return { envelopeText, envelopeHash, generation, orderKeys: payload.orderKeys };
+  return { envelopeText, envelopeHash, generation, orderKeys: payload.orderKeys, ancestorHashes };
 }
 
 export type ApplyRemoteResult =
@@ -47,6 +67,8 @@ export type ApplyRemoteResult =
       nextState: SyncState;
       report: MergeReport;
       changed: boolean;
+      diverged: boolean;
+      remoteAncestors: string[];
       keyMaterial: SyncKeyMaterial;
       envelopeHash: string;
       generation: number;
@@ -62,7 +84,7 @@ export async function applyRemoteEnvelope(
   localDoc: Doc,
   state: SyncState,
   resolver: { passphrase?: string; keyMaterial?: SyncKeyMaterial | null },
-  options: { allowSameGeneration?: boolean; now?: number; baseOverride?: SyncBaseSnapshot | null } = {},
+  options: { allowSameGeneration?: boolean; now?: number; baseOverride?: SyncBaseSnapshot | null; diverged?: boolean } = {},
 ): Promise<ApplyRemoteResult> {
   const shape = parseEnvelopeShape(rawText);
   if (!shape.ok) return shape;
@@ -110,7 +132,40 @@ export async function applyRemoteEnvelope(
   }
 
   const localOrderKeys = reconcileOrderKeys(localDoc, state.base?.orderKeys);
-  const effectiveBase = 'baseOverride' in options ? (options.baseOverride ?? null) : state.base;
+  // Ancestry proof for safe 3-way merge:
+  // 1. If the caller passes an explicit baseOverride, honour it directly.
+  // 2. If there is no prior local base/envelopeHash, merge with base null (first sync).
+  // 3. If the remote envelope lists our lastEnvelopeHash in its ancestorHashes, the
+  //    remote envelope is a proven descendant of our last synced state: state.base is
+  //    the true common ancestor and fast-forward is safe when !localDirty.
+  // 4. Otherwise (either multi-step/asymmetric divergence where remote branched off an
+  //    earlier revision, OR an older 1.2.0 envelope lacking ancestorHashes so ancestry
+  //    cannot be proven), mark diverged = true (never fast-forward over local state!).
+  //    Only reuse state.previousBase when its envelopeHash is provably present in the
+  //    remote envelope's ancestorHashes; otherwise fall back safely to base = null so
+  //    both sides count as changed, conflicts are reported, and no local edit/addition
+  //    is silently reverted or deleted.
+  let effectiveBase: SyncBaseSnapshot | null;
+  let diverged = false;
+  if ('baseOverride' in options) {
+    effectiveBase = options.baseOverride ?? null;
+    diverged = options.diverged ?? false;
+  } else if (!state.base || !state.lastEnvelopeHash) {
+    effectiveBase = null;
+    diverged = false;
+  } else if (hydrated.ancestorHashes.includes(state.lastEnvelopeHash)) {
+    effectiveBase = state.base;
+    diverged = false;
+  } else {
+    diverged = true;
+    const prevHash = state.previousBase?.envelopeHash ?? null;
+    if (prevHash && hydrated.ancestorHashes.includes(prevHash)) {
+      effectiveBase = state.previousBase ?? null;
+    } else {
+      effectiveBase = null;
+    }
+  }
+
   const merged = await mergeDocuments(localDoc, hydrated.doc, effectiveBase, {
     localOrderKeys,
     remoteOrderKeys: hydrated.orderKeys,
@@ -122,7 +177,8 @@ export async function applyRemoteEnvelope(
     ...state,
     lastGeneration: Math.max(state.lastGeneration, decrypted.envelope.generation),
     lastEnvelopeHash: incomingHash,
-    base: nextBase,
+    base: { ...nextBase, envelopeHash: incomingHash },
+    knownAncestors: mergeAncestorHashes([incomingHash, state.lastEnvelopeHash], state.knownAncestors, hydrated.ancestorHashes),
     lastVaultSalt: decrypted.keyMaterial.vaultSalt,
     lastKdfIterations: decrypted.keyMaterial.iterations,
     status: {
@@ -137,6 +193,8 @@ export async function applyRemoteEnvelope(
     nextState,
     report: merged.report,
     changed: merged.changed,
+    diverged,
+    remoteAncestors: hydrated.ancestorHashes,
     keyMaterial: decrypted.keyMaterial,
     envelopeHash: incomingHash,
     generation: decrypted.envelope.generation,

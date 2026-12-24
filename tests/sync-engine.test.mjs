@@ -669,3 +669,157 @@ test('N9 (P7): weather city deletion syncs across devices and does not resurrect
   assert.deepEqual(mergedB.doc.weatherCities.map((c) => c.id), ['city-ldn'], 'deletion propagates to Device B');
   assert.equal(mergedB.changed, true);
 });
+
+test('M1a and M1b: multi-step and asymmetric offline divergence preserve local edits and additions', async () => {
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const key = await getKeyMaterial();
+
+  const makeHandle = (box) => ({
+    name: 'sync.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return new File([box.text], 'sync.json', { type: 'application/json' }); },
+    async createWritable() {
+      let buf = '';
+      return { async write(d) { buf = String(d); }, async close() { box.text = buf; } };
+    },
+  });
+
+  // M1a: Gen 1 -> A2 -> A3 vs Gen 1 -> B2 -> B3 (cloud keeps B3).
+  {
+    const boxA = { text: '' };
+    const boxB = { text: '' };
+    let docA = createDefaultDoc(false);
+    docA.dials = [];
+    const s = addDial(docA, 'https://shared.example/', 'Gen1Shared');
+    s.createdAt = 1000;
+    s.updatedAt = 1000;
+    let stateA = { ...createEmptySyncState(), fileEnabled: true };
+    const cA = createSyncCoordinator({
+      getDoc: () => docA,
+      replaceDoc: async (d) => { docA = d; return true; },
+      getHandle: async () => makeHandle(boxA),
+      loadState: async () => stateA,
+      saveState: async (st) => { stateA = st; },
+      getKeyMaterial: async () => key,
+    });
+    await cA.runFileSync(key, 'file'); // Gen 1
+    boxB.text = boxA.text;
+    let docB = structuredClone(docA);
+    let stateB = structuredClone(stateA);
+    const cB = createSyncCoordinator({
+      getDoc: () => docB,
+      replaceDoc: async (d) => { docB = d; return true; },
+      getHandle: async () => makeHandle(boxB),
+      loadState: async () => stateB,
+      saveState: async (st) => { stateB = st; },
+      getKeyMaterial: async () => key,
+    });
+
+    docA.dials[0].title = 'EditedInA2';
+    docA.dials[0].updatedAt = 2000;
+    addDial(docA, 'https://a1.example/', 'DialA1');
+    await cA.runFileSync(key, 'file'); // A2
+    addDial(docA, 'https://a2.example/', 'DialA2');
+    await cA.runFileSync(key, 'file'); // A3 (previousBase = A2, not shared with B)
+
+    addDial(docB, 'https://b1.example/', 'DialB1');
+    await cB.runFileSync(key, 'file'); // B2
+    addDial(docB, 'https://b2.example/', 'DialB2');
+    await cB.runFileSync(key, 'file'); // B3
+
+    boxA.text = boxB.text;
+    const res = await cA.runFileSync(key, 'file');
+    assert.equal(res.ok, true);
+    assert.equal(docA.dials.find((d) => d.id === s.id)?.title, 'EditedInA2', 'M1a preserves A2 edit');
+    assert.ok(docA.dials.some((d) => d.title === 'DialA1'), 'M1a preserves DialA1');
+    assert.ok(docA.dials.some((d) => d.title === 'DialA2'), 'M1a preserves DialA2');
+    assert.ok(docA.dials.some((d) => d.title === 'DialB1'), 'M1a merges DialB1');
+    assert.ok(docA.dials.some((d) => d.title === 'DialB2'), 'M1a merges DialB2');
+    assert.equal(stateA.lastGeneration, 4, 'M1a writes merged Gen 4');
+
+    // Device B syncs Gen 4 -> proven descendant, converges cleanly without losing any dial.
+    boxB.text = boxA.text;
+    const resB = await cB.runFileSync(key, 'file');
+    assert.equal(resB.ok, true);
+    assert.equal(stateB.lastGeneration, 4, 'B fast-forwards cleanly to merged Gen 4');
+    assert.equal(docB.dials.length, 5);
+  }
+
+  // M1b: Gen 1 -> A2 vs Gen 1 -> B2 -> B3 (higher remote gen 3 > local gen 2; must NOT fast-forward).
+  {
+    const boxA = { text: '' };
+    const boxB = { text: '' };
+    let docA = createDefaultDoc(false);
+    docA.dials = [];
+    const s = addDial(docA, 'https://shared.example/', 'Gen1Shared');
+    s.createdAt = 1000;
+    s.updatedAt = 1000;
+    let stateA = { ...createEmptySyncState(), fileEnabled: true };
+    const cA = createSyncCoordinator({
+      getDoc: () => docA,
+      replaceDoc: async (d) => { docA = d; return true; },
+      getHandle: async () => makeHandle(boxA),
+      loadState: async () => stateA,
+      saveState: async (st) => { stateA = st; },
+      getKeyMaterial: async () => key,
+    });
+    await cA.runFileSync(key, 'file'); // Gen 1
+    boxB.text = boxA.text;
+    let docB = structuredClone(docA);
+    let stateB = structuredClone(stateA);
+    const cB = createSyncCoordinator({
+      getDoc: () => docB,
+      replaceDoc: async (d) => { docB = d; return true; },
+      getHandle: async () => makeHandle(boxB),
+      loadState: async () => stateB,
+      saveState: async (st) => { stateB = st; },
+      getKeyMaterial: async () => key,
+    });
+
+    docA.dials[0].title = 'EditedInA2';
+    docA.dials[0].updatedAt = 2000;
+    addDial(docA, 'https://a1.example/', 'DialA1');
+    await cA.runFileSync(key, 'file'); // A2 (previousBase = Gen 1, which IS shared with B3)
+
+    addDial(docB, 'https://b1.example/', 'DialB1');
+    await cB.runFileSync(key, 'file'); // B2
+    addDial(docB, 'https://b2.example/', 'DialB2');
+    await cB.runFileSync(key, 'file'); // B3
+
+    boxA.text = boxB.text;
+    const res = await cA.runFileSync(key, 'file');
+    assert.equal(res.ok, true);
+    assert.equal(docA.dials.find((d) => d.id === s.id)?.title, 'EditedInA2', 'M1b preserves A2 edit');
+    assert.ok(docA.dials.some((d) => d.title === 'DialA1'), 'M1b preserves DialA1');
+    assert.ok(docA.dials.some((d) => d.title === 'DialB1'), 'M1b merges DialB1');
+    assert.ok(docA.dials.some((d) => d.title === 'DialB2'), 'M1b merges DialB2');
+    assert.equal(stateA.lastGeneration, 4, 'M1b does not fast-forward to 3; writes merged Gen 4');
+  }
+
+  // Legacy 1.2.0 envelope without ancestorHashes decrypts and merges safely (no silent deletion).
+  {
+    const docLocal = createDefaultDoc(false);
+    docLocal.dials = [];
+    const localDial = addDial(docLocal, 'https://local.example/', 'LocalKept');
+    localDial.updatedAt = 2000;
+    const localState = {
+      ...createEmptySyncState(),
+      lastGeneration: 2,
+      lastEnvelopeHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      base: { ...(await computeBaseSnapshot(docLocal, 2)), envelopeHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+      previousBase: { ...(await computeBaseSnapshot(docLocal, 1)), envelopeHash: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' },
+    };
+    const docLegacyRemote = createDefaultDoc(false);
+    docLegacyRemote.dials = [];
+    addDial(docLegacyRemote, 'https://legacy.example/', 'LegacyRemote');
+    // Pack with empty state so envelope has NO ancestorHashes field (exact shape of b1ed88a/2c0eb26/73ce651).
+    const legacyState = { ...createEmptySyncState(), lastGeneration: 2 };
+    const legacyPacked = await packSyncEnvelope(docLegacyRemote, legacyState, key);
+    const applied = await applyRemoteEnvelope(legacyPacked.envelopeText, docLocal, localState, { keyMaterial: key });
+    assert.equal(applied.ok, true);
+    assert.equal(applied.diverged, true, 'legacy envelope without ancestorHashes treated as diverged (safe merge)');
+    assert.ok(applied.doc.dials.some((d) => d.title === 'LocalKept'), 'local dial survives legacy merge');
+    assert.ok(applied.doc.dials.some((d) => d.title === 'LegacyRemote'), 'legacy remote dial merges in');
+  }
+});

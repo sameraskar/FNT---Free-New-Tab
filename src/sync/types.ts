@@ -4,6 +4,7 @@ export const SYNC_FORMAT_VERSION = 1 as const;
 export const SYNC_PBKDF2_ITERATIONS = 600_000;
 export const SYNC_MAX_ENVELOPE_BYTES = 16 * 1024 * 1024;
 export const SYNC_PASSPHRASE_MIN_LENGTH = 12;
+export const SYNC_MAX_ANCESTOR_HASHES = 64;
 
 export type SyncRouteKind = 'file' | 'webdav';
 
@@ -65,10 +66,13 @@ export interface SyncPayload {
   };
   icons: Record<string, string>;
   orderKeys: SyncOrderKeys;
+  /** Optional bounded list of ancestor envelope SHA-256 hashes (newest first). */
+  ancestorHashes?: string[];
 }
 
 export interface SyncBaseSnapshot {
   generation: number;
+  envelopeHash?: string | null;
   dials: Record<string, string>;
   folders: Record<string, string>;
   todos: Record<string, string>;
@@ -114,6 +118,7 @@ export interface SyncState {
   lastEtag: string | null;
   base: SyncBaseSnapshot | null;
   previousBase?: SyncBaseSnapshot | null;
+  knownAncestors?: string[];
   lastVaultSalt?: string | null;
   lastKdfIterations?: number | null;
   fileEnabled: boolean;
@@ -136,6 +141,7 @@ export function createEmptySyncState(): SyncState {
     lastEtag: null,
     base: null,
     previousBase: null,
+    knownAncestors: [],
     lastVaultSalt: null,
     lastKdfIterations: null,
     fileEnabled: false,

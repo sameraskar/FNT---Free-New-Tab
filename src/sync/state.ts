@@ -1,4 +1,5 @@
 import {
+  SYNC_MAX_ANCESTOR_HASHES,
   createEmptySyncState,
   type SyncKeyMaterial,
   type SyncRouteKind,
@@ -121,6 +122,9 @@ function normalizeState(raw: unknown): SyncState {
     lastEtag: typeof raw.lastEtag === 'string' ? raw.lastEtag : null,
     base: isObj(raw.base) ? (raw.base as unknown as SyncState['base']) : null,
     previousBase: isObj(raw.previousBase) ? (raw.previousBase as unknown as SyncState['base']) : null,
+    knownAncestors: Array.isArray(raw.knownAncestors)
+      ? raw.knownAncestors.filter((h): h is string => typeof h === 'string' && h.length > 0).slice(0, SYNC_MAX_ANCESTOR_HASHES)
+      : [],
     lastVaultSalt: typeof raw.lastVaultSalt === 'string' ? raw.lastVaultSalt : null,
     lastKdfIterations: typeof raw.lastKdfIterations === 'number' && Number.isFinite(raw.lastKdfIterations) && raw.lastKdfIterations >= 600_000
       ? Math.floor(raw.lastKdfIterations)

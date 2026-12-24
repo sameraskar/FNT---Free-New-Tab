@@ -1,6 +1,6 @@
 import type { Doc } from '../types';
 import { parseEnvelopeShape } from './crypto';
-import { applyRemoteEnvelope, packSyncEnvelope } from './engine';
+import { applyRemoteEnvelope, mergeAncestorHashes, packSyncEnvelope } from './engine';
 import {
   inspectSyncFileText,
   loadSyncFileHandle,
@@ -316,6 +316,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       let changed = false;
       const currentLocalKeys = reconcileOrderKeys(localDoc, state.base?.orderKeys);
       const localDirty = await hasLocalChangesSinceBase(localDoc, state.base, currentLocalKeys);
+      let appliedDiverged = false;
+      let mergedRemoteAncestors: string[] = [];
 
       if (check.kind === 'empty') {
         // Empty file: fall through to pack and write initial envelope.
@@ -350,11 +352,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             localDoc,
             state,
             { keyMaterial: key },
-            {
-              now,
-              allowSameGeneration: true,
-              ...(check.divergedSameGeneration ? { baseOverride: state.previousBase ?? null } : {}),
-            },
+            { now, allowSameGeneration: true },
           );
           if (!applied.ok) {
             await updateStatus(state, {
@@ -371,6 +369,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           }
           report = applied.report;
           changed = applied.changed;
+          appliedDiverged = applied.diverged;
+          mergedRemoteAncestors = mergeAncestorHashes([applied.envelopeHash], applied.remoteAncestors);
           nextDoc = applied.doc;
           nextState = structuredClone(applied.nextState);
           if (changed) {
@@ -395,8 +395,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             };
             deps.onUndoAvailable?.(preMerge, report);
           }
-          // Fast-forward without bumping generation when local had no changes vs base.
-          if (!localDirty && !check.divergedSameGeneration) {
+          // Fast-forward only when local had no edits AND the remote envelope is a proven descendant.
+          if (!localDirty && !check.divergedSameGeneration && !appliedDiverged) {
             nextState.previousBase = state.base;
             nextState.lastVaultSalt = key.vaultSalt;
             nextState.lastKdfIterations = key.iterations;
@@ -423,15 +423,22 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       }
 
       const nextKeys = report ? nextState.base?.orderKeys : currentLocalKeys;
-      const packed = await packSyncEnvelope(nextDoc, nextState, key, nextKeys);
+      const packed = await packSyncEnvelope(
+        nextDoc,
+        nextState,
+        key,
+        nextKeys,
+        mergeAncestorHashes([state.lastEnvelopeHash], state.knownAncestors, mergedRemoteAncestors),
+      );
       await writeSyncFileAtomic(handle, packed.envelopeText);
       const envHash = await sha256Hex(packed.envelopeText);
       nextState.previousBase = nextPreviousBase(state, packed.generation);
       nextState.lastGeneration = packed.generation;
       nextState.lastEnvelopeHash = envHash;
+      nextState.knownAncestors = mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors, mergedRemoteAncestors);
       nextState.lastVaultSalt = key.vaultSalt;
       nextState.lastKdfIterations = key.iterations;
-      nextState.base = await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys);
+      nextState.base = { ...(await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys)), envelopeHash: envHash };
 
       let backupState: string | null = null;
       if (nextState.webdavEnabled) {
@@ -489,9 +496,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         previousBase: nextPreviousBase(state, packed.generation),
         lastGeneration: packed.generation,
         lastEnvelopeHash: envHash,
+        knownAncestors: mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors),
         lastVaultSalt: key.vaultSalt,
         lastKdfIterations: key.iterations,
-        base: await computeBaseSnapshot(doc, packed.generation, packed.orderKeys),
+        base: { ...(await computeBaseSnapshot(doc, packed.generation, packed.orderKeys)), envelopeHash: envHash },
         status: {
           ...state.status,
           lastSyncedAt: new Date(now).toISOString(),
@@ -531,10 +539,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         localDoc,
         state,
         { keyMaterial: key },
-        {
-          now,
-          ...(check.divergedSameGeneration ? { baseOverride: state.previousBase ?? null } : {}),
-        },
+        { now },
       );
       if (!applied.ok) {
         await updateStatus(state, { route: 'manual', result: applied.error });
@@ -564,6 +569,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         previousBase: state.base,
         lastGeneration: Math.max(state.lastGeneration, applied.generation),
         lastEnvelopeHash: check.hash,
+        knownAncestors: applied.nextState.knownAncestors,
         lastVaultSalt: key.vaultSalt,
         lastKdfIterations: key.iterations,
         base: applied.nextState.base,
@@ -631,6 +637,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       const currentLocalKeys = reconcileOrderKeys(localDoc, state.base?.orderKeys);
       const localDirty = await hasLocalChangesSinceBase(localDoc, state.base, currentLocalKeys);
       let divergedSameGen = false;
+      let appliedDiverged = false;
+      let mergedRemoteAncestors: string[] = [];
 
       if (!got.empty) {
         const check = await inspectSyncFileText(got.text, state.lastGeneration, state.lastEnvelopeHash);
@@ -674,11 +682,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             localDoc,
             state,
             { keyMaterial: key },
-            {
-              now,
-              allowSameGeneration: true,
-              ...(divergedSameGen ? { baseOverride: state.previousBase ?? null } : {}),
-            },
+            { now, allowSameGeneration: true },
           );
           if (!applied.ok) {
             await updateStatus(state, {
@@ -694,6 +698,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           }
           report = applied.report;
           changed = applied.changed;
+          appliedDiverged = applied.diverged;
+          mergedRemoteAncestors = mergeAncestorHashes([applied.envelopeHash], applied.remoteAncestors);
           nextDoc = applied.doc;
           nextState = structuredClone(applied.nextState);
           if (changed) {
@@ -717,7 +723,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             };
             deps.onUndoAvailable?.(preMerge, report);
           }
-          if (!localDirty && !divergedSameGen) {
+          if (!localDirty && !divergedSameGen && !appliedDiverged) {
             nextState.previousBase = state.base;
             nextState.lastVaultSalt = key.vaultSalt;
             nextState.lastKdfIterations = key.iterations;
@@ -744,7 +750,13 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       }
 
       const nextKeys = report ? nextState.base?.orderKeys : currentLocalKeys;
-      const packed = await packSyncEnvelope(nextDoc, nextState, key, nextKeys);
+      const packed = await packSyncEnvelope(
+        nextDoc,
+        nextState,
+        key,
+        nextKeys,
+        mergeAncestorHashes([state.lastEnvelopeHash], state.knownAncestors, mergedRemoteAncestors),
+      );
       const put = await webdavPut(cfg, packed.envelopeText, {
         etag: got.etag,
         expectedGeneration: nextState.lastGeneration,
@@ -763,10 +775,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       nextState.previousBase = nextPreviousBase(state, packed.generation);
       nextState.lastGeneration = packed.generation;
       nextState.lastEnvelopeHash = envHash;
+      nextState.knownAncestors = mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors, mergedRemoteAncestors);
       nextState.lastVaultSalt = key.vaultSalt;
       nextState.lastKdfIterations = key.iterations;
       nextState.lastEtag = put.etag;
-      nextState.base = await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys);
+      nextState.base = { ...(await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys)), envelopeHash: envHash };
 
       let backupState: string | null = null;
       if (nextState.fileEnabled) {
@@ -896,10 +909,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           previousBase: nextPreviousBase(state, packed.generation),
           lastGeneration: packed.generation,
           lastEnvelopeHash: envHash,
+          knownAncestors: mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors),
           lastVaultSalt: newKey.vaultSalt,
           lastKdfIterations: newKey.iterations,
           lastEtag: nextEtag,
-          base: await computeBaseSnapshot(doc, packed.generation, packed.orderKeys),
+          base: { ...(await computeBaseSnapshot(doc, packed.generation, packed.orderKeys)), envelopeHash: envHash },
           status: {
             ...state.status,
             lastSyncedAt: new Date(now).toISOString(),

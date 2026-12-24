@@ -5,6 +5,7 @@ import { migrateRawDoc } from '../data/migrate';
 import {
   EMPTY_SYNC_ORDER_KEYS,
   SYNC_FORMAT_VERSION,
+  SYNC_MAX_ANCESTOR_HASHES,
   type StrippedSyncDial,
   type SyncOrderKeys,
   type SyncPayload,
@@ -203,7 +204,11 @@ export function midpointOrderKey(before?: string, after?: string): string {
   return `${prefix}V`;
 }
 
-export async function buildSyncPayload(doc: Doc, existingOrderKeys?: SyncOrderKeys): Promise<SyncPayload> {
+export async function buildSyncPayload(
+  doc: Doc,
+  existingOrderKeys?: SyncOrderKeys,
+  ancestorHashes?: ReadonlyArray<string>,
+): Promise<SyncPayload> {
   const clone = structuredClone(doc);
   const icons: Record<string, string> = {};
   const strippedDials: StrippedSyncDial[] = [];
@@ -244,6 +249,9 @@ export async function buildSyncPayload(doc: Doc, existingOrderKeys?: SyncOrderKe
   clone.settings.lastExportAt = null;
 
   const orderKeys = ensureOrderKeys(doc, existingOrderKeys);
+  const cleanAncestors = ancestorHashes
+    ? [...new Set(ancestorHashes.filter((h): h is string => typeof h === 'string' && /^[0-9a-f]{16,128}$/i.test(h)))].slice(0, SYNC_MAX_ANCESTOR_HASHES)
+    : [];
   const { dials: _d, wallpaperMeta: _w, ...rest } = clone;
   return {
     formatVersion: SYNC_FORMAT_VERSION,
@@ -254,12 +262,13 @@ export async function buildSyncPayload(doc: Doc, existingOrderKeys?: SyncOrderKe
     },
     icons,
     orderKeys,
+    ...(cleanAncestors.length > 0 ? { ancestorHashes: cleanAncestors } : {}),
   };
 }
 
 export async function hydrateAndValidateSyncPayload(
   raw: unknown,
-): Promise<{ ok: true; doc: Doc; orderKeys: SyncOrderKeys } | { ok: false; error: string }> {
+): Promise<{ ok: true; doc: Doc; orderKeys: SyncOrderKeys; ancestorHashes: string[] } | { ok: false; error: string }> {
   if (!isObj(raw)) return { ok: false, error: 'Sync payload is not a JSON object.' };
   if (raw.formatVersion !== SYNC_FORMAT_VERSION) {
     return { ok: false, error: `Unsupported sync payload version: ${String(raw.formatVersion)}.` };
@@ -315,6 +324,9 @@ export async function hydrateAndValidateSyncPayload(
     folders: pickMap(rawKeys.folders),
     todos: pickMap(rawKeys.todos),
   };
+  const ancestorHashes = Array.isArray(raw.ancestorHashes)
+    ? [...new Set(raw.ancestorHashes.filter((h): h is string => typeof h === 'string' && /^[0-9a-f]{16,128}$/i.test(h)))].slice(0, SYNC_MAX_ANCESTOR_HASHES)
+    : [];
 
-  return { ok: true, doc: checked.doc, orderKeys: ensureOrderKeys(checked.doc, orderKeys) };
+  return { ok: true, doc: checked.doc, orderKeys: ensureOrderKeys(checked.doc, orderKeys), ancestorHashes };
 }
