@@ -97,17 +97,21 @@ export type WebDavPutResult =
   | { ok: true; etag: string | null; usedFallback: boolean }
   | { ok: false; code: WebDavErrorCode; status?: number; error: string };
 
-async function fetchWithTimeout(
+async function fetchWithTimeout<T>(
   fetchImpl: typeof fetch,
   url: string,
   init: RequestInit,
+  consume: (res: Response) => Promise<T>,
   timeoutMs = DEFAULT_WEBDAV_TIMEOUT_MS,
-): Promise<Response> {
+): Promise<{ res: Response; body: T }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   (timer as unknown as { unref?: () => void }).unref?.();
   try {
-    return await fetchImpl(url, { ...init, signal: controller.signal });
+    const res = await fetchImpl(url, { ...init, signal: controller.signal });
+    // Keep the abort timer active through body read so stalled streams time out.
+    const body = await consume(res);
+    return { res, body };
   } finally {
     clearTimeout(timer);
   }
@@ -183,9 +187,9 @@ export async function webdavGet(
   if (!isValidHttpUrl(cfg.url)) {
     return { ok: false, code: 'url', error: 'WebDAV URL must start with https:// or http://.' };
   }
-  let res: Response;
+  let result: { res: Response; body: string };
   try {
-    res = await fetchWithTimeout(
+    result = await fetchWithTimeout(
       fetchImpl,
       cfg.url,
       {
@@ -196,6 +200,10 @@ export async function webdavGet(
         },
         cache: 'no-store',
       },
+      async (res) => {
+        if (res.status === 404 || !res.ok) return '';
+        return res.text();
+      },
       timeoutMs,
     );
   } catch (err) {
@@ -203,6 +211,7 @@ export async function webdavGet(
     return { ok: false, code: mapped.code, error: mapped.error };
   }
 
+  const { res, body: text } = result;
   if (res.status === 404) {
     return { ok: true, empty: true, text: '', etag: null };
   }
@@ -210,7 +219,6 @@ export async function webdavGet(
     const mapped = mapHttpError(res.status, 'read');
     return { ok: false, code: mapped.code, status: res.status, error: mapped.error };
   }
-  const text = await res.text();
   if (new TextEncoder().encode(text).byteLength > SYNC_MAX_ENVELOPE_BYTES) {
     return { ok: false, code: 'oversized', error: 'Remote WebDAV sync file exceeds the 16 MB safety limit.' };
   }
@@ -245,7 +253,7 @@ export async function webdavPut(
       'Content-Type': 'application/json',
     };
     if (includeIfMatch && opts.etag) headers['If-Match'] = opts.etag;
-    return fetchWithTimeout(
+    const { res } = await fetchWithTimeout(
       fetchImpl,
       cfg.url,
       {
@@ -253,8 +261,14 @@ export async function webdavPut(
         headers,
         body: envelopeText,
       },
+      async (response) => {
+        // Drain response body within the same timeout budget.
+        await response.text?.().catch(() => '');
+        return '';
+      },
       timeoutMs,
     );
+    return res;
   };
 
   if (opts.etag) {

@@ -24,7 +24,7 @@ import { decodeBase64 } from '../data/base64';
 import { SYNC_PBKDF2_ITERATIONS, type MergeReport, type SyncKeyMaterial, type SyncRouteKind, type SyncState } from '../sync/types';
 import { originPatternFor, requestOriginPermission } from '../platform/index';
 import { clearWebDavConfig, loadWebDavConfig, saveWebDavConfig, webdavGet } from '../sync/webdav';
-import { el, showUndoToast, toast } from './dom';
+import { confirmDialog, el, showUndoToast, toast } from './dom';
 import {
   openCreatePassphraseDialog,
   openMergeReportDialog,
@@ -125,13 +125,16 @@ function routeLabel(route: SyncState['status']['route']): string {
   return 'None';
 }
 
-function showSyncUndoToast(ctx: SyncSettingsCtx, preMerge: Doc): void {
+const UNDO_SYNC_CONFIRM_TITLE = 'Undo last sync merge?';
+const UNDO_SYNC_CONFIRM_MESSAGE = 'This restores your page to how it was before the last merge. On your next sync, these changes will also revert on your other synced browsers, including removing items that arrived in that merge.';
+
+function showSyncUndoToast(ctx: SyncSettingsCtx, coordinator: ReturnType<typeof createSyncCoordinator>): void {
   showUndoToast('Sync merged changes', async () => {
-    const ok = await ctx.replaceDoc(preMerge);
-    if (ok) {
-      ctx.rerenderAll();
-      toast('Reverted last sync merge');
-    }
+    const confirmed = await confirmDialog(UNDO_SYNC_CONFIRM_TITLE, UNDO_SYNC_CONFIRM_MESSAGE, 'Undo merge', true);
+    if (!confirmed) return;
+    const res = await coordinator.undoLastMerge();
+    toast(res.message);
+    if (res.ok) ctx.rerenderAll();
   });
 }
 
@@ -145,10 +148,10 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
   wrap.append(content);
 
   // Share the app-level coordinator so auto-sync and manual Sync now share one mutex (F-12).
-  const coordinator = ctx.coordinator ?? createSyncCoordinator({
+  const coordinator: ReturnType<typeof createSyncCoordinator> = ctx.coordinator ?? createSyncCoordinator({
     getDoc: ctx.getDoc,
     replaceDoc: ctx.replaceDoc,
-    onUndoAvailable: (prevDoc) => showSyncUndoToast(ctx, prevDoc),
+    onUndoAvailable: () => showSyncUndoToast(ctx, coordinator),
   });
 
   // Draft UI state preserved across re-renders (F-18, F-19, F-21).
@@ -637,6 +640,8 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               type: 'button',
               text: 'Undo last merge',
               onclick: async () => {
+                const confirmed = await confirmDialog(UNDO_SYNC_CONFIRM_TITLE, UNDO_SYNC_CONFIRM_MESSAGE, 'Undo merge', true);
+                if (!confirmed) return;
                 const res = await coordinator.undoLastMerge();
                 toast(res.message);
                 if (res.ok) ctx.rerenderAll();
@@ -805,25 +810,31 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                 await render();
                 return;
               }
-              await saveWebDavConfig(cfg);
-              draftPassword = '';
               const cur = await loadSyncState();
               const envForKey = probe.empty ? await readAnyActiveEnvelopeText(cur) : probe.text;
-              const nextPrimary: SyncRouteKind = cur.fileEnabled ? cur.primaryRoute : 'webdav';
-              const saved = await safeSaveState({ ...cur, webdavEnabled: true, primaryRoute: nextPrimary });
+              // N13: finish passphrase unlock/create BEFORE marking WebDAV enabled.
+              const k = await ensureKeyForFile(envForKey);
+              if (!k) {
+                inlineDavError = 'WebDAV was not enabled because passphrase setup was cancelled.';
+                davError.textContent = inlineDavError;
+                await render();
+                return;
+              }
+              await saveWebDavConfig(cfg);
+              draftPassword = '';
+              const latest = await loadSyncState();
+              const nextPrimary: SyncRouteKind = latest.fileEnabled ? latest.primaryRoute : 'webdav';
+              const saved = await safeSaveState({ ...latest, webdavEnabled: true, primaryRoute: nextPrimary });
               if (!saved) {
                 inlineDavError = inlineSyncError || 'Could not save WebDAV sync state.';
                 await render();
                 return;
               }
-              const k = await ensureKeyForFile(envForKey);
-              if (k) {
-                const out = cur.fileEnabled && cur.primaryRoute === 'file'
-                  ? await coordinator.runFileSync(k, 'file')
-                  : await coordinator.runWebDavSync(k);
-                toast(out.message);
-                if (out.ok && out.changed) ctx.rerenderAll();
-              }
+              const out = latest.fileEnabled && latest.primaryRoute === 'file'
+                ? await coordinator.runFileSync(k, 'file')
+                : await coordinator.runWebDavSync(k);
+              toast(out.message);
+              if (out.ok && out.changed) ctx.rerenderAll();
             } catch (err) {
               inlineDavError = reportErr(err, 'Could not enable WebDAV sync.');
               davError.textContent = inlineDavError;

@@ -373,3 +373,140 @@ test('F-07, F-13, F-15, F-16: session storage key, zero timers when disabled, Ab
   assert.equal(res.ok, false);
   assert.match(state.status.backupState ?? '', /not updated/i, 'backupState cleared/updated on decrypt failure');
 });
+
+test('N8 (P6): WebDAV backup mirror refreshes ETag on 412 and reencryptActiveTarget surfaces mirror failures', async () => {
+  const key = await deriveMasterKey('mirror-412-passphrase-test!');
+  const newKey = await deriveMasterKey('mirror-new-passphrase-test!');
+  let doc = createDefaultDoc(false);
+  addDial(doc, 'https://mirror.example/', 'Mirror');
+
+  // 1) Mirror 412 recovery: first PUT returns 412 with stale ETag, GET returns fresh ETag & older gen, retry PUT succeeds.
+  let fileContent = '';
+  const handle = {
+    name: 'sync.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return new File([fileContent], 'sync.json', { type: 'application/json' }); },
+    async createWritable() {
+      let buf = '';
+      return { async write(d) { buf = String(d); }, async close() { fileContent = buf; } };
+    },
+  };
+  const oldEnv = (await packSyncEnvelope(doc, createEmptySyncState(), key)).envelopeText;
+  let davEtag = '"fresh-etag"';
+  let davBody = oldEnv;
+  let putCalls = 0;
+  let mirrorShouldFail = false;
+
+  const mockFetch = async (_url, init = {}) => {
+    const method = (init.method ?? 'GET').toUpperCase();
+    if (method === 'GET') {
+      return new Response(davBody, { status: 200, headers: { ETag: davEtag } });
+    }
+    if (method === 'PUT') {
+      putCalls += 1;
+      if (mirrorShouldFail) return new Response('', { status: 500 });
+      const ifMatch = init.headers?.['If-Match'] ?? init.headers?.['if-match'];
+      if (ifMatch !== davEtag) return new Response('', { status: 412 });
+      davBody = String(init.body ?? '');
+      davEtag = '"after-mirror"';
+      return new Response('', { status: 200, headers: { ETag: davEtag } });
+    }
+    return new Response('', { status: 405 });
+  };
+
+  let state = {
+    ...createEmptySyncState(),
+    fileEnabled: true,
+    webdavEnabled: true,
+    primaryRoute: 'file',
+    lastGeneration: 1,
+    lastEtag: '"stale-etag"',
+  };
+  const coord = createSyncCoordinator({
+    getDoc: () => doc,
+    replaceDoc: async (next) => { doc = next; return true; },
+    getHandle: async () => handle,
+    loadState: async () => state,
+    saveState: async (next) => { state = next; },
+    getKeyMaterial: async () => key,
+    getWebDavConfig: async () => ({ url: 'https://dav.example.com/sync.json', username: 'u', appPassword: 'p' }),
+    fetchImpl: mockFetch,
+  });
+
+  const reencOk = await coord.reencryptActiveTarget(newKey);
+  assert.equal(reencOk.ok, true);
+  assert.equal(putCalls, 2, '412 triggered GET refresh and retry PUT');
+  assert.equal(state.lastEtag, '"after-mirror"');
+  assert.match(state.status.backupState ?? '', /updated/i);
+
+  // 2) Backup mirror failure during re-encrypt is surfaced explicitly.
+  mirrorShouldFail = true;
+  const reencWarn = await coord.reencryptActiveTarget(newKey);
+  assert.equal(reencWarn.ok, true);
+  assert.match(reencWarn.message, /backup mirror failed/i);
+  assert.match(reencWarn.message, /old passphrase/i);
+  assert.match(state.status.backupState ?? '', /old passphrase/i);
+});
+
+test('N10: WebDAV GET timeout covers response body read and releases coordinator lock', async () => {
+  const hangingBodyFetch = async (_url, init = {}) => {
+    const signal = init.signal;
+    return {
+      status: 200,
+      ok: true,
+      headers: { get: () => '"e1"' },
+      text: () => new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => {
+          const err = new Error('The operation was aborted.');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      }),
+    };
+  };
+  const res = await webdavGet(
+    { url: 'https://dav.example.com/sync.json', username: 'u', appPassword: 'p' },
+    hangingBodyFetch,
+    40,
+  );
+  assert.equal(res.ok, false);
+  assert.equal(res.code, 'timeout');
+});
+
+test('N12: storage.onChanged refreshes cachedSyncEnabled immediately', async () => {
+  const { isSyncEnabledCached, loadSyncState, SYNC_STATE_KEY, setSyncEnabledCache } = await import('../.test-build/sync/state.js');
+  const g = globalThis;
+  const prevChrome = Object.getOwnPropertyDescriptor(g, 'chrome');
+  const listeners = new Set();
+  const localData = {};
+  g.chrome = {
+    storage: {
+      onChanged: {
+        addListener: (fn) => listeners.add(fn),
+        removeListener: (fn) => listeners.delete(fn),
+      },
+      local: {
+        get: async (k) => (typeof k === 'string' && k in localData ? { [k]: localData[k] } : {}),
+        set: async (obj) => { Object.assign(localData, obj); },
+        remove: async (k) => { delete localData[k]; },
+      },
+    },
+  };
+  try {
+    await loadSyncState();
+    assert.equal(isSyncEnabledCached(), false);
+    for (const fn of listeners) {
+      fn({ [SYNC_STATE_KEY]: { newValue: { ...createEmptySyncState(), fileEnabled: true } } }, 'local');
+    }
+    assert.equal(isSyncEnabledCached(), true, 'onChanged enabled cache immediately');
+    for (const fn of listeners) {
+      fn({ [SYNC_STATE_KEY]: { newValue: { ...createEmptySyncState(), fileEnabled: false, webdavEnabled: false } } }, 'local');
+    }
+    assert.equal(isSyncEnabledCached(), false, 'onChanged disabled cache immediately');
+  } finally {
+    setSyncEnabledCache(false);
+    if (prevChrome) Object.defineProperty(g, 'chrome', prevChrome);
+    else delete g.chrome;
+  }
+});

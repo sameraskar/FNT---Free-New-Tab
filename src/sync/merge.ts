@@ -63,6 +63,8 @@ export async function computeBaseSnapshot(
   for (const t of doc.todos) todos[t.id] = await hashObj(entityCompareShape(t));
   const notes: Record<string, string> = {};
   for (const n of doc.notes) notes[n.id] = await hashObj(n);
+  const weatherCities: Record<string, string> = {};
+  for (const c of doc.weatherCities) weatherCities[c.id] = await hashObj(c);
   return {
     generation,
     dials,
@@ -72,6 +74,7 @@ export async function computeBaseSnapshot(
     orderKeys: ensureOrderKeys(doc, orderKeys),
     settingsHash: await hashObj(syncSettingsShape(doc.settings)),
     weatherCitiesHash: await hashObj(doc.weatherCities),
+    weatherCities,
   };
 }
 
@@ -472,17 +475,56 @@ export async function mergeDocuments(
     }
   }
 
-  // Merge weather cities by id.
+  // Base-aware 3-way merge of weather cities so deletions sync and do not resurrect.
   const localCitiesHash = await hashObj(local.weatherCities);
-  const cityMap = new Map(local.weatherCities.map((c) => [c.id, c]));
-  let weatherCitiesAdded = 0;
-  for (const c of remote.weatherCities) {
-    if (!cityMap.has(c.id)) {
-      cityMap.set(c.id, structuredClone(c));
-      weatherCitiesAdded += 1;
+  const baseCities = base?.weatherCities;
+  const localCityById = new Map(local.weatherCities.map((c) => [c.id, c]));
+  const remoteCityById = new Map(remote.weatherCities.map((c) => [c.id, c]));
+  const cityIds = new Set<string>([...localCityById.keys(), ...remoteCityById.keys()]);
+  const mergedCities: Doc['weatherCities'] = [];
+  for (const id of cityIds) {
+    const l = localCityById.get(id);
+    const r = remoteCityById.get(id);
+    if (l && r) {
+      if (baseCities && id in baseCities) {
+        const lHash = await hashObj(l);
+        const rHash = await hashObj(r);
+        const bHash = baseCities[id];
+        if (rHash !== bHash && lHash === bHash) {
+          mergedCities.push(structuredClone(r));
+          report.updated += 1;
+        } else {
+          mergedCities.push(structuredClone(l));
+        }
+      } else {
+        mergedCities.push(structuredClone(l));
+      }
+      continue;
+    }
+    if (l && !r) {
+      if (baseCities && id in baseCities) {
+        const lHash = await hashObj(l);
+        if (lHash === baseCities[id]) {
+          // Deleted on remote, unchanged locally: keep deleted.
+          report.deleted += 1;
+          continue;
+        }
+      }
+      mergedCities.push(structuredClone(l));
+      continue;
+    }
+    if (!l && r) {
+      if (baseCities && id in baseCities) {
+        const rHash = await hashObj(r);
+        if (rHash === baseCities[id]) {
+          // Deleted locally, unchanged remotely: do not resurrect.
+          continue;
+        }
+      }
+      mergedCities.push(structuredClone(r));
+      report.added += 1;
     }
   }
-  if (weatherCitiesAdded > 0) report.added += weatherCitiesAdded;
 
   const nextDoc: Doc = {
     schemaVersion: local.schemaVersion,
@@ -492,7 +534,7 @@ export async function mergeDocuments(
     todos: mergedTodos.items,
     notes: mergedNotes.items,
     tombstones: nextTombstones.filter((t) => t.deletedAt >= now - TOMBSTONE_MAX_AGE_MS).slice(0, TOMBSTONE_MAX_COUNT),
-    weatherCities: [...cityMap.values()],
+    weatherCities: mergedCities,
     wallpaperMeta: local.wallpaperMeta,
     updatedAt: new Date(now).toISOString(),
     deviceId: local.deviceId,

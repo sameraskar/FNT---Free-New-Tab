@@ -105,6 +105,7 @@ function mutate(fn: (doc: Doc) => void, message?: string, options?: SaveOptions)
   return bootGate
     .then(() => store.save(fn, options))
     .then(() => {
+      syncCoordinator?.clearPendingUndo();
       rerender();
       syncCoordinator?.scheduleAutoSync();
       if (message) void import('./ui/dom').then(({ toast }) => toast(message));
@@ -1050,6 +1051,13 @@ export async function boot(): Promise<void> {
         onUndoAvailable: () => {
           showUndoToast('Sync merged changes', async () => {
             if (!syncCoordinator) return;
+            const ok = await confirmDialog(
+              'Undo last sync merge?',
+              'This restores your page to how it was before the last merge. On your next sync, these changes will also revert on your other synced browsers, including removing items that arrived in that merge.',
+              'Undo merge',
+              true,
+            );
+            if (!ok) return;
             const res = await syncCoordinator.undoLastMerge();
             const { toast } = await import('./ui/dom');
             toast(res.message);

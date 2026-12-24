@@ -360,3 +360,81 @@ test('N3 (P4): forgetting or rotating key in storage stops another tab from sync
     else delete globalThis.chrome;
   }
 });
+
+test('N7 (P8): Firefox manual export reconciles orderKeys and manual export/import share the running mutex', async () => {
+  const { reorderRootDial } = await import('../.test-build/data/ops.js');
+  const key = await getKey();
+  let docA = createDefaultDoc(false);
+  docA.dials = [];
+  const a = addDial(docA, 'https://a.example/', 'A');
+  const b = addDial(docA, 'https://b.example/', 'B');
+  const c = addDial(docA, 'https://c.example/', 'C');
+  let stateA = createEmptySyncState();
+  const coordA = createSyncCoordinator({
+    getDoc: () => docA,
+    replaceDoc: async (next) => { docA = next; return true; },
+    loadState: async () => stateA,
+    saveState: async (next) => { stateA = next; },
+    getKeyMaterial: async () => key,
+  });
+
+  // First export seeds base.orderKeys as [a, b, c].
+  const e1 = await coordA.exportManualEnvelope(key);
+  assert.equal(e1.ok, true);
+
+  // Reorder C to the front locally, then export again.
+  reorderRootDial(docA, c.id, a.id);
+  const e2 = await coordA.exportManualEnvelope(key);
+  assert.equal(e2.ok, true);
+
+  // Import onto a second Firefox profile starting from e1.
+  let docB = createDefaultDoc(false);
+  docB.dials = [];
+  let stateB = createEmptySyncState();
+  const coordB = createSyncCoordinator({
+    getDoc: () => docB,
+    replaceDoc: async (next) => { docB = next; return true; },
+    loadState: async () => stateB,
+    saveState: async (next) => { stateB = next; },
+    getKeyMaterial: async () => key,
+  });
+  const imp1 = await coordB.importManualEnvelope(e1.envelopeText, key);
+  assert.equal(imp1.ok, true);
+  const imp2 = await coordB.importManualEnvelope(e2.envelopeText, key);
+  assert.equal(imp2.ok, true);
+  const ordered = docB.dials.sort((x, y) => x.position - y.position).map((d) => d.id);
+  assert.deepEqual(ordered, [c.id, a.id, b.id], 'manual export carried reordered orderKeys');
+
+  // Mutex check: while a file sync is held open, manual export/import return busy.
+  let release;
+  const slowHandle = {
+    name: 'sync.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() {
+      await new Promise((r) => { release = r; });
+      return new File([''], 'sync.json', { type: 'application/json' });
+    },
+    async createWritable() { return { async write() {}, async close() {} }; },
+  };
+  let docM = createDefaultDoc(false);
+  let stateM = { ...createEmptySyncState(), fileEnabled: true };
+  const coordM = createSyncCoordinator({
+    getDoc: () => docM,
+    replaceDoc: async (next) => { docM = next; return true; },
+    getHandle: async () => slowHandle,
+    loadState: async () => stateM,
+    saveState: async (next) => { stateM = next; },
+    getKeyMaterial: async () => key,
+  });
+  const runningPromise = coordM.runFileSync(key, 'file');
+  while (!release) await new Promise((r) => setTimeout(r, 10));
+  const busyExp = await coordM.exportManualEnvelope(key);
+  const busyImp = await coordM.importManualEnvelope(e2.envelopeText, key);
+  assert.equal(busyExp.ok, false);
+  assert.match(busyExp.message, /already running/i);
+  assert.equal(busyImp.ok, false);
+  assert.match(busyImp.message, /already running/i);
+  release();
+  await runningPromise;
+});

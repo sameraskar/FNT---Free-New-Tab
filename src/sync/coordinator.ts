@@ -9,7 +9,7 @@ import {
   writeSyncFileAtomic,
   type SyncFileHandleLike,
 } from './file-route';
-import { reconcileOrderKeys, sha256Hex } from './payload';
+import { canonicalStringify, reconcileOrderKeys, sha256Hex } from './payload';
 import { computeBaseSnapshot, hasLocalChangesSinceBase } from './merge';
 import { isSyncEnabledCached, loadRememberedSyncKey, loadSyncState, saveSyncState } from './state';
 import type { MergeReport, SyncKeyMaterial, SyncState } from './types';
@@ -63,6 +63,34 @@ function nextPreviousBase(state: SyncState, nextGeneration: number): SyncState['
   return state.previousBase ?? null;
 }
 
+function docUndoFingerprint(doc: Doc): string {
+  return canonicalStringify({
+    dials: doc.dials,
+    folders: doc.folders,
+    todos: doc.todos,
+    notes: doc.notes,
+    settings: doc.settings,
+    weatherCities: doc.weatherCities,
+  });
+}
+
+// Cross-tab lock helper using Web Locks when available.
+// Environments without navigator.locks (such as jsdom or older restricted contexts)
+// fall back to the per-tab running mutex plus N1 safe same-generation merge.
+async function withCrossTabLock<T>(
+  fn: () => Promise<T>,
+  busyResult: T,
+): Promise<T> {
+  const locks = (globalThis as { navigator?: { locks?: { request?: (name: string, opts: { ifAvailable: boolean }, cb: (lock: unknown) => Promise<T>) => Promise<T> } } }).navigator?.locks;
+  if (typeof locks?.request !== 'function') {
+    return fn();
+  }
+  return locks.request('freenewtab-sync-lock', { ifAvailable: true }, async (lock) => {
+    if (!lock) return busyResult;
+    return fn();
+  });
+}
+
 export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
   const getHandle = deps.getHandle ?? loadSyncFileHandle;
   const loadState = deps.loadState ?? loadSyncState;
@@ -74,12 +102,29 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
-  let pendingUndo: { preMergeDoc: Doc; at: string } | null = null;
+  let pendingUndo: { preMergeDoc: Doc; postMergeRevision: number; postMergeHash: string; at: string } | null = null;
 
-  const canUndo = () => pendingUndo !== null;
+  const canUndo = () => {
+    if (!pendingUndo) return false;
+    const cur = deps.getDoc();
+    if (cur.revision !== pendingUndo.postMergeRevision || docUndoFingerprint(cur) !== pendingUndo.postMergeHash) {
+      pendingUndo = null;
+      return false;
+    }
+    return true;
+  };
+
+  const clearPendingUndo = () => {
+    pendingUndo = null;
+  };
 
   const undoLastMerge = async (): Promise<{ ok: boolean; message: string }> => {
     if (!pendingUndo) return { ok: false, message: 'No recent sync merge to undo.' };
+    const cur = deps.getDoc();
+    if (cur.revision !== pendingUndo.postMergeRevision || docUndoFingerprint(cur) !== pendingUndo.postMergeHash) {
+      pendingUndo = null;
+      return { ok: false, message: 'Undo expired because local changes were made after the merge.' };
+    }
     cancelScheduledSync();
     const target = structuredClone(pendingUndo.preMergeDoc);
     const ok = await deps.replaceDoc(target);
@@ -109,8 +154,29 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       expectedGeneration: generation,
       fetchImpl,
     });
-    if (!put.ok) return { ok: false, detail: put.error };
-    return { ok: true, detail: 'WebDAV backup updated', etag: put.etag };
+    if (put.ok) return { ok: true, detail: 'WebDAV backup updated', etag: put.etag };
+    if (put.code !== 'precondition') {
+      return { ok: false, detail: put.error };
+    }
+    // N8: refresh ETag on 412 and retry once if remote backup is not ahead of this generation.
+    const fresh = await webdavGet(cfg, fetchImpl);
+    if (!fresh.ok) return { ok: false, detail: fresh.error };
+    if (!fresh.empty) {
+      const shape = parseEnvelopeShape(fresh.text);
+      if (shape.ok && shape.envelope.generation > generation) {
+        return {
+          ok: false,
+          detail: `Remote WebDAV backup already has a newer generation (${shape.envelope.generation}).`,
+        };
+      }
+    }
+    const retry = await webdavPut(cfg, envelopeText, {
+      etag: fresh.etag,
+      expectedGeneration: generation,
+      fetchImpl,
+    });
+    if (!retry.ok) return { ok: false, detail: retry.error };
+    return { ok: true, detail: 'WebDAV backup updated', etag: retry.etag };
   };
 
   const mirrorToFile = async (
@@ -192,13 +258,17 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     (debounceTimer as unknown as { unref?: () => void }).unref?.();
   };
 
+  const busyOutcome: SyncRunOutcome = { ok: false, code: 'error', message: 'A sync is already running.' };
+
   const runFileSync = async (
     keyOverride?: SyncKeyMaterial,
     routeLabel: 'file' | 'manual' = 'file',
   ): Promise<SyncRunOutcome> => {
-    if (running) return { ok: false, code: 'error', message: 'A sync is already running.' };
+    if (running) return busyOutcome;
     running = true;
+    return withCrossTabLock(async () => {
     try {
+      pendingUndo = null;
       const state = await loadState();
       const key = keyOverride ?? await getKeyMaterial();
       if (!key) {
@@ -316,7 +386,13 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
               });
               return { ok: false, code: 'error', message: msg };
             }
-            pendingUndo = { preMergeDoc: structuredClone(preMerge), at: new Date(now).toISOString() };
+            const afterDoc = deps.getDoc();
+            pendingUndo = {
+              preMergeDoc: structuredClone(preMerge),
+              postMergeRevision: afterDoc.revision,
+              postMergeHash: docUndoFingerprint(afterDoc),
+              at: new Date(now).toISOString(),
+            };
             deps.onUndoAvailable?.(preMerge, report);
           }
           // Fast-forward without bumping generation when local had no changes vs base.
@@ -390,107 +466,136 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     } finally {
       running = false;
     }
+    }, busyOutcome);
   };
 
   const exportManualEnvelope = async (keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => {
-    const state = await loadState();
-    const key = keyOverride ?? await getKeyMaterial();
-    if (!key) return { ok: false, code: 'no-key', message: 'Set up or unlock your sync passphrase first.' };
-    const now = Date.now();
-    const doc = deps.getDoc();
-    const packed = await packSyncEnvelope(doc, state, key, state.base?.orderKeys);
-    const envHash = await sha256Hex(packed.envelopeText);
-    const nextState: SyncState = {
-      ...state,
-      previousBase: nextPreviousBase(state, packed.generation),
-      lastGeneration: packed.generation,
-      lastEnvelopeHash: envHash,
-      lastVaultSalt: key.vaultSalt,
-      lastKdfIterations: key.iterations,
-      base: await computeBaseSnapshot(doc, packed.generation, packed.orderKeys),
-      status: {
-        ...state.status,
-        lastSyncedAt: new Date(now).toISOString(),
-        route: 'manual',
-        result: 'Exported encrypted sync file (manual).',
-        needsReconnect: false,
-      },
-    };
-    await saveState(nextState);
-    deps.onStatusChange?.(nextState);
-    return { ok: true, code: 'ok', message: 'Exported encrypted sync file.', envelopeText: packed.envelopeText };
+    if (running) return busyOutcome;
+    running = true;
+    return withCrossTabLock<SyncRunOutcome>(async () => {
+    try {
+      pendingUndo = null;
+      const state = await loadState();
+      const key = keyOverride ?? await getKeyMaterial();
+      if (!key) return { ok: false, code: 'no-key', message: 'Set up or unlock your sync passphrase first.' };
+      const now = Date.now();
+      const doc = deps.getDoc();
+      // N7: reconcile current local order keys before packing manual export.
+      const currentKeys = reconcileOrderKeys(doc, state.base?.orderKeys);
+      const packed = await packSyncEnvelope(doc, state, key, currentKeys);
+      const envHash = await sha256Hex(packed.envelopeText);
+      const nextState: SyncState = {
+        ...state,
+        previousBase: nextPreviousBase(state, packed.generation),
+        lastGeneration: packed.generation,
+        lastEnvelopeHash: envHash,
+        lastVaultSalt: key.vaultSalt,
+        lastKdfIterations: key.iterations,
+        base: await computeBaseSnapshot(doc, packed.generation, packed.orderKeys),
+        status: {
+          ...state.status,
+          lastSyncedAt: new Date(now).toISOString(),
+          route: 'manual',
+          result: 'Exported encrypted sync file (manual).',
+          needsReconnect: false,
+        },
+      };
+      await saveState(nextState);
+      deps.onStatusChange?.(nextState);
+      return { ok: true, code: 'ok', message: 'Exported encrypted sync file.', envelopeText: packed.envelopeText };
+    } finally {
+      running = false;
+    }
+    }, busyOutcome);
   };
 
   const importManualEnvelope = async (text: string, keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => {
-    const state = await loadState();
-    const key = keyOverride ?? await getKeyMaterial();
-    if (!key) return { ok: false, code: 'no-key', message: 'Enter your sync passphrase to unlock this file.' };
-    const check = await inspectSyncFileText(text, state.lastGeneration, state.lastEnvelopeHash);
-    if (check.kind === 'empty') return { ok: false, code: 'partial', message: 'The selected sync file is empty.' };
-    if (check.kind === 'partial') return { ok: false, code: 'partial', message: check.reason ?? 'Sync file is incomplete.' };
-    if (check.kind === 'conflict-copy') {
-      return { ok: false, code: 'conflict-copy', message: check.reason ?? 'Conflict copy detected.' };
-    }
-    const localDoc = deps.getDoc();
-    const now = Date.now();
-    const applied = await applyRemoteEnvelope(
-      text,
-      localDoc,
-      state,
-      { keyMaterial: key },
-      {
-        now,
-        ...(check.divergedSameGeneration ? { baseOverride: state.previousBase ?? null } : {}),
-      },
-    );
-    if (!applied.ok) {
-      await updateStatus(state, { route: 'manual', result: applied.error });
-      return {
-        ok: false,
-        code: applied.code === 'replay' ? 'replay' : applied.code === 'wrong-passphrase' ? 'wrong-passphrase' : 'error',
-        message: applied.error,
-      };
-    }
-    if (applied.changed) {
-      const preMerge = structuredClone(localDoc);
-      const saved = await deps.replaceDoc(applied.doc);
-      if (!saved) {
-        return { ok: false, code: 'error', message: 'Could not save merged document locally.' };
+    if (running) return busyOutcome;
+    running = true;
+    return withCrossTabLock<SyncRunOutcome>(async () => {
+    try {
+      pendingUndo = null;
+      const state = await loadState();
+      const key = keyOverride ?? await getKeyMaterial();
+      if (!key) return { ok: false, code: 'no-key', message: 'Enter your sync passphrase to unlock this file.' };
+      const check = await inspectSyncFileText(text, state.lastGeneration, state.lastEnvelopeHash);
+      if (check.kind === 'empty') return { ok: false, code: 'partial', message: 'The selected sync file is empty.' };
+      if (check.kind === 'partial') return { ok: false, code: 'partial', message: check.reason ?? 'Sync file is incomplete.' };
+      if (check.kind === 'conflict-copy') {
+        return { ok: false, code: 'conflict-copy', message: check.reason ?? 'Conflict copy detected.' };
       }
-      pendingUndo = { preMergeDoc: structuredClone(preMerge), at: new Date(now).toISOString() };
-      deps.onUndoAvailable?.(preMerge, applied.report);
+      const localDoc = deps.getDoc();
+      const now = Date.now();
+      const applied = await applyRemoteEnvelope(
+        text,
+        localDoc,
+        state,
+        { keyMaterial: key },
+        {
+          now,
+          ...(check.divergedSameGeneration ? { baseOverride: state.previousBase ?? null } : {}),
+        },
+      );
+      if (!applied.ok) {
+        await updateStatus(state, { route: 'manual', result: applied.error });
+        return {
+          ok: false,
+          code: applied.code === 'replay' ? 'replay' : applied.code === 'wrong-passphrase' ? 'wrong-passphrase' : 'error',
+          message: applied.error,
+        };
+      }
+      if (applied.changed) {
+        const preMerge = structuredClone(localDoc);
+        const saved = await deps.replaceDoc(applied.doc);
+        if (!saved) {
+          return { ok: false, code: 'error', message: 'Could not save merged document locally.' };
+        }
+        const afterDoc = deps.getDoc();
+        pendingUndo = {
+          preMergeDoc: structuredClone(preMerge),
+          postMergeRevision: afterDoc.revision,
+          postMergeHash: docUndoFingerprint(afterDoc),
+          at: new Date(now).toISOString(),
+        };
+        deps.onUndoAvailable?.(preMerge, applied.report);
+      }
+      const nextState: SyncState = {
+        ...state,
+        previousBase: state.base,
+        lastGeneration: Math.max(state.lastGeneration, applied.generation),
+        lastEnvelopeHash: check.hash,
+        lastVaultSalt: key.vaultSalt,
+        lastKdfIterations: key.iterations,
+        base: applied.nextState.base,
+        status: {
+          lastSyncedAt: new Date(now).toISOString(),
+          route: 'manual',
+          result: `Merged (manual): +${applied.report.added} added, ${applied.report.updated} updated, ${applied.report.deleted} deleted${applied.report.conflicts.length ? `, ${applied.report.conflicts.length} conflict(s)` : ''}.`,
+          needsReconnect: false,
+          lastReport: applied.report,
+        },
+      };
+      await saveState(nextState);
+      deps.onStatusChange?.(nextState);
+      return {
+        ok: true,
+        code: 'ok',
+        message: nextState.status.result,
+        report: applied.report,
+        changed: applied.changed,
+      };
+    } finally {
+      running = false;
     }
-    const nextState: SyncState = {
-      ...state,
-      previousBase: state.base,
-      lastGeneration: Math.max(state.lastGeneration, applied.generation),
-      lastEnvelopeHash: check.hash,
-      lastVaultSalt: key.vaultSalt,
-      lastKdfIterations: key.iterations,
-      base: applied.nextState.base,
-      status: {
-        lastSyncedAt: new Date(now).toISOString(),
-        route: 'manual',
-        result: `Merged (manual): +${applied.report.added} added, ${applied.report.updated} updated, ${applied.report.deleted} deleted${applied.report.conflicts.length ? `, ${applied.report.conflicts.length} conflict(s)` : ''}.`,
-        needsReconnect: false,
-        lastReport: applied.report,
-      },
-    };
-    await saveState(nextState);
-    deps.onStatusChange?.(nextState);
-    return {
-      ok: true,
-      code: 'ok',
-      message: nextState.status.result,
-      report: applied.report,
-      changed: applied.changed,
-    };
+    }, busyOutcome);
   };
 
   const runWebDavSync = async (keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => {
-    if (running) return { ok: false, code: 'error', message: 'A sync is already running.' };
+    if (running) return busyOutcome;
     running = true;
+    return withCrossTabLock(async () => {
     try {
+      pendingUndo = null;
       const state = await loadState();
       const key = keyOverride ?? await getKeyMaterial();
       if (!key) {
@@ -603,7 +708,13 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
               });
               return { ok: false, code: 'error', message: msg };
             }
-            pendingUndo = { preMergeDoc: structuredClone(preMerge), at: new Date(now).toISOString() };
+            const afterDoc = deps.getDoc();
+            pendingUndo = {
+              preMergeDoc: structuredClone(preMerge),
+              postMergeRevision: afterDoc.revision,
+              postMergeHash: docUndoFingerprint(afterDoc),
+              at: new Date(now).toISOString(),
+            };
             deps.onUndoAvailable?.(preMerge, report);
           }
           if (!localDirty && !divergedSameGen) {
@@ -689,6 +800,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     } finally {
       running = false;
     }
+    }, busyOutcome);
   };
 
   const runSyncNow = async (keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => {
@@ -706,9 +818,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
   };
 
   const reencryptActiveTarget = async (newKey: SyncKeyMaterial): Promise<SyncRunOutcome> => {
-    if (running) return { ok: false, code: 'error', message: 'A sync is already running.' };
+    if (running) return busyOutcome;
     running = true;
+    return withCrossTabLock<SyncRunOutcome>(async () => {
     try {
+      pendingUndo = null;
       const state = await loadState();
       const doc = deps.getDoc();
       const now = Date.now();
@@ -716,6 +830,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       const packed = await packSyncEnvelope(doc, state, newKey, currentKeys);
       let wrotePrimary = false;
       let nextEtag = state.lastEtag;
+      let backupState: string | null = state.status.backupState ?? null;
+      let mirrorFailedDetail: string | null = null;
 
       if (state.primaryRoute === 'webdav' && state.webdavEnabled) {
         const cfg = await getWebDavConfig();
@@ -728,7 +844,15 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         if (!put.ok) return { ok: false, code: 'error', message: put.error };
         nextEtag = put.etag;
         wrotePrimary = true;
-        if (state.fileEnabled) await mirrorToFile(packed.envelopeText);
+        if (state.fileEnabled) {
+          const mirrored = await mirrorToFile(packed.envelopeText);
+          if (mirrored.ok) {
+            backupState = `Backup mirror: ${mirrored.detail}.`;
+          } else {
+            mirrorFailedDetail = mirrored.detail;
+            backupState = `Backup mirror failed (still uses old passphrase): ${mirrored.detail}`;
+          }
+        }
       } else if (state.fileEnabled) {
         const handle = await getHandle();
         if (!handle) return { ok: false, code: 'no-file', message: 'No sync file selected.' };
@@ -741,6 +865,12 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         if (state.webdavEnabled) {
           const mirrored = await mirrorToWebDav(state, packed.envelopeText, packed.generation);
           if (mirrored.etag) nextEtag = mirrored.etag;
+          if (mirrored.ok) {
+            backupState = `Backup mirror: ${mirrored.detail}.`;
+          } else {
+            mirrorFailedDetail = mirrored.detail;
+            backupState = `Backup mirror failed (still uses old passphrase): ${mirrored.detail}`;
+          }
         }
       } else if (state.webdavEnabled) {
         const cfg = await getWebDavConfig();
@@ -754,6 +884,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         nextEtag = put.etag;
         wrotePrimary = true;
       }
+
+      const message = mirrorFailedDetail
+        ? `Primary sync file re-encrypted, but the backup mirror failed and still uses the old passphrase: ${mirrorFailedDetail}`
+        : 'Passphrase updated and sync file re-encrypted.';
 
       if (wrotePrimary) {
         const envHash = await sha256Hex(packed.envelopeText);
@@ -769,18 +903,20 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           status: {
             ...state.status,
             lastSyncedAt: new Date(now).toISOString(),
-            result: 'Passphrase updated and sync file re-encrypted.',
+            backupState,
+            result: message,
           },
         };
         await saveState(nextState);
         deps.onStatusChange?.(nextState);
       }
-      return { ok: true, code: 'ok', message: 'Passphrase updated and sync file re-encrypted.', envelopeText: packed.envelopeText };
+      return { ok: true, code: 'ok', message, envelopeText: packed.envelopeText };
     } catch (err) {
       return { ok: false, code: 'error', message: (err as Error).message || 'Could not re-encrypt sync file.' };
     } finally {
       running = false;
     }
+    }, busyOutcome);
   };
 
   return {
@@ -791,6 +927,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     exportManualEnvelope,
     importManualEnvelope,
     canUndo,
+    clearPendingUndo,
     undoLastMerge,
     scheduleAutoSync,
     cancelScheduledSync,

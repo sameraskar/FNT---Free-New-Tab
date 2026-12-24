@@ -377,6 +377,19 @@ test('F-09 and F-27: inline Undo last merge inside Settings restores pre-merge d
       assert.ok(doc.dials.some((d) => d.title === 'RemoteDial'));
       undoBtn.click();
 
+      // N6 (P3): confirmation dialog warns plainly that undo affects other synced browsers.
+      const confirmDlg = await waitFor(() => document.querySelector('.dialog[aria-label="Undo last sync merge?"]'), 2000, 'undo confirm dialog');
+      assert.match(confirmDlg.textContent, /other synced browsers/i);
+      // Cancel keeps merged doc intact.
+      [...confirmDlg.querySelectorAll('button')].find((b) => b.textContent === 'Cancel').click();
+      await waitFor(() => !document.querySelector('.dialog[aria-label="Undo last sync merge?"]'), 2000, 'confirm closed');
+      assert.ok(doc.dials.some((d) => d.title === 'RemoteDial'), 'Cancel preserves merged dial');
+
+      // Re-click and confirm actually reverts.
+      undoBtn.click();
+      const confirmDlg2 = await waitFor(() => document.querySelector('.dialog[aria-label="Undo last sync merge?"]'), 2000, 'undo confirm dialog 2');
+      [...confirmDlg2.querySelectorAll('button')].find((b) => b.textContent === 'Undo merge').click();
+
       await waitFor(() => !doc.dials.some((d) => d.title === 'RemoteDial'), 2000, 'RemoteDial reverted');
       assert.ok(doc.dials.some((d) => d.title === 'LocalDial'));
       await waitFor(() => /Reverted/i.test(section.textContent ?? ''), 2000, 'status updated after undo');
@@ -813,6 +826,44 @@ test('N5: Create sync file, Enable WebDAV, and Firefox Export prompt Unlock when
         if (savedOpen === undefined) delete g.showOpenFilePicker; else g.showOpenFilePicker = savedOpen;
         if (savedSave === undefined) delete g.showSaveFilePicker; else g.showSaveFilePicker = savedSave;
       }
+    },
+  );
+});
+
+test('N13: cancelling passphrase on Enable WebDAV leaves WebDAV disabled with clear inline note', async () => {
+  await withSyncUiEnv(
+    { grantOrigin: true },
+    async () => new Response('', { status: 404 }),
+    async ({ localStore }) => {
+      let doc = createDefaultDoc(false);
+      const section = buildSyncSection({
+        getDoc: () => doc,
+        replaceDoc: async (next) => { doc = next; return true; },
+        rerenderAll: () => undefined,
+      });
+      document.body.append(section);
+      const userInput = await waitFor(() => section.querySelector('input[aria-label="WebDAV username"]'), 2000, 'dav user input');
+      const passInput = section.querySelector('input[aria-label="WebDAV app password"]');
+      userInput.value = 'alice@koofr.eu';
+      userInput.dispatchEvent(new dom.window.Event('input'));
+      passInput.value = 'app-pass';
+      passInput.dispatchEvent(new dom.window.Event('input'));
+      const enableBtn = [...section.querySelectorAll('button')].find((b) => b.textContent === 'Enable WebDAV');
+      enableBtn.click();
+
+      const createDlg = await waitFor(() => document.querySelector('.dialog[aria-label="Create sync passphrase"]'), 2000, 'passphrase dialog');
+      [...createDlg.querySelectorAll('button')].find((b) => b.textContent === 'Cancel').click();
+
+      const alertEl = await waitFor(
+        () => {
+          const node = section.querySelector('[data-route="webdav"] [role="alert"]');
+          return node && /cancelled/i.test(node.textContent ?? '') ? node : null;
+        },
+        2000,
+        'inline cancel note',
+      );
+      assert.match(alertEl.textContent, /not enabled/i);
+      assert.equal(localStore['sync.state.v1']?.webdavEnabled ?? false, false, 'WebDAV stays disabled on cancel');
     },
   );
 });

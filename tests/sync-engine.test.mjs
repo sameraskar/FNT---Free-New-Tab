@@ -585,3 +585,80 @@ test('N1 (P1): same-generation diverged merge uses previousBase or null so local
   assert.ok(docLegacyA.dials.some((d) => d.title === 'DialB'), 'DialB arrives with null previousBase');
   assert.equal(sLeg.report?.conflicts.length, 1, 'edit-vs-edit conflict reported with null previousBase');
 });
+
+test('N2 (P2): pendingUndo expires on local mutation or next sync', async () => {
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const key = await getKeyMaterial();
+  let docA = createDefaultDoc(false);
+  addDial(docA, 'https://a.example/', 'A');
+  let stateA = { ...createEmptySyncState(), fileEnabled: true };
+  let content = '';
+  const handle = {
+    name: 'sync.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return new File([content], 'sync.json', { type: 'application/json' }); },
+    async createWritable() {
+      let buf = '';
+      return { async write(d) { buf = String(d); }, async close() { content = buf; } };
+    },
+  };
+  const coord = createSyncCoordinator({
+    getDoc: () => docA,
+    replaceDoc: async (next) => { docA = next; return true; },
+    getHandle: async () => handle,
+    loadState: async () => stateA,
+    saveState: async (next) => { stateA = next; },
+    getKeyMaterial: async () => key,
+  });
+
+  // Merge remote dial B.
+  const remote = structuredClone(docA);
+  addDial(remote, 'https://b.example/', 'B');
+  content = (await packSyncEnvelope(remote, createEmptySyncState(), key)).envelopeText;
+  const m1 = await coord.runFileSync(key, 'file');
+  assert.equal(m1.changed, true);
+  assert.equal(coord.canUndo(), true);
+
+  // Local mutation after merge expires undo immediately (both via clearPendingUndo and doc fingerprint check).
+  const edited = addDial(docA, 'https://local-after.example/', 'LocalAfter');
+  docA.revision += 1;
+  assert.equal(coord.canUndo(), false, 'fingerprint mismatch expires pendingUndo');
+  const refused = await coord.undoLastMerge();
+  assert.equal(refused.ok, false);
+  assert.ok(docA.dials.some((d) => d.id === edited.id), 'local edit after merge survives');
+
+  // Next sync also clears pendingUndo even with no local mutation.
+  const remote2 = structuredClone(docA);
+  addDial(remote2, 'https://c.example/', 'C');
+  content = (await packSyncEnvelope(remote2, stateA, key)).envelopeText;
+  const m2 = await coord.runFileSync(key, 'file');
+  assert.equal(m2.changed, true);
+  assert.equal(coord.canUndo(), true);
+  await coord.runFileSync(key, 'file');
+  assert.equal(coord.canUndo(), false, 'follow-up sync expires pendingUndo');
+});
+
+test('N9 (P7): weather city deletion syncs across devices and does not resurrect', async () => {
+  const key = await getKeyMaterial();
+  const baseDoc = createDefaultDoc(false);
+  baseDoc.weatherCities = [
+    { id: 'city-nyc', name: 'New York', lat: 40.71, lon: -74.0, country: 'US' },
+    { id: 'city-ldn', name: 'London', lat: 51.5, lon: -0.12, country: 'GB' },
+  ];
+  const packedBase = await packSyncEnvelope(baseDoc, createEmptySyncState(), key);
+  const baseSnap = await computeBaseSnapshot(baseDoc, packedBase.generation, packedBase.orderKeys);
+
+  // Device A deletes New York; Device B still has both cities unchanged.
+  const localA = structuredClone(baseDoc);
+  localA.weatherCities = localA.weatherCities.filter((c) => c.id !== 'city-nyc');
+  const remoteB = structuredClone(baseDoc);
+
+  const mergedA = await mergeDocuments(localA, remoteB, baseSnap, { now: 5000 });
+  assert.deepEqual(mergedA.doc.weatherCities.map((c) => c.id), ['city-ldn'], 'locally deleted city does not resurrect');
+
+  // Device B syncs from Device A's merged document -> New York is removed on Device B too.
+  const mergedB = await mergeDocuments(remoteB, mergedA.doc, baseSnap, { now: 6000 });
+  assert.deepEqual(mergedB.doc.weatherCities.map((c) => c.id), ['city-ldn'], 'deletion propagates to Device B');
+  assert.equal(mergedB.changed, true);
+});
