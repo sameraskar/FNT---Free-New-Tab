@@ -13,15 +13,15 @@ import {
 } from '../sync/file-route';
 import {
   clearRememberedSyncKey,
-  getSessionSyncKey,
   loadRememberedSyncKey,
   loadSyncState,
   persistSyncKeyPreference,
   saveSyncState,
 } from '../sync/state';
 import { createSyncCoordinator } from '../sync/coordinator';
-import { decryptSyncEnvelope, parseEnvelopeShape } from '../sync/crypto';
-import type { MergeReport, SyncKeyMaterial, SyncRouteKind, SyncState } from '../sync/types';
+import { decryptSyncEnvelope, deriveMasterKey, parseEnvelopeShape } from '../sync/crypto';
+import { decodeBase64 } from '../data/base64';
+import { SYNC_PBKDF2_ITERATIONS, type MergeReport, type SyncKeyMaterial, type SyncRouteKind, type SyncState } from '../sync/types';
 import { originPatternFor, requestOriginPermission } from '../platform/index';
 import { clearWebDavConfig, loadWebDavConfig, saveWebDavConfig, webdavGet } from '../sync/webdav';
 import { el, showUndoToast, toast } from './dom';
@@ -173,40 +173,34 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
     }
   };
 
-  const readActiveEnvelopeText = async (
+  const readAnyActiveEnvelopeText = async (
     state: SyncState,
     handleOverride?: Awaited<ReturnType<typeof loadSyncFileHandle>>,
   ): Promise<string | undefined> => {
-    if (state.primaryRoute === 'webdav' && state.webdavEnabled) {
-      const cfg = await loadWebDavConfig();
-      if (cfg) {
-        const got = await webdavGet(cfg);
-        if (got.ok && !got.empty) return got.text;
-      }
-      return undefined;
-    }
-    if (state.fileEnabled) {
+    const readFileEnv = async (): Promise<string | undefined> => {
+      if (!state.fileEnabled && !handleOverride) return undefined;
       const handle = handleOverride ?? await loadSyncFileHandle();
-      if (handle) {
-        const perm = await queryHandlePermission(handle, 'readwrite');
-        if (perm === 'granted') {
-          const text = await (await handle.getFile()).text().catch(() => '');
-          if (text.trim().length > 0) return text;
-        }
-      }
-    }
-    if (state.webdavEnabled) {
+      if (!handle) return undefined;
+      const perm = await queryHandlePermission(handle, 'readwrite');
+      if (perm !== 'granted') return undefined;
+      const text = await (await handle.getFile()).text().catch(() => '');
+      return text.trim().length > 0 ? text : undefined;
+    };
+    const readDavEnv = async (): Promise<string | undefined> => {
+      if (!state.webdavEnabled) return undefined;
       const cfg = await loadWebDavConfig();
-      if (cfg) {
-        const got = await webdavGet(cfg);
-        if (got.ok && !got.empty) return got.text;
-      }
+      if (!cfg) return undefined;
+      const got = await webdavGet(cfg);
+      return got.ok && !got.empty ? got.text : undefined;
+    };
+    if (state.primaryRoute === 'webdav') {
+      return (await readDavEnv()) ?? (await readFileEnv());
     }
-    return undefined;
+    return (await readFileEnv()) ?? (await readDavEnv());
   };
 
   const ensureKeyForFile = async (envelopeText?: string): Promise<SyncKeyMaterial | null> => {
-    const existing = getSessionSyncKey() ?? await loadRememberedSyncKey();
+    const existing = await loadRememberedSyncKey();
     const trimmed = envelopeText?.trim() ?? '';
     const parsedShape = trimmed.length > 0 ? parseEnvelopeShape(trimmed) : null;
 
@@ -231,7 +225,12 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
       try {
         await persistSyncKeyPreference(dec.keyMaterial, unlocked.rememberOnDevice);
         const st = await loadSyncState();
-        await safeSaveState({ ...st, rememberKey: unlocked.rememberOnDevice });
+        await safeSaveState({
+          ...st,
+          rememberKey: unlocked.rememberOnDevice,
+          lastVaultSalt: dec.keyMaterial.vaultSalt,
+          lastKdfIterations: dec.keyMaterial.iterations,
+        });
       } catch (err) {
         toast(reportErr(err, 'Could not save sync key preference.'));
       }
@@ -239,12 +238,45 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
     }
 
     if (existing) return existing;
+
+    // N5: never offer Create when a passphrase already exists in state.
+    const st = await loadSyncState();
+    if (st.lastGeneration > 0 && st.lastVaultSalt) {
+      const unlocked = await openUnlockPassphraseDialog({
+        note: 'A sync passphrase already exists on this browser. Enter it to unlock.',
+      });
+      if (!unlocked) return null;
+      const derived = await deriveMasterKey(
+        unlocked.passphrase,
+        decodeBase64(st.lastVaultSalt),
+        st.lastKdfIterations ?? SYNC_PBKDF2_ITERATIONS,
+      );
+      try {
+        await persistSyncKeyPreference(derived, unlocked.rememberOnDevice);
+        const latest = await loadSyncState();
+        await safeSaveState({
+          ...latest,
+          rememberKey: unlocked.rememberOnDevice,
+          lastVaultSalt: derived.vaultSalt,
+          lastKdfIterations: derived.iterations,
+        });
+      } catch (err) {
+        toast(reportErr(err, 'Could not save sync key preference.'));
+      }
+      return derived;
+    }
+
     const created = await openCreatePassphraseDialog();
     if (!created) return null;
     try {
       await persistSyncKeyPreference(created.keyMaterial, created.rememberOnDevice);
-      const st = await loadSyncState();
-      await safeSaveState({ ...st, rememberKey: created.rememberOnDevice });
+      const latest = await loadSyncState();
+      await safeSaveState({
+        ...latest,
+        rememberKey: created.rememberOnDevice,
+        lastVaultSalt: created.keyMaterial.vaultSalt,
+        lastKdfIterations: created.keyMaterial.iterations,
+      });
     } catch (err) {
       toast(reportErr(err, 'Could not save sync key preference.'));
     }
@@ -253,7 +285,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
 
   const render = async () => {
     const state = await loadSyncState();
-    const key = getSessionSyncKey() ?? await loadRememberedSyncKey();
+    const key = await loadRememberedSyncKey();
     const fsa = supportsFileSystemAccess();
     const handle = fsa ? await loadSyncFileHandle() : null;
     let needsReconnect = Boolean(state.status.needsReconnect);
@@ -325,7 +357,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                 ...nextState,
                 status: { ...nextState.status, needsReconnect: false, result: 'Reconnected. Ready to sync.' },
               });
-              const existingText = await readActiveEnvelopeText(nextState, handle);
+              const existingText = await readAnyActiveEnvelopeText(nextState, handle);
               const k = await ensureKeyForFile(existingText);
               if (k) {
                 const out = await coordinator.runFileSync(k, 'file');
@@ -349,13 +381,16 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
             try {
               const picked = await createNewSyncFile();
               if (!picked) return;
-              const k = await ensureKeyForFile();
+              const cur = await loadSyncState();
+              const otherEnvelope = await readAnyActiveEnvelopeText(cur);
+              const k = await ensureKeyForFile(otherEnvelope);
               if (!k) return;
               await saveSyncFileHandle(picked);
-              const cur = await loadSyncState();
-              const saved = await safeSaveState({ ...cur, fileEnabled: true, primaryRoute: 'file' });
+              const latest = await loadSyncState();
+              const nextPrimary: SyncRouteKind = latest.webdavEnabled ? latest.primaryRoute : 'file';
+              const saved = await safeSaveState({ ...latest, fileEnabled: true, primaryRoute: nextPrimary });
               if (!saved) { await render(); return; }
-              const out = await coordinator.runFileSync(k, 'file');
+              const out = await coordinator.runSyncNow(k);
               toast(out.message);
             } catch (err) {
               toast(reportErr(err, 'Could not create sync file.'));
@@ -372,13 +407,16 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               const picked = await pickExistingSyncFile();
               if (!picked) return;
               const fileText = await (await picked.getFile()).text().catch(() => '');
-              const k = await ensureKeyForFile(fileText);
+              const cur = await loadSyncState();
+              const envText = fileText.trim().length > 0 ? fileText : await readAnyActiveEnvelopeText(cur);
+              const k = await ensureKeyForFile(envText);
               if (!k) return;
               await saveSyncFileHandle(picked);
-              const cur = await loadSyncState();
-              const saved = await safeSaveState({ ...cur, fileEnabled: true, primaryRoute: 'file' });
+              const latest = await loadSyncState();
+              const nextPrimary: SyncRouteKind = latest.webdavEnabled ? latest.primaryRoute : 'file';
+              const saved = await safeSaveState({ ...latest, fileEnabled: true, primaryRoute: nextPrimary });
               if (!saved) { await render(); return; }
-              const out = await coordinator.runFileSync(k, 'file');
+              const out = await coordinator.runSyncNow(k);
               toast(out.message);
               if (out.ok && out.changed) ctx.rerenderAll();
             } catch (err) {
@@ -447,7 +485,9 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
             text: 'Export sync file (manual)',
             onclick: async () => {
               try {
-                const k = await ensureKeyForFile();
+                const cur = await loadSyncState();
+                const otherEnvelope = await readAnyActiveEnvelopeText(cur);
+                const k = await ensureKeyForFile(otherEnvelope);
                 if (!k) return;
                 const out = await coordinator.exportManualEnvelope(k);
                 if (out.ok && out.envelopeText) {
@@ -491,13 +531,15 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
             try {
               const cur = await loadSyncState();
               const hasActiveTarget = cur.fileEnabled || cur.webdavEnabled;
-              const prevKey = getSessionSyncKey() ?? await loadRememberedSyncKey();
+              const prevKey = await loadRememberedSyncKey();
+              let effectivePrevKey = prevKey;
               const prevRemember = cur.rememberKey;
               if (key && hasActiveTarget) {
-                const existingText = await readActiveEnvelopeText(cur);
+                const existingText = await readAnyActiveEnvelopeText(cur);
                 if (existingText) {
                   const unlockedOld = await ensureKeyForFile(existingText);
                   if (!unlockedOld) return;
+                  effectivePrevKey = unlockedOld;
                   const syncFirst = await coordinator.runSyncNow(unlockedOld);
                   if (!syncFirst.ok) {
                     toast(`Could not sync before changing passphrase: ${syncFirst.message}`);
@@ -508,18 +550,38 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               }
               const created = await openCreatePassphraseDialog();
               if (!created) return;
+              // N4: reload state AFTER pre-sync so we never overwrite advanced ETag/generation.
+              const postSyncState = await loadSyncState();
               await persistSyncKeyPreference(created.keyMaterial, created.rememberOnDevice);
-              const saved = await safeSaveState({ ...cur, rememberKey: created.rememberOnDevice });
+              const saved = await safeSaveState({
+                ...postSyncState,
+                rememberKey: created.rememberOnDevice,
+                lastVaultSalt: created.keyMaterial.vaultSalt,
+                lastKdfIterations: created.keyMaterial.iterations,
+              });
               if (!saved) {
-                await persistSyncKeyPreference(prevKey, prevRemember);
+                const latest = await loadSyncState();
+                await persistSyncKeyPreference(effectivePrevKey, prevRemember);
+                await safeSaveState({
+                  ...latest,
+                  rememberKey: prevRemember,
+                  lastVaultSalt: effectivePrevKey?.vaultSalt ?? latest.lastVaultSalt ?? null,
+                  lastKdfIterations: effectivePrevKey?.iterations ?? latest.lastKdfIterations ?? null,
+                });
                 await render();
                 return;
               }
               if (key && hasActiveTarget) {
                 const reenc = await coordinator.reencryptActiveTarget(created.keyMaterial);
                 if (!reenc.ok) {
-                  await persistSyncKeyPreference(prevKey, prevRemember);
-                  await safeSaveState({ ...cur, rememberKey: prevRemember });
+                  const latest = await loadSyncState();
+                  await persistSyncKeyPreference(effectivePrevKey, prevRemember);
+                  await safeSaveState({
+                    ...latest,
+                    rememberKey: prevRemember,
+                    lastVaultSalt: effectivePrevKey?.vaultSalt ?? latest.lastVaultSalt ?? null,
+                    lastKdfIterations: effectivePrevKey?.iterations ?? latest.lastKdfIterations ?? null,
+                  });
                   toast(`Passphrase not changed: ${reenc.message}`);
                   await render();
                   return;
@@ -602,7 +664,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                 return;
               }
               const cur = await loadSyncState();
-              const existingText = await readActiveEnvelopeText(cur);
+              const existingText = await readAnyActiveEnvelopeText(cur);
               const k = await ensureKeyForFile(existingText);
               if (!k) return;
               const out = await coordinator.runSyncNow(k);
@@ -746,6 +808,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               await saveWebDavConfig(cfg);
               draftPassword = '';
               const cur = await loadSyncState();
+              const envForKey = probe.empty ? await readAnyActiveEnvelopeText(cur) : probe.text;
               const nextPrimary: SyncRouteKind = cur.fileEnabled ? cur.primaryRoute : 'webdav';
               const saved = await safeSaveState({ ...cur, webdavEnabled: true, primaryRoute: nextPrimary });
               if (!saved) {
@@ -753,7 +816,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                 await render();
                 return;
               }
-              const k = await ensureKeyForFile(probe.empty ? undefined : probe.text);
+              const k = await ensureKeyForFile(envForKey);
               if (k) {
                 const out = cur.fileEnabled && cur.primaryRoute === 'file'
                   ? await coordinator.runFileSync(k, 'file')

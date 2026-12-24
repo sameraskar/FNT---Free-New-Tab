@@ -481,3 +481,107 @@ test('F-10: corrupted IV length and invalid base64 ciphertext report code corrup
   assert.equal(badB64.ok, false);
   assert.equal(badB64.code, 'corrupted');
 });
+
+test('N1 (P1): same-generation diverged merge uses previousBase or null so local edits and additions survive', async () => {
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const key = await getKeyMaterial();
+
+  // Shared generation 1 baseline.
+  const gen1Doc = createDefaultDoc(false);
+  const shared = addDial(gen1Doc, 'https://shared.example/', 'Gen1Title');
+  shared.createdAt = 1000;
+  shared.updatedAt = 1000;
+
+  let content = '';
+  const handle = {
+    name: 'sync.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return new File([content], 'sync.json', { type: 'application/json' }); },
+    async createWritable() {
+      let buf = '';
+      return {
+        async write(data) { buf = String(data); },
+        async close() { content = buf; },
+      };
+    },
+  };
+
+  let docA = structuredClone(gen1Doc);
+  let stateA = { ...createEmptySyncState(), fileEnabled: true };
+  const coordA = createSyncCoordinator({
+    getDoc: () => docA,
+    replaceDoc: async (next) => { docA = next; return true; },
+    getHandle: async () => handle,
+    loadState: async () => stateA,
+    saveState: async (next) => { stateA = next; },
+    getKeyMaterial: async () => key,
+  });
+
+  // Initial sync writes gen 1.
+  const s1 = await coordA.runFileSync(key, 'file');
+  assert.equal(s1.ok, true);
+  assert.equal(stateA.lastGeneration, 1);
+
+  // Device B forks from gen 1 before Device A writes gen 2.
+  const docB = structuredClone(gen1Doc);
+  const stateB = structuredClone(stateA);
+  const sharedB = docB.dials.find((d) => d.id === shared.id);
+  sharedB.title = 'DeviceBTitle';
+  sharedB.updatedAt = 3000;
+  const dialB = addDial(docB, 'https://b-only.example/', 'DialB');
+  dialB.createdAt = 3000;
+  dialB.updatedAt = 3000;
+  const packedB = await packSyncEnvelope(docB, stateB, key);
+  assert.equal(packedB.generation, 2);
+
+  // Device A edits shared dial + adds DialA and writes gen 2 locally.
+  const sharedA = docA.dials.find((d) => d.id === shared.id);
+  sharedA.title = 'DeviceATitle';
+  sharedA.updatedAt = 2000;
+  const dialA = addDial(docA, 'https://a-only.example/', 'DialA');
+  dialA.createdAt = 2000;
+  dialA.updatedAt = 2000;
+  const s2 = await coordA.runFileSync(key, 'file');
+  assert.equal(s2.ok, true);
+  assert.equal(stateA.lastGeneration, 2);
+  assert.equal(stateA.previousBase?.generation, 1);
+
+  // Cloud keeps Device B's gen 2 copy; Device A syncs against it.
+  content = packedB.envelopeText;
+  const s3 = await coordA.runFileSync(key, 'file');
+  assert.equal(s3.ok, true);
+  assert.equal(s3.changed, true);
+  assert.ok(docA.dials.some((d) => d.title === 'DialA'), 'DialA must not be silently deleted');
+  assert.ok(docA.dials.some((d) => d.title === 'DialB'), 'DialB must merge in');
+  assert.equal(docA.dials.find((d) => d.id === shared.id)?.title, 'DeviceBTitle', 'newer Device B edit wins conflict');
+  assert.equal(s3.report?.conflicts.length, 1, 'shared dial edit-vs-edit conflict reported');
+  assert.equal(stateA.lastGeneration, 3);
+
+  // Legacy upgrade fallback: previousBase is null -> still preserves both additions and reports conflict.
+  let docLegacyA = structuredClone(gen1Doc);
+  const sharedLeg = docLegacyA.dials.find((d) => d.id === shared.id);
+  sharedLeg.title = 'LegacyATitle';
+  sharedLeg.updatedAt = 2000;
+  addDial(docLegacyA, 'https://legacy-a.example/', 'LegacyDialA');
+  let stateLegacyA = {
+    ...stateA,
+    lastGeneration: 2,
+    lastEnvelopeHash: 'different-hash-from-remote',
+    previousBase: null,
+  };
+  content = packedB.envelopeText;
+  const coordLeg = createSyncCoordinator({
+    getDoc: () => docLegacyA,
+    replaceDoc: async (next) => { docLegacyA = next; return true; },
+    getHandle: async () => handle,
+    loadState: async () => stateLegacyA,
+    saveState: async (next) => { stateLegacyA = next; },
+    getKeyMaterial: async () => key,
+  });
+  const sLeg = await coordLeg.runFileSync(key, 'file');
+  assert.equal(sLeg.ok, true);
+  assert.ok(docLegacyA.dials.some((d) => d.title === 'LegacyDialA'), 'LegacyDialA survives with null previousBase');
+  assert.ok(docLegacyA.dials.some((d) => d.title === 'DialB'), 'DialB arrives with null previousBase');
+  assert.equal(sLeg.report?.conflicts.length, 1, 'edit-vs-edit conflict reported with null previousBase');
+});

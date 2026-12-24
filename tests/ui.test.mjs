@@ -1163,6 +1163,8 @@ test('B10: rendering the grid repeatedly keeps one context-menu listener', async
 test('B11: retried boots add no duplicate document listeners and keep one external-change subscription', async () => {
   bindAppGlobals();
   await bootApp();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const listenersBefore = storageListeners.size;
   const doc = dom.window.document;
   const { boot } = await import('../.test-build/app.js');
   const origAdd = doc.addEventListener.bind(doc);
@@ -1180,7 +1182,8 @@ test('B11: retried boots add no duplicate document listeners and keep one extern
   await new Promise((resolve) => setTimeout(resolve, 60));
   const dup = addedTypes.filter((t) => t === 'keydown' || t === 'click');
   assert.deepEqual(dup, [], `a retried boot adds no document keydown or click listener: ${dup.join(',')}`);
-  assert.equal(storageListeners.size, 1, `one live store subscription after three boots: ${storageListeners.size}`);
+  assert.ok(listenersBefore <= 2, `at most one doc store and one sync state listener: ${listenersBefore}`);
+  assert.equal(storageListeners.size, listenersBefore, `retried boots add no duplicate storage listeners: ${storageListeners.size} vs ${listenersBefore}`);
 });
 
 function dirtyLoadDoc(revision) {

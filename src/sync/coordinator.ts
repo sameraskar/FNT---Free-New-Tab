@@ -1,4 +1,5 @@
 import type { Doc } from '../types';
+import { parseEnvelopeShape } from './crypto';
 import { applyRemoteEnvelope, packSyncEnvelope } from './engine';
 import {
   inspectSyncFileText,
@@ -43,6 +44,24 @@ export interface SyncRunOutcome {
 }
 
 const DEFAULT_DEBOUNCE_MS = 2500;
+
+function checkKeyMatchesEnvelope(key: SyncKeyMaterial, rawText: string): { ok: true } | { ok: false; message: string } {
+  const shape = parseEnvelopeShape(rawText);
+  if (!shape.ok) return { ok: true };
+  const { vaultSalt, iterations } = shape.envelope.kdf;
+  if (key.vaultSalt !== vaultSalt || key.iterations !== iterations) {
+    return {
+      ok: false,
+      message: 'Your session key does not match this sync file. Enter the passphrase that created it to unlock.',
+    };
+  }
+  return { ok: true };
+}
+
+function nextPreviousBase(state: SyncState, nextGeneration: number): SyncState['previousBase'] {
+  if (state.base && state.base.generation < nextGeneration) return state.base;
+  return state.previousBase ?? null;
+}
 
 export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
   const getHandle = deps.getHandle ?? loadSyncFileHandle;
@@ -231,6 +250,16 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       if (check.kind === 'empty') {
         // Empty file: fall through to pack and write initial envelope.
       } else if (check.kind === 'valid-envelope') {
+        const keyCheck = checkKeyMatchesEnvelope(key, read.text);
+        if (!keyCheck.ok) {
+          await updateStatus(state, {
+            route: routeLabel,
+            needsReconnect: false,
+            backupState: backupStateWhenPrimaryFailed(state, 'file'),
+            result: keyCheck.message,
+          });
+          return { ok: false, code: 'wrong-passphrase', message: keyCheck.message };
+        }
         const isSameAsLast = state.lastEnvelopeHash !== null && check.hash === state.lastEnvelopeHash;
         if (isSameAsLast && !localDirty) {
           const summary = 'Already up to date.';
@@ -251,7 +280,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             localDoc,
             state,
             { keyMaterial: key },
-            { now, allowSameGeneration: true },
+            {
+              now,
+              allowSameGeneration: true,
+              ...(check.divergedSameGeneration ? { baseOverride: state.previousBase ?? null } : {}),
+            },
           );
           if (!applied.ok) {
             await updateStatus(state, {
@@ -288,6 +321,9 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           }
           // Fast-forward without bumping generation when local had no changes vs base.
           if (!localDirty && !check.divergedSameGeneration) {
+            nextState.previousBase = state.base;
+            nextState.lastVaultSalt = key.vaultSalt;
+            nextState.lastKdfIterations = key.iterations;
             const summary = `Synced: +${report.added} added, ${report.updated} updated, ${report.deleted} deleted${report.conflicts.length ? `, ${report.conflicts.length} conflict(s)` : ''}.`;
             let backupState: string | null = null;
             if (nextState.webdavEnabled) {
@@ -314,8 +350,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       const packed = await packSyncEnvelope(nextDoc, nextState, key, nextKeys);
       await writeSyncFileAtomic(handle, packed.envelopeText);
       const envHash = await sha256Hex(packed.envelopeText);
+      nextState.previousBase = nextPreviousBase(state, packed.generation);
       nextState.lastGeneration = packed.generation;
       nextState.lastEnvelopeHash = envHash;
+      nextState.lastVaultSalt = key.vaultSalt;
+      nextState.lastKdfIterations = key.iterations;
       nextState.base = await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys);
 
       let backupState: string | null = null;
@@ -363,8 +402,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     const envHash = await sha256Hex(packed.envelopeText);
     const nextState: SyncState = {
       ...state,
+      previousBase: nextPreviousBase(state, packed.generation),
       lastGeneration: packed.generation,
       lastEnvelopeHash: envHash,
+      lastVaultSalt: key.vaultSalt,
+      lastKdfIterations: key.iterations,
       base: await computeBaseSnapshot(doc, packed.generation, packed.orderKeys),
       status: {
         ...state.status,
@@ -391,7 +433,16 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     }
     const localDoc = deps.getDoc();
     const now = Date.now();
-    const applied = await applyRemoteEnvelope(text, localDoc, state, { keyMaterial: key }, { now });
+    const applied = await applyRemoteEnvelope(
+      text,
+      localDoc,
+      state,
+      { keyMaterial: key },
+      {
+        now,
+        ...(check.divergedSameGeneration ? { baseOverride: state.previousBase ?? null } : {}),
+      },
+    );
     if (!applied.ok) {
       await updateStatus(state, { route: 'manual', result: applied.error });
       return {
@@ -411,8 +462,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     }
     const nextState: SyncState = {
       ...state,
+      previousBase: state.base,
       lastGeneration: Math.max(state.lastGeneration, applied.generation),
       lastEnvelopeHash: check.hash,
+      lastVaultSalt: key.vaultSalt,
+      lastKdfIterations: key.iterations,
       base: applied.nextState.base,
       status: {
         lastSyncedAt: new Date(now).toISOString(),
@@ -484,6 +538,15 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           });
           return { ok: false, code: check.kind, message: msg };
         }
+        const keyCheck = checkKeyMatchesEnvelope(key, got.text);
+        if (!keyCheck.ok) {
+          await updateStatus(state, {
+            route: 'webdav',
+            backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
+            result: keyCheck.message,
+          });
+          return { ok: false, code: 'wrong-passphrase', message: keyCheck.message };
+        }
         divergedSameGen = Boolean(check.divergedSameGeneration);
         const isSameAsLast = state.lastEnvelopeHash !== null && check.hash === state.lastEnvelopeHash;
         if (isSameAsLast && !localDirty) {
@@ -506,7 +569,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             localDoc,
             state,
             { keyMaterial: key },
-            { now, allowSameGeneration: true },
+            {
+              now,
+              allowSameGeneration: true,
+              ...(divergedSameGen ? { baseOverride: state.previousBase ?? null } : {}),
+            },
           );
           if (!applied.ok) {
             await updateStatus(state, {
@@ -540,6 +607,9 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             deps.onUndoAvailable?.(preMerge, report);
           }
           if (!localDirty && !divergedSameGen) {
+            nextState.previousBase = state.base;
+            nextState.lastVaultSalt = key.vaultSalt;
+            nextState.lastKdfIterations = key.iterations;
             nextState.lastEtag = got.etag ?? state.lastEtag;
             let backupState: string | null = null;
             if (nextState.fileEnabled) {
@@ -579,8 +649,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       }
 
       const envHash = await sha256Hex(packed.envelopeText);
+      nextState.previousBase = nextPreviousBase(state, packed.generation);
       nextState.lastGeneration = packed.generation;
       nextState.lastEnvelopeHash = envHash;
+      nextState.lastVaultSalt = key.vaultSalt;
+      nextState.lastKdfIterations = key.iterations;
       nextState.lastEtag = put.etag;
       nextState.base = await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys);
 
@@ -686,8 +759,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         const envHash = await sha256Hex(packed.envelopeText);
         const nextState: SyncState = {
           ...state,
+          previousBase: nextPreviousBase(state, packed.generation),
           lastGeneration: packed.generation,
           lastEnvelopeHash: envHash,
+          lastVaultSalt: newKey.vaultSalt,
+          lastKdfIterations: newKey.iterations,
           lastEtag: nextEtag,
           base: await computeBaseSnapshot(doc, packed.generation, packed.orderKeys),
           status: {

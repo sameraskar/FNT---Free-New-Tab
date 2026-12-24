@@ -7,11 +7,12 @@ import {
 
 export const SYNC_STATE_KEY = 'sync.state.v1';
 export const SYNC_KEY_STORAGE_KEY = 'sync.key.v1';
+export const SYNC_KEY_EPOCH_KEY = 'sync.keyEpoch.v1';
 
 declare const chrome: any;
 declare const browser: any;
 
-function getExtStorage(): { get: (k: string) => Promise<Record<string, unknown>>; set: (obj: Record<string, unknown>) => Promise<void>; remove: (k: string) => Promise<void> } | null {
+function getExtStorage(): { get: (k: string | string[]) => Promise<Record<string, unknown>>; set: (obj: Record<string, unknown>) => Promise<void>; remove: (k: string) => Promise<void> } | null {
   const g = globalThis as any;
   const api = g.chrome?.storage?.local ?? g.browser?.storage?.local ?? null;
   return api ?? null;
@@ -23,10 +24,50 @@ function getExtSessionStorage(): { get: (k: string) => Promise<Record<string, un
   return api ?? null;
 }
 
+function getExtStorageOnChanged(): { addListener: (fn: (changes: Record<string, { newValue?: unknown; oldValue?: unknown }>, area: string) => void) => void; removeListener?: (fn: (changes: Record<string, { newValue?: unknown; oldValue?: unknown }>, area: string) => void) => void } | null {
+  const g = globalThis as any;
+  return g.chrome?.storage?.onChanged ?? g.browser?.storage?.onChanged ?? null;
+}
+
 const memStore = new Map<string, unknown>();
 const memSessionStore = new Map<string, unknown>();
 let sessionKey: SyncKeyMaterial | null = null;
+let sessionKeyEpoch = 0;
 let cachedSyncEnabled = false;
+const boundOnChanged = new WeakSet<object>();
+
+function ensureStorageListener(): void {
+  const onChanged = getExtStorageOnChanged();
+  if (!onChanged || typeof onChanged.addListener !== 'function') return;
+  if (boundOnChanged.has(onChanged)) return;
+  boundOnChanged.add(onChanged);
+  onChanged.addListener((changes, area) => {
+    if (area === 'local' && SYNC_STATE_KEY in changes) {
+      const next = normalizeState(changes[SYNC_STATE_KEY]?.newValue);
+      cachedSyncEnabled = next.fileEnabled || next.webdavEnabled;
+    }
+    if (area === 'session' && SYNC_KEY_STORAGE_KEY in changes) {
+      const raw = changes[SYNC_KEY_STORAGE_KEY]?.newValue;
+      sessionKey = isValidKeyMaterial(raw) ? { ...raw } : null;
+    }
+    if (area === 'local' && SYNC_KEY_STORAGE_KEY in changes) {
+      const raw = changes[SYNC_KEY_STORAGE_KEY]?.newValue;
+      if (isValidKeyMaterial(raw)) {
+        sessionKey = { ...raw };
+      } else if (!getExtSessionStorage()) {
+        sessionKey = null;
+      }
+    }
+    if (area === 'local' && SYNC_KEY_EPOCH_KEY in changes) {
+      const nextEpoch = changes[SYNC_KEY_EPOCH_KEY]?.newValue;
+      if (typeof nextEpoch === 'number' && Number.isFinite(nextEpoch) && nextEpoch !== sessionKeyEpoch) {
+        sessionKeyEpoch = nextEpoch;
+        // Another tab updated or forgot the key: drop cached memory key immediately.
+        sessionKey = null;
+      }
+    }
+  });
+}
 
 export function isSyncEnabledCached(): boolean {
   return cachedSyncEnabled;
@@ -39,6 +80,7 @@ export function setSyncEnabledCache(enabled: boolean): void {
 /** Test helper: resets in-memory session cache to simulate opening a new tab. */
 export function resetInMemorySessionKey(): void {
   sessionKey = null;
+  sessionKeyEpoch = 0;
 }
 
 function toFriendlyStorageError(err: unknown, fallback: string): Error {
@@ -78,6 +120,11 @@ function normalizeState(raw: unknown): SyncState {
     lastEnvelopeHash: typeof raw.lastEnvelopeHash === 'string' ? raw.lastEnvelopeHash : null,
     lastEtag: typeof raw.lastEtag === 'string' ? raw.lastEtag : null,
     base: isObj(raw.base) ? (raw.base as unknown as SyncState['base']) : null,
+    previousBase: isObj(raw.previousBase) ? (raw.previousBase as unknown as SyncState['base']) : null,
+    lastVaultSalt: typeof raw.lastVaultSalt === 'string' ? raw.lastVaultSalt : null,
+    lastKdfIterations: typeof raw.lastKdfIterations === 'number' && Number.isFinite(raw.lastKdfIterations) && raw.lastKdfIterations >= 600_000
+      ? Math.floor(raw.lastKdfIterations)
+      : null,
     fileEnabled: raw.fileEnabled === true,
     webdavEnabled: raw.webdavEnabled === true,
     primaryRoute: route,
@@ -94,6 +141,7 @@ function normalizeState(raw: unknown): SyncState {
 }
 
 export async function loadSyncState(): Promise<SyncState> {
+  ensureStorageListener();
   const st = getExtStorage();
   const state = st
     ? normalizeState((await st.get(SYNC_STATE_KEY))?.[SYNC_STATE_KEY])
@@ -103,6 +151,7 @@ export async function loadSyncState(): Promise<SyncState> {
 }
 
 export async function saveSyncState(state: SyncState): Promise<void> {
+  ensureStorageListener();
   const clean = normalizeState(state);
   const st = getExtStorage();
   if (st) {
@@ -126,27 +175,99 @@ export function setSessionSyncKey(key: SyncKeyMaterial | null): void {
 }
 
 export async function loadRememberedSyncKey(): Promise<SyncKeyMaterial | null> {
-  if (sessionKey) return sessionKey;
-  // Session storage keeps the unlocked derived key across new tabs within one browser session.
+  ensureStorageListener();
+  // Always refresh from extension storage when present so a key change or forget
+  // in another tab takes effect immediately instead of reusing stale memory.
   const sess = getExtSessionStorage();
-  try {
-    const sessRaw = sess
-      ? (await sess.get(SYNC_KEY_STORAGE_KEY))?.[SYNC_KEY_STORAGE_KEY]
-      : memSessionStore.get(SYNC_KEY_STORAGE_KEY);
-    if (isValidKeyMaterial(sessRaw)) {
-      sessionKey = { ...sessRaw };
-      return sessionKey;
-    }
-  } catch {
-    /* fall through to local storage */
-  }
   const st = getExtStorage();
-  const raw = st ? (await st.get(SYNC_KEY_STORAGE_KEY))?.[SYNC_KEY_STORAGE_KEY] : memStore.get(SYNC_KEY_STORAGE_KEY);
-  if (isValidKeyMaterial(raw)) {
-    sessionKey = { ...raw };
+  if (sess) {
+    try {
+      const sessRaw = (await sess.get(SYNC_KEY_STORAGE_KEY))?.[SYNC_KEY_STORAGE_KEY];
+      if (isValidKeyMaterial(sessRaw)) {
+        sessionKey = { ...sessRaw };
+        return sessionKey;
+      }
+    } catch {
+      /* fall through to local storage */
+    }
+    if (st) {
+      try {
+        const raw = (await st.get(SYNC_KEY_STORAGE_KEY))?.[SYNC_KEY_STORAGE_KEY];
+        if (isValidKeyMaterial(raw)) {
+          sessionKey = { ...raw };
+          return sessionKey;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    sessionKey = null;
+    return null;
+  }
+
+  if (st) {
+    try {
+      const got = await st.get([SYNC_KEY_STORAGE_KEY, SYNC_KEY_EPOCH_KEY]);
+      const storedEpoch = typeof got?.[SYNC_KEY_EPOCH_KEY] === 'number' && Number.isFinite(got[SYNC_KEY_EPOCH_KEY] as number)
+        ? (got[SYNC_KEY_EPOCH_KEY] as number)
+        : 0;
+      const raw = got?.[SYNC_KEY_STORAGE_KEY];
+      if (isValidKeyMaterial(raw)) {
+        sessionKeyEpoch = storedEpoch;
+        sessionKey = { ...raw };
+        return sessionKey;
+      }
+      if (storedEpoch !== sessionKeyEpoch) {
+        sessionKeyEpoch = storedEpoch;
+        sessionKey = null;
+        return null;
+      }
+    } catch {
+      /* fall through */
+    }
+    if (sessionKey) return sessionKey;
+    return null;
+  }
+
+  if (sessionKey) return sessionKey;
+  const memSess = memSessionStore.get(SYNC_KEY_STORAGE_KEY);
+  if (isValidKeyMaterial(memSess)) {
+    sessionKey = { ...memSess };
+    return sessionKey;
+  }
+  const memLocal = memStore.get(SYNC_KEY_STORAGE_KEY);
+  if (isValidKeyMaterial(memLocal)) {
+    sessionKey = { ...memLocal };
     return sessionKey;
   }
   return null;
+}
+
+async function bumpKeyEpoch(): Promise<number> {
+  const st = getExtStorage();
+  if (st) {
+    let cur = sessionKeyEpoch;
+    try {
+      const got = await st.get(SYNC_KEY_EPOCH_KEY);
+      const raw = got?.[SYNC_KEY_EPOCH_KEY];
+      if (typeof raw === 'number' && Number.isFinite(raw)) cur = Math.max(cur, raw);
+    } catch {
+      /* ignore */
+    }
+    const next = cur + 1;
+    sessionKeyEpoch = next;
+    try {
+      await st.set({ [SYNC_KEY_EPOCH_KEY]: next });
+    } catch {
+      /* non-fatal */
+    }
+    return next;
+  }
+  const cur = typeof memStore.get(SYNC_KEY_EPOCH_KEY) === 'number' ? (memStore.get(SYNC_KEY_EPOCH_KEY) as number) : sessionKeyEpoch;
+  const next = cur + 1;
+  sessionKeyEpoch = next;
+  memStore.set(SYNC_KEY_EPOCH_KEY, next);
+  return next;
 }
 
 /**
@@ -155,6 +276,7 @@ export async function loadRememberedSyncKey(): Promise<SyncKeyMaterial | null> {
  * persists across restarts in storage.local only when `remember` is true.
  */
 export async function persistSyncKeyPreference(key: SyncKeyMaterial | null, remember: boolean): Promise<void> {
+  ensureStorageListener();
   sessionKey = key ? { ...key } : null;
   const sess = getExtSessionStorage();
   if (key) {
@@ -184,6 +306,7 @@ export async function persistSyncKeyPreference(key: SyncKeyMaterial | null, reme
     } else {
       memStore.set(SYNC_KEY_STORAGE_KEY, { ...key });
     }
+    await bumpKeyEpoch();
     return;
   }
   if (st) {
@@ -191,9 +314,11 @@ export async function persistSyncKeyPreference(key: SyncKeyMaterial | null, reme
   } else {
     memStore.delete(SYNC_KEY_STORAGE_KEY);
   }
+  await bumpKeyEpoch();
 }
 
 export async function clearRememberedSyncKey(): Promise<void> {
+  ensureStorageListener();
   sessionKey = null;
   memSessionStore.delete(SYNC_KEY_STORAGE_KEY);
   const sess = getExtSessionStorage();
@@ -206,4 +331,5 @@ export async function clearRememberedSyncKey(): Promise<void> {
   } else {
     memStore.delete(SYNC_KEY_STORAGE_KEY);
   }
+  await bumpKeyEpoch();
 }

@@ -112,6 +112,9 @@ export interface SyncState {
   lastEnvelopeHash: string | null;
   lastEtag: string | null;
   base: SyncBaseSnapshot | null;
+  previousBase?: SyncBaseSnapshot | null;
+  lastVaultSalt?: string | null;
+  lastKdfIterations?: number | null;
   fileEnabled: boolean;
   webdavEnabled: boolean;
   primaryRoute: SyncRouteKind;
@@ -131,6 +134,9 @@ export function createEmptySyncState(): SyncState {
     lastEnvelopeHash: null,
     lastEtag: null,
     base: null,
+    previousBase: null,
+    lastVaultSalt: null,
+    lastKdfIterations: null,
     fileEnabled: false,
     webdavEnabled: false,
     primaryRoute: 'file',

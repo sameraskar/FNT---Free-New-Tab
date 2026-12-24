@@ -228,20 +228,135 @@ test('F-04 and F-14: no-op sync skips write/generation bump, and concurrent offl
   assert.equal(writes, 1, 'no-op sync performed zero writes');
   assert.equal(stateA.lastGeneration, 1, 'no-op sync did not bump generation');
 
-  // F-04: simulate concurrent offline edits from gen 1 -> both write gen 2 envelopes.
+  // F-04: real same-generation divergence (Device A already wrote gen 2; cloud keeps Device B gen 2).
   let docB = structuredClone(docA);
   let stateB = structuredClone(stateA);
   addDial(docA, 'https://offline-a.example/', 'OfflineA');
   addDial(docB, 'https://offline-b.example/', 'OfflineB');
+  const s2a = await coordA.runFileSync(key, 'file');
+  assert.equal(s2a.ok, true);
+  assert.equal(stateA.lastGeneration, 2);
   const packedB = await packSyncEnvelope(docB, stateB, key);
-  content = packedB.envelopeText; // Device B landed gen 2 in the shared folder first.
+  content = packedB.envelopeText; // Device B landed gen 2 in the shared folder, overwriting A's gen 2.
   assert.equal(packedB.generation, 2);
 
-  // Device A syncs local OfflineA against remote gen 2 OfflineB: must merge and write gen 3 (no conflict-copy deadlock).
+  // Device A syncs local OfflineA (at gen 2) against remote gen 2 OfflineB: must merge and write gen 3 (no silent delete, no deadlock).
   const s3 = await coordA.runFileSync(key, 'file');
   assert.equal(s3.ok, true);
   assert.equal(s3.changed, true);
   assert.ok(docA.dials.some((d) => d.title === 'OfflineA'), 'kept local offline dial');
   assert.ok(docA.dials.some((d) => d.title === 'OfflineB'), 'merged remote offline dial');
   assert.equal(stateA.lastGeneration, 3, 'advanced cleanly to generation 3');
+});
+
+test('N3 (P4): forgetting or rotating key in storage stops another tab from syncing with stale key', async () => {
+  const { resetInMemorySessionKey } = await import('../.test-build/sync/state.js');
+  const prevChrome = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
+  const localStore = {};
+  const sessionStore = {};
+  const listeners = new Set();
+  const fire = (changes, area) => {
+    for (const fn of listeners) fn(changes, area);
+  };
+  globalThis.chrome = {
+    storage: {
+      onChanged: {
+        addListener: (fn) => listeners.add(fn),
+        removeListener: (fn) => listeners.delete(fn),
+      },
+      local: {
+        get: async (k) => {
+          if (Array.isArray(k)) {
+            const out = {};
+            for (const key of k) if (key in localStore) out[key] = structuredClone(localStore[key]);
+            return out;
+          }
+          return typeof k === 'string' && k in localStore ? { [k]: structuredClone(localStore[k]) } : {};
+        },
+        set: async (obj) => {
+          const changes = {};
+          for (const [k, v] of Object.entries(obj)) {
+            changes[k] = { oldValue: localStore[k], newValue: structuredClone(v) };
+            localStore[k] = structuredClone(v);
+          }
+          fire(changes, 'local');
+        },
+        remove: async (k) => {
+          const old = localStore[k];
+          delete localStore[k];
+          fire({ [k]: { oldValue: old } }, 'local');
+        },
+      },
+      session: {
+        get: async (k) => (typeof k === 'string' && k in sessionStore ? { [k]: structuredClone(sessionStore[k]) } : {}),
+        set: async (obj) => {
+          const changes = {};
+          for (const [k, v] of Object.entries(obj)) {
+            changes[k] = { oldValue: sessionStore[k], newValue: structuredClone(v) };
+            sessionStore[k] = structuredClone(v);
+          }
+          fire(changes, 'session');
+        },
+        remove: async (k) => {
+          const old = sessionStore[k];
+          delete sessionStore[k];
+          fire({ [k]: { oldValue: old } }, 'session');
+        },
+      },
+    },
+  };
+
+  try {
+    const key1 = await deriveMasterKey('first tab passphrase key!');
+    const key2 = await deriveMasterKey('second rotated passphrase!');
+    let doc = createDefaultDoc(false);
+    addDial(doc, 'https://one.example/', 'One');
+    let state = { ...createEmptySyncState(), fileEnabled: true };
+    let writes = 0;
+    let content = '';
+    const handle = {
+      name: 'sync.json',
+      async queryPermission() { return 'granted'; },
+      async requestPermission() { return 'granted'; },
+      async getFile() { return new File([content], 'sync.json', { type: 'application/json' }); },
+      async createWritable() {
+        let buf = '';
+        return {
+          async write(data) { buf = String(data); },
+          async close() { writes += 1; content = buf; },
+        };
+      },
+    };
+    const coord = createSyncCoordinator({
+      getDoc: () => doc,
+      replaceDoc: async (next) => { doc = next; return true; },
+      getHandle: async () => handle,
+      loadState: async () => state,
+      saveState: async (next) => { state = next; },
+    });
+
+    await persistSyncKeyPreference(key1, false);
+    const initial = await coord.runFileSync(undefined, 'file');
+    assert.equal(initial.ok, true);
+    assert.equal(writes, 1);
+
+    // Tab 1 forgets key (clearing storage.session and storage.local).
+    await clearRememberedSyncKey();
+    const afterForget = await coord.runFileSync(undefined, 'file');
+    assert.equal(afterForget.ok, false);
+    assert.equal(afterForget.code, 'no-key');
+    assert.equal(writes, 1, 'forgotten key prevents any write');
+
+    // Tab 2 still passes a stale key override whose vaultSalt mismatches the envelope.
+    const packedWithKey2 = await packSyncEnvelope(doc, state, key2);
+    content = packedWithKey2.envelopeText;
+    const mismatch = await coord.runFileSync(key1, 'file');
+    assert.equal(mismatch.ok, false);
+    assert.equal(mismatch.code, 'wrong-passphrase');
+    assert.equal(writes, 1, 'mismatched vaultSalt refuses write');
+  } finally {
+    resetInMemorySessionKey();
+    if (prevChrome) Object.defineProperty(globalThis, 'chrome', prevChrome);
+    else delete globalThis.chrome;
+  }
 });

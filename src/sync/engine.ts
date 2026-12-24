@@ -9,7 +9,7 @@ import {
   sha256Hex,
 } from './payload';
 import { computeBaseSnapshot, mergeDocuments } from './merge';
-import type { MergeReport, SyncKeyMaterial, SyncOrderKeys, SyncState } from './types';
+import type { MergeReport, SyncBaseSnapshot, SyncKeyMaterial, SyncOrderKeys, SyncState } from './types';
 
 export interface PackSyncResult {
   envelopeText: string;
@@ -62,7 +62,7 @@ export async function applyRemoteEnvelope(
   localDoc: Doc,
   state: SyncState,
   resolver: { passphrase?: string; keyMaterial?: SyncKeyMaterial | null },
-  options: { allowSameGeneration?: boolean; now?: number } = {},
+  options: { allowSameGeneration?: boolean; now?: number; baseOverride?: SyncBaseSnapshot | null } = {},
 ): Promise<ApplyRemoteResult> {
   const shape = parseEnvelopeShape(rawText);
   if (!shape.ok) return shape;
@@ -110,7 +110,8 @@ export async function applyRemoteEnvelope(
   }
 
   const localOrderKeys = reconcileOrderKeys(localDoc, state.base?.orderKeys);
-  const merged = await mergeDocuments(localDoc, hydrated.doc, state.base, {
+  const effectiveBase = 'baseOverride' in options ? (options.baseOverride ?? null) : state.base;
+  const merged = await mergeDocuments(localDoc, hydrated.doc, effectiveBase, {
     localOrderKeys,
     remoteOrderKeys: hydrated.orderKeys,
     now: options.now,
@@ -122,6 +123,8 @@ export async function applyRemoteEnvelope(
     lastGeneration: Math.max(state.lastGeneration, decrypted.envelope.generation),
     lastEnvelopeHash: incomingHash,
     base: nextBase,
+    lastVaultSalt: decrypted.keyMaterial.vaultSalt,
+    lastKdfIterations: decrypted.keyMaterial.iterations,
     status: {
       ...state.status,
       lastReport: merged.report,
