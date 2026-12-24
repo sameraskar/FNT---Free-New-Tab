@@ -1,4 +1,4 @@
-import { after, test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
@@ -29,13 +29,15 @@ const restoreGlobals = () => {
 };
 bindGlobals();
 
-const { insertionIndex } = await import('../.test-build/ui/reorder.js');
+const { insertionIndex, clampSlotForKind, dropTargetIndex } = await import('../.test-build/ui/reorder.js');
 const { reorderRootDial } = await import('../.test-build/data/ops.js');
 const { renderGrid } = await import('../.test-build/ui/grid.js');
 // Restore immediately after imports so module collection never leaks chrome/DOM into sibling test files.
 restoreGlobals();
 
-after(restoreGlobals);
+describe('reorder', () => {
+  before(bindGlobals);
+  after(restoreGlobals);
 
 const rect = (left, top, size = 100) => ({ left, top, right: left + size, bottom: top + size, width: size, height: size, x: left, y: top });
 
@@ -204,7 +206,6 @@ test('reorderRootDial is a stable pure operation', () => {
   assert.deepEqual(doc.dials.sort((a, b) => a.position - b.position).map((d) => d.id), ['d0', 'd1', 'd2']);
 });
 
-const { clampSlotForKind, dropTargetIndex } = await import('../.test-build/ui/reorder.js');
 
 test('U10/B17: a dial preview clamps before the first folder and the commit follows it', () => {
   const cells = [
@@ -229,4 +230,5 @@ test('U10/B17: a folder preview clamps after the last dial and the commit follow
   assert.equal(dropTargetIndex(cells, 'folder', 'f1', 0, 0, 20), 0, 'f1 lands first among the folders');
   assert.equal(dropTargetIndex(cells, 'folder', 'f2', 4, 0, 20), 1, 'f2 lands after f1');
   assert.equal(dropTargetIndex(cells, 'dial', 'd1', 1, 0, 20), 1, 'a dial dropping on a folder stays at the end of the dials');
+});
 });

@@ -1,4 +1,4 @@
-import { after, test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 
@@ -25,16 +25,22 @@ function bindDom() {
 const previousGlobals = new Map(globalProps.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 bindDom();
 
-after(() => {
+const restoreGlobals = () => {
   // The suite shares one process: hand every global back as it was found.
   for (const [key, descriptor] of previousGlobals) {
     if (descriptor) Object.defineProperty(globalThis, key, descriptor);
     else delete globalThis[key];
   }
-});
+};
 
 const { openDialog } = await import('../.test-build/ui/dom.js');
 const { sanitizeSummary, showImportReport } = await import('../.test-build/ui/settings.js');
+// Restore immediately after imports so module collection never leaks DOM globals into sibling test files.
+restoreGlobals();
+
+describe('dialog', () => {
+  before(bindDom);
+  after(restoreGlobals);
 
 /**
  * Tracks the dialog's own keydown listeners on the document by observing the
@@ -325,4 +331,5 @@ test('C13: Escape closes only the top dialog, one press per dialog', () => {
 
   document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   assert.equal(dialogs().length, 0, 'a second Escape closes the dialog underneath');
+});
 });

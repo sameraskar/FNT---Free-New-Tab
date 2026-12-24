@@ -234,7 +234,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           rememberKey: unlocked.rememberOnDevice,
           lastVaultSalt: dec.keyMaterial.vaultSalt,
           lastKdfIterations: dec.keyMaterial.iterations,
-          lastKeyVerifier: await computeKeyVerifier(dec.keyMaterial),
+          lastKeyVerifier: unlocked.rememberOnDevice ? await computeKeyVerifier(dec.keyMaterial) : null,
         });
       } catch (err) {
         toast(reportErr(err, 'Could not save sync key preference.'));
@@ -270,7 +270,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           rememberKey: unlocked.rememberOnDevice,
           lastVaultSalt: derived.vaultSalt,
           lastKdfIterations: derived.iterations,
-          lastKeyVerifier: verifier,
+          lastKeyVerifier: unlocked.rememberOnDevice ? verifier : null,
         });
       } catch (err) {
         toast(reportErr(err, 'Could not save sync key preference.'));
@@ -288,7 +288,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
         rememberKey: created.rememberOnDevice,
         lastVaultSalt: created.keyMaterial.vaultSalt,
         lastKdfIterations: created.keyMaterial.iterations,
-        lastKeyVerifier: await computeKeyVerifier(created.keyMaterial),
+        lastKeyVerifier: created.rememberOnDevice ? await computeKeyVerifier(created.keyMaterial) : null,
       });
     } catch (err) {
       toast(reportErr(err, 'Could not save sync key preference.'));
@@ -583,7 +583,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                 rememberKey: created.rememberOnDevice,
                 lastVaultSalt: created.keyMaterial.vaultSalt,
                 lastKdfIterations: created.keyMaterial.iterations,
-                lastKeyVerifier: newVerifier,
+                lastKeyVerifier: created.rememberOnDevice ? newVerifier : null,
               });
               if (!saved) {
                 const latest = await loadSyncState();
@@ -593,7 +593,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                   rememberKey: prevRemember,
                   lastVaultSalt: effectivePrevKey?.vaultSalt ?? latest.lastVaultSalt ?? null,
                   lastKdfIterations: effectivePrevKey?.iterations ?? latest.lastKdfIterations ?? null,
-                  lastKeyVerifier: effectivePrevKey ? await computeKeyVerifier(effectivePrevKey) : (latest.lastKeyVerifier ?? null),
+                  lastKeyVerifier: prevRemember && effectivePrevKey ? await computeKeyVerifier(effectivePrevKey) : (prevRemember ? (latest.lastKeyVerifier ?? null) : null),
                 });
                 await render();
                 return;
@@ -608,7 +608,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                     rememberKey: prevRemember,
                     lastVaultSalt: effectivePrevKey?.vaultSalt ?? latest.lastVaultSalt ?? null,
                     lastKdfIterations: effectivePrevKey?.iterations ?? latest.lastKdfIterations ?? null,
-                    lastKeyVerifier: effectivePrevKey ? await computeKeyVerifier(effectivePrevKey) : (latest.lastKeyVerifier ?? null),
+                    lastKeyVerifier: prevRemember && effectivePrevKey ? await computeKeyVerifier(effectivePrevKey) : (prevRemember ? (latest.lastKeyVerifier ?? null) : null),
                   });
                   toast(`Passphrase not changed: ${reenc.message}`);
                   await render();
@@ -634,7 +634,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                 try {
                   await clearRememberedSyncKey();
                   const cur = await loadSyncState();
-                  await safeSaveState({ ...cur, rememberKey: false });
+                  await safeSaveState({ ...cur, rememberKey: false, lastKeyVerifier: null });
                   toast('Derived key cleared from this device');
                 } catch (err) {
                   toast(reportErr(err, 'Could not clear remembered key.'));

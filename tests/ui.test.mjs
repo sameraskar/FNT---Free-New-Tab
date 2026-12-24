@@ -1,4 +1,4 @@
-import { after, test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
@@ -81,7 +81,6 @@ const restoreUiGlobals = () => {
 };
 // Do NOT bind chrome/indexedDB at module collection time: under --test-isolation=none
 // sibling test files share globals during collection before tests run.
-after(restoreUiGlobals);
 
 const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 
@@ -111,6 +110,14 @@ const bootApp = async () => {
 const pressKey = (key) => {
   dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
 };
+
+describe('ui', () => {
+  after(async () => {
+    // Flush the trailing afterPaint() task while uiIndexedDB is still bound so openDb()
+    // clears dbConnection via req.onerror rather than throwing later when indexedDB is absent.
+    await new Promise((r) => setTimeout(r, 30));
+    restoreUiGlobals();
+  });
 
 test('new tab renders the compact shell: search first, one corner line, no heading stack', async () => {
   bindAppGlobals();
@@ -1736,9 +1743,6 @@ test('F-28 remainder: folder overlay traps context menu keyboard focus and heade
   await waitFor(() => !domDoc.querySelector('.dialog[aria-label=\'Delete "KB Folder"?\']'), 2000, 'confirm dialog closed');
   pressKey('Escape');
   await waitFor(() => !domDoc.querySelector('.folder-panel'), 2000, 'folder overlay closed');
-  // Flush the trailing afterPaint() task while uiIndexedDB is still bound so openDb()
-  // clears dbConnection via req.onerror rather than throwing later when indexedDB is absent.
-  await new Promise((r) => setTimeout(r, 30));
   void openFolderOverlay;
-  restoreUiGlobals();
+});
 });

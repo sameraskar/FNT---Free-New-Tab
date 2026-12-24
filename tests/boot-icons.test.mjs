@@ -1,4 +1,4 @@
-import { after, test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 
@@ -18,17 +18,24 @@ function useThisDom() {
     if (dom.window[k] !== undefined) Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
   }
 }
-after(() => {
+const restoreGlobals = () => {
   for (const [k, d] of previousGlobals) {
     if (d) Object.defineProperty(globalThis, k, d);
     else delete globalThis[k];
   }
-});
+};
 
 const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
 const { fitToBudget } = await import('../.test-build/data/snapshot.js');
 const { renderGrid, faviconHints, primeFaviconHints } = await import('../.test-build/ui/grid.js');
 const { refreshDialTiles } = await import('../.test-build/ui/grid.js');
+const { missingThumbs, applyThumbs, nextThumbSkips, thumbSkipKey } = await import('../.test-build/data/icon-thumb.js');
+// Restore immediately after imports so module collection never leaks DOM globals into sibling test files.
+restoreGlobals();
+
+describe('boot-icons', () => {
+  before(useThisDom);
+  after(restoreGlobals);
 
 function docWithBigIcons() {
   const doc = createDefaultDoc();
@@ -78,7 +85,6 @@ function docWithThumbs() {
   return doc;
 }
 
-const { missingThumbs, applyThumbs, nextThumbSkips, thumbSkipKey } = await import('../.test-build/data/icon-thumb.js');
 
 test('a dial whose full icon is trimmed still paints its thumbnail on the snapshot paint', () => {
   useThisDom();
@@ -231,4 +237,5 @@ test('P6: a thumbnail that failed once is skipped on later boots until its icon 
   assert.notEqual(thumbSkipKey(doc.dials[1]), failedKey, 'a different icon data yields a different skip key');
   const retried = await missingThumbs(doc.dials, async () => data('fresh-thumb'), new Set([failedKey]));
   assert.ok(retried.thumbs.has(failedId), 'the changed icon is retried despite the old skip key');
+});
 });

@@ -125,6 +125,7 @@ function normalizeState(raw: unknown): SyncState {
     statusRaw.route === 'file' || statusRaw.route === 'webdav' || statusRaw.route === 'manual'
       ? statusRaw.route
       : null;
+  const rememberKey = raw.rememberKey === true;
   return {
     lastGeneration: typeof raw.lastGeneration === 'number' && Number.isFinite(raw.lastGeneration) ? Math.max(0, Math.floor(raw.lastGeneration)) : 0,
     lastEnvelopeHash: typeof raw.lastEnvelopeHash === 'string' ? raw.lastEnvelopeHash : null,
@@ -138,11 +139,11 @@ function normalizeState(raw: unknown): SyncState {
     lastKdfIterations: typeof raw.lastKdfIterations === 'number' && Number.isFinite(raw.lastKdfIterations) && raw.lastKdfIterations >= 600_000
       ? Math.floor(raw.lastKdfIterations)
       : null,
-    lastKeyVerifier: typeof raw.lastKeyVerifier === 'string' && raw.lastKeyVerifier.length > 0 ? raw.lastKeyVerifier : null,
+    lastKeyVerifier: rememberKey && typeof raw.lastKeyVerifier === 'string' && raw.lastKeyVerifier.length > 0 ? raw.lastKeyVerifier : null,
     fileEnabled: raw.fileEnabled === true,
     webdavEnabled: raw.webdavEnabled === true,
     primaryRoute: route,
-    rememberKey: raw.rememberKey === true,
+    rememberKey,
     status: {
       lastSyncedAt: typeof statusRaw.lastSyncedAt === 'string' ? statusRaw.lastSyncedAt : null,
       route: statusRoute,

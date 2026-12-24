@@ -160,8 +160,17 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     bumpRestored('note', target.notes, cur.notes);
     if (restoredKeys.size > 0) {
       target.tombstones = target.tombstones.filter((t) => !restoredKeys.has(`${t.kind}:${t.id}`));
-      target.updatedAt = new Date(now).toISOString();
     }
+    // K2: always bump document updatedAt above both now and cur.updatedAt so a
+    // settings-only (or weatherCities-only) undo wins timestamp tie-breaks cleanly.
+    const curUpdatedMs = Date.parse(cur.updatedAt || '');
+    const targetUpdatedMs = Date.parse(target.updatedAt || '');
+    const nextUpdatedMs = Math.max(
+      now,
+      Number.isFinite(curUpdatedMs) ? curUpdatedMs + 1 : 0,
+      Number.isFinite(targetUpdatedMs) ? targetUpdatedMs + 1 : 0,
+    );
+    target.updatedAt = new Date(nextUpdatedMs).toISOString();
     const ok = await deps.replaceDoc(target);
     if (!ok) {
       return { ok: false, message: 'Could not restore the document before the last merge.' };
@@ -482,7 +491,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       nextState.knownAncestors = mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors, mergedRemoteAncestors);
       nextState.lastVaultSalt = key.vaultSalt;
       nextState.lastKdfIterations = key.iterations;
-      nextState.lastKeyVerifier = await computeKeyVerifier(key);
+      nextState.lastKeyVerifier = nextState.rememberKey ? await computeKeyVerifier(key) : null;
       nextState.base = { ...(await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys)), envelopeHash: envHash };
 
       let backupState: string | null = null;
@@ -537,7 +546,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       knownAncestors: mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors),
       lastVaultSalt: key.vaultSalt,
       lastKdfIterations: key.iterations,
-      lastKeyVerifier: await computeKeyVerifier(key),
+      lastKeyVerifier: state.rememberKey ? await computeKeyVerifier(key) : null,
       base: { ...(await computeBaseSnapshot(doc, packed.generation, packed.orderKeys)), envelopeHash: envHash },
       status: {
         ...state.status,
@@ -603,7 +612,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       knownAncestors: applied.nextState.knownAncestors,
       lastVaultSalt: key.vaultSalt,
       lastKdfIterations: key.iterations,
-      lastKeyVerifier: await computeKeyVerifier(key),
+      lastKeyVerifier: state.rememberKey ? await computeKeyVerifier(key) : null,
       base: applied.nextState.base,
       status: {
         lastSyncedAt: new Date(now).toISOString(),
@@ -803,7 +812,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       nextState.knownAncestors = mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors, mergedRemoteAncestors);
       nextState.lastVaultSalt = key.vaultSalt;
       nextState.lastKdfIterations = key.iterations;
-      nextState.lastKeyVerifier = await computeKeyVerifier(key);
+      nextState.lastKeyVerifier = nextState.rememberKey ? await computeKeyVerifier(key) : null;
       nextState.lastEtag = put.etag;
       nextState.base = { ...(await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys)), envelopeHash: envHash };
 
@@ -932,7 +941,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           knownAncestors: mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors),
           lastVaultSalt: newKey.vaultSalt,
           lastKdfIterations: newKey.iterations,
-          lastKeyVerifier: await computeKeyVerifier(newKey),
+          lastKeyVerifier: state.rememberKey ? await computeKeyVerifier(newKey) : null,
           lastEtag: nextEtag,
           base: { ...(await computeBaseSnapshot(doc, packed.generation, packed.orderKeys)), envelopeHash: envHash },
           status: {

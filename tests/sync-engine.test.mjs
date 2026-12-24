@@ -883,3 +883,65 @@ test('M3: undoing a synced remote deletion bumps updatedAt and propagates cleanl
   assert.equal(docL.dials.some((d) => d.id === victim.id), true, 'L still has KeepMe after round-trip');
   assert.equal(docR.dials.some((d) => d.id === victim.id), true, 'R restored KeepMe after confirmed undo');
 });
+
+test('K2: undoLastMerge bumps target.updatedAt on a settings-only merge undo so it wins concurrent tie-breaks', async () => {
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const key = await getKeyMaterial();
+  const box = { text: '' };
+  const makeHandle = () => ({
+    name: 'sync.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return new File([box.text], 'sync.json', { type: 'application/json' }); },
+    async createWritable() {
+      let buf = '';
+      return { async write(d) { buf = String(d); }, async close() { box.text = buf; } };
+    },
+  });
+
+  let docA = createDefaultDoc(false);
+  docA.dials = [];
+  docA.settings.theme = 'light';
+  docA.updatedAt = '2026-01-01T00:00:00.000Z';
+  let stateA = { ...createEmptySyncState(), fileEnabled: true };
+  const cA = createSyncCoordinator({
+    getDoc: () => docA,
+    replaceDoc: async (d) => { docA = d; return true; },
+    getHandle: async () => makeHandle(),
+    loadState: async () => stateA,
+    saveState: async (st) => { stateA = st; },
+    getKeyMaterial: async () => key,
+  });
+  await cA.runFileSync(key, 'file'); // Gen 1
+
+  let docB = structuredClone(docA);
+  let stateB = structuredClone(stateA);
+  const cB = createSyncCoordinator({
+    getDoc: () => docB,
+    replaceDoc: async (d) => { docB = d; return true; },
+    getHandle: async () => makeHandle(),
+    loadState: async () => stateB,
+    saveState: async (st) => { stateB = st; },
+    getKeyMaterial: async () => key,
+  });
+  docB.settings.theme = 'dark';
+  docB.updatedAt = '2026-06-01T00:00:00.000Z';
+  await cB.runFileSync(key, 'file'); // Gen 2
+
+  await cA.runFileSync(key, 'file'); // A adopts dark
+  assert.equal(docA.settings.theme, 'dark');
+  const undone = await cA.undoLastMerge();
+  assert.equal(undone.ok, true);
+  assert.equal(docA.settings.theme, 'light');
+  assert.ok(
+    Date.parse(docA.updatedAt) > Date.parse('2026-06-01T00:00:00.000Z'),
+    'settings-only undo must bump doc.updatedAt past the undone merge timestamp',
+  );
+
+  // Push A's undo (Gen 3), then B concurrently edits the same key at an earlier timestamp.
+  await cA.runFileSync(key, 'file');
+  docB.settings.theme = 'system';
+  docB.updatedAt = '2026-06-02T00:00:00.000Z';
+  await cB.runFileSync(key, 'file');
+  assert.equal(docB.settings.theme, 'light', 'bumped undo timestamp wins concurrent same-key tie-break');
+});

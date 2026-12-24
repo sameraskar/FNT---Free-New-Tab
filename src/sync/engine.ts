@@ -182,7 +182,7 @@ export async function applyRemoteEnvelope(
     knownAncestors: mergeAncestorHashes([incomingHash, state.lastEnvelopeHash], state.knownAncestors, hydrated.ancestorHashes),
     lastVaultSalt: decrypted.keyMaterial.vaultSalt,
     lastKdfIterations: decrypted.keyMaterial.iterations,
-    lastKeyVerifier: await computeKeyVerifier(decrypted.keyMaterial),
+    lastKeyVerifier: state.rememberKey ? await computeKeyVerifier(decrypted.keyMaterial) : null,
     status: {
       ...state.status,
       lastReport: merged.report,

@@ -994,6 +994,7 @@ test('M4a and M4b: locked passphrase button opens Unlock, and lastKeyVerifier re
     await saveSyncState({
       ...createEmptySyncState(),
       fileEnabled: true,
+      rememberKey: true,
       lastGeneration: 3,
       lastVaultSalt: realKey.vaultSalt,
       lastKdfIterations: realKey.iterations,
@@ -1114,4 +1115,71 @@ test('N5 (M7): Enable WebDAV on empty remote (404) while Route 1 has an envelope
       }
     },
   );
+});
+
+test('K3: lastKeyVerifier never persists when rememberKey is false and Forget key clears it', async () => {
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const {
+    SYNC_KEY_STORAGE_KEY,
+    SYNC_STATE_KEY,
+    computeKeyVerifier,
+    loadSyncState,
+    persistSyncKeyPreference,
+    saveSyncState,
+  } = await import('../.test-build/sync/state.js');
+
+  const key = await deriveMasterKey('k3-verifier-privacy-check!');
+  const verifier = await computeKeyVerifier(key);
+
+  await withSyncUiEnv({ grantOrigin: false }, null, async () => {
+    // Part 1: rememberKey false must strip/omit lastKeyVerifier in storage.local.
+    await saveSyncState({
+      ...createEmptySyncState(),
+      rememberKey: false,
+      lastVaultSalt: key.vaultSalt,
+      lastKdfIterations: key.iterations,
+      lastKeyVerifier: verifier,
+    });
+    const rawUnremembered = (await globalThis.chrome.storage.local.get(SYNC_STATE_KEY))[SYNC_STATE_KEY];
+    assert.equal(rawUnremembered.lastKeyVerifier, null, 'lastKeyVerifier must not persist when rememberKey is false');
+    assert.equal((await loadSyncState()).lastKeyVerifier, null);
+
+    // Part 2: rememberKey true persists lastKeyVerifier, and Forget key clears both key and verifier.
+    await persistSyncKeyPreference(key, true);
+    await saveSyncState({
+      ...createEmptySyncState(),
+      rememberKey: true,
+      lastVaultSalt: key.vaultSalt,
+      lastKdfIterations: key.iterations,
+      lastKeyVerifier: verifier,
+    });
+    const rawRemembered = (await globalThis.chrome.storage.local.get(SYNC_STATE_KEY))[SYNC_STATE_KEY];
+    assert.equal(rawRemembered.lastKeyVerifier, verifier, 'lastKeyVerifier persists while rememberKey is true');
+
+    let doc = createDefaultDoc(false);
+    const section = buildSyncSection({
+      getDoc: () => doc,
+      replaceDoc: async (next) => { doc = next; return true; },
+      rerenderAll: () => undefined,
+    });
+    document.body.append(section);
+
+    const forgetBtn = await waitFor(
+      () => [...section.querySelectorAll('button')].find((b) => b.textContent === 'Forget key'),
+      2000,
+      'Forget key button',
+    );
+    forgetBtn.click();
+    await waitFor(
+      () => /cleared/i.test(document.querySelector('.toast')?.textContent ?? ''),
+      2000,
+      'key cleared toast',
+    );
+
+    const got = await globalThis.chrome.storage.local.get([SYNC_KEY_STORAGE_KEY, SYNC_STATE_KEY]);
+    assert.equal(got[SYNC_KEY_STORAGE_KEY], undefined, 'Forget key removes remembered key');
+    assert.equal(got[SYNC_STATE_KEY].rememberKey, false, 'Forget key resets rememberKey');
+    assert.equal(got[SYNC_STATE_KEY].lastKeyVerifier, null, 'Forget key clears lastKeyVerifier');
+  });
 });
