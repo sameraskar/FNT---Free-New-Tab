@@ -24,3 +24,5 @@ jobs:
         run: npm run typecheck
       - name: Test
         run: npm test
+      - name: Test (reversed order)
+        run: npm run test:reversed

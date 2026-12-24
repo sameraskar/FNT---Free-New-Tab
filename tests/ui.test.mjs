@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
@@ -17,35 +17,14 @@ const dom = new JSDOM('<!doctype html><html><body></body></html>', {
 const globalProps = [
   'window', 'document', 'HTMLElement', 'Element', 'Node', 'Event', 'KeyboardEvent',
   'MouseEvent', 'CustomEvent', 'getComputedStyle', 'localStorage', 'navigator',
-  'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'Element',
+  'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement',
 ];
-for (const key of globalProps) {
-  if (dom.window[key] === undefined) continue;
-  try {
-    Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true, writable: true });
-  } catch {
-    /* read-only global in this Node version */
-  }
-}
-globalThis.window = dom.window;
-
-// Re-bind this file's DOM: with --test-isolation=none other test files share globals.
-function bindAppGlobals() {
-  for (const key of globalProps) {
-    if (dom.window[key] === undefined) continue;
-    try {
-      Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true, writable: true });
-    } catch {
-      /* read-only global in this Node version */
-    }
-  }
-  globalThis.window = dom.window;
-}
+const previousUiGlobals = new Map([...globalProps, 'chrome', 'indexedDB'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
 
 // Minimal extension API so permission gating and storage follow the real code path.
 const store = {};
 const storageListeners = new Set();
-globalThis.chrome = {
+const uiChrome = {
   runtime: {
     id: 'test-extension',
     sendMessage: async () => undefined,
@@ -67,6 +46,42 @@ globalThis.chrome = {
     request: async () => false,
   },
 };
+// Fail gracefully via req.onerror so openDb() resets dbConnection to null
+// instead of caching a synchronous ReferenceError across test files.
+const uiIndexedDB = {
+  open() {
+    const req = {};
+    queueMicrotask(() => {
+      req.error = new Error('indexedDB unavailable in ui.test.mjs');
+      req.onerror?.();
+    });
+    return req;
+  },
+};
+
+// Re-bind this file's DOM and chrome mock: with --test-isolation=none other test files share globals.
+function bindAppGlobals() {
+  for (const key of globalProps) {
+    if (dom.window[key] === undefined) continue;
+    try {
+      Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true, writable: true });
+    } catch {
+      /* read-only global in this Node version */
+    }
+  }
+  globalThis.window = dom.window;
+  Object.defineProperty(globalThis, 'chrome', { value: uiChrome, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'indexedDB', { value: uiIndexedDB, configurable: true, writable: true });
+}
+const restoreUiGlobals = () => {
+  for (const [k, d] of previousUiGlobals) {
+    if (d) Object.defineProperty(globalThis, k, d);
+    else delete globalThis[k];
+  }
+};
+// Do NOT bind chrome/indexedDB at module collection time: under --test-isolation=none
+// sibling test files share globals during collection before tests run.
+after(restoreUiGlobals);
 
 const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 
@@ -1664,4 +1679,65 @@ test('U6: restoring a backup while saves are paused succeeds and saves resume', 
   } finally {
     local.get = origGet;
   }
+});
+
+test('F-28 remainder: folder overlay traps context menu keyboard focus and header Delete opens confirmation dialog', async () => {
+  bindAppGlobals();
+  const domDoc = dom.window.document;
+  const { openFolderOverlay } = await import('../.test-build/app.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { boot } = await import('../.test-build/app.js');
+
+  for (const k of Object.keys(store)) delete store[k];
+  const docWithFolder = createDefaultDoc();
+  docWithFolder.folders = [{ id: 'f-kb', title: 'KB Folder', position: 0, createdAt: 1, updatedAt: 1 }];
+  docWithFolder.dials = [
+    { id: 'd-kb1', title: 'Inside One', url: 'https://inside1.example/', folderId: 'f-kb', position: 0, iconType: 'letter', color: '#4F8DF7', createdAt: 1, updatedAt: 1 },
+  ];
+  store['doc.v1'] = docWithFolder;
+  await boot();
+
+  const folderTile = await waitFor(() => domDoc.querySelector('[data-folder-id="f-kb"]'), 2000, 'folder tile');
+  folderTile.click();
+  const overlay = await waitFor(() => domDoc.querySelector('.folder-panel'), 2000, 'folder overlay');
+  const innerDial = overlay.querySelector('[data-dial-id="d-kb1"]');
+  assert.ok(innerDial, 'dial inside folder overlay');
+  innerDial.focus();
+
+  // Open context menu via Shift+F10 and trap Tab / Shift+Tab inside it.
+  innerDial.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
+  const menu = await waitFor(() => domDoc.querySelector('.ctx-menu'), 2000, 'ctx-menu opened via Shift+F10');
+  const menuBtns = [...menu.querySelectorAll('button:not([disabled])')];
+  assert.ok(menuBtns.length >= 2, 'context menu has multiple actions');
+  assert.equal(domDoc.activeElement, menuBtns[0], 'focus enters first menu button');
+
+  menuBtns[menuBtns.length - 1].focus();
+  domDoc.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+  assert.equal(domDoc.activeElement, menuBtns[0], 'Tab wraps from last to first inside ctx-menu');
+
+  domDoc.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+  assert.equal(domDoc.activeElement, menuBtns[menuBtns.length - 1], 'Shift+Tab wraps from first to last inside ctx-menu');
+
+  // Escape closes only the context menu, keeping the folder overlay open and returning focus to the dial.
+  domDoc.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(domDoc.querySelector('.ctx-menu'), null, 'ctx-menu closed on Escape');
+  assert.ok(domDoc.querySelector('.folder-panel'), 'folder overlay remains open');
+  assert.equal(domDoc.activeElement, innerDial, 'focus returned to opener dial');
+
+  // Header Delete button opens confirmation dialog with Keep dials / Delete dials too choices.
+  const delBtn = [...overlay.querySelectorAll('button')].find((b) => b.textContent === 'Delete');
+  assert.ok(delBtn, 'folder header Delete button');
+  delBtn.click();
+  const dlg = await waitFor(() => domDoc.querySelector('.dialog[aria-label=\'Delete "KB Folder"?\']'), 2000, 'Delete folder confirm dialog');
+  const labels = [...dlg.querySelectorAll('button')].map((b) => b.textContent);
+  assert.ok(labels.includes('Move dials out'), 'Move dials out option present');
+  assert.ok(labels.includes('Delete dials too'), 'Delete dials too option present');
+  pressKey('Escape');
+  await waitFor(() => !domDoc.querySelector('.dialog[aria-label=\'Delete "KB Folder"?\']'), 2000, 'confirm dialog closed');
+  pressKey('Escape');
+  await waitFor(() => !domDoc.querySelector('.folder-panel'), 2000, 'folder overlay closed');
+  // Flush the trailing afterPaint() task while uiIndexedDB is still bound so openDb()
+  // clears dbConnection via req.onerror rather than throwing later when indexedDB is absent.
+  await new Promise((r) => setTimeout(r, 30));
+  void openFolderOverlay;
 });

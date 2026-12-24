@@ -75,11 +75,14 @@ async function withSyncUiEnv(perms, fetchFn, fn) {
   const prevWin = new Map(globalProps.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
   const prevChrome = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
   const prevFetch = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
+  const prevIndexedDb = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
   bindDom();
   const localStore = {};
   const sessionStore = {};
   globalThis.chrome = makeChromeMock(localStore, sessionStore, perms);
   if (fetchFn) globalThis.fetch = fetchFn;
+  // Isolate from any sibling test file's failing indexedDB mock so file-route uses its in-memory handle store.
+  delete globalThis.indexedDB;
   try {
     await fn({ localStore, sessionStore });
   } finally {
@@ -92,6 +95,8 @@ async function withSyncUiEnv(perms, fetchFn, fn) {
     else delete globalThis.chrome;
     if (prevFetch) Object.defineProperty(globalThis, 'fetch', prevFetch);
     else delete globalThis.fetch;
+    if (prevIndexedDb) Object.defineProperty(globalThis, 'indexedDB', prevIndexedDb);
+    else delete globalThis.indexedDB;
     for (const [k, d] of prevWin) {
       if (d) Object.defineProperty(globalThis, k, d);
       else delete globalThis[k];
@@ -866,4 +871,111 @@ test('N13: cancelling passphrase on Enable WebDAV leaves WebDAV disabled with cl
       assert.equal(localStore['sync.state.v1']?.webdavEnabled ?? false, false, 'WebDAV stays disabled on cancel');
     },
   );
+});
+
+test('F-12 remainder: openSettings wires ctx.syncCoordinator into buildSyncSection', async () => {
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const { persistSyncKeyPreference, saveSyncState } = await import('../.test-build/sync/state.js');
+
+  await withSyncUiEnv({ grantOrigin: false }, null, async () => {
+    const { openSettings } = await import('../.test-build/ui/settings.js');
+    const g = globalThis;
+    const savedOpen = g.showOpenFilePicker;
+    const savedSave = g.showSaveFilePicker;
+    const key = await deriveMasterKey('f12-settings-coordinator-key!');
+    await persistSyncKeyPreference(key, false);
+    await saveSyncState({ ...createEmptySyncState(), fileEnabled: true, primaryRoute: 'file' });
+
+    let release;
+    const slowHandle = {
+      name: 'sync.json',
+      async queryPermission() { return 'granted'; },
+      async requestPermission() { return 'granted'; },
+      async getFile() {
+        return new File([''], 'sync.json', { type: 'application/json' });
+      },
+      async createWritable() {
+        await new Promise((r) => { release = r; });
+        return { async write() {}, async close() {} };
+      },
+    };
+    g.showOpenFilePicker = async () => [slowHandle];
+    g.showSaveFilePicker = async () => slowHandle;
+    try {
+      let doc = createDefaultDoc(false);
+      const sharedCoord = createSyncCoordinator({
+        getDoc: () => doc,
+        replaceDoc: async (next) => { doc = next; return true; },
+        getHandle: async () => slowHandle,
+        getKeyMaterial: async () => key,
+      });
+
+      openSettings({
+        getDoc: () => doc,
+        mutate: async (fn) => { fn(doc); },
+        replaceDoc: async (next) => { doc = next; return true; },
+        reset: async () => true,
+        pickWallpaper: async () => '#000000',
+        rerenderAll: () => undefined,
+        addDial: () => undefined,
+        newFolder: () => undefined,
+        syncCoordinator: sharedCoord,
+      });
+
+      const syncBtn = await waitFor(
+        () => [...document.querySelectorAll('.dialog button')].find((b) => b.textContent === 'Sync now'),
+        2000,
+        'Sync now inside Settings',
+      );
+      const inFlight = sharedCoord.runSyncNow(key);
+      await waitFor(() => Boolean(release), 2000, 'shared coordinator entered slow write');
+      syncBtn.click();
+      await waitFor(
+        () => /already running/i.test(document.querySelector('.toast')?.textContent ?? ''),
+        2000,
+        'Settings Sync now hit shared coordinator mutex',
+      );
+      release();
+      await inFlight;
+    } finally {
+      if (savedOpen === undefined) delete g.showOpenFilePicker; else g.showOpenFilePicker = savedOpen;
+      if (savedSave === undefined) delete g.showSaveFilePicker; else g.showSaveFilePicker = savedSave;
+    }
+  });
+});
+
+test('F-23 remainder: clicking Forget key when storage.local.set hits QuotaExceededError renders error cleanly', async () => {
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { persistSyncKeyPreference } = await import('../.test-build/sync/state.js');
+  await withSyncUiEnv({ grantOrigin: false }, null, async () => {
+    const key = await deriveMasterKey('f23-quota-ui-click-key!');
+    await persistSyncKeyPreference(key, false);
+
+    let doc = createDefaultDoc(false);
+    const section = buildSyncSection({
+      getDoc: () => doc,
+      replaceDoc: async (next) => { doc = next; return true; },
+      rerenderAll: () => undefined,
+    });
+    document.body.append(section);
+
+    const forgetBtn = await waitFor(
+      () => [...section.querySelectorAll('button')].find((b) => b.textContent === 'Forget key'),
+      2000,
+      'Forget key button',
+    );
+    globalThis.chrome.storage.local.set = async () => {
+      const err = new Error('QUOTA_BYTES exceeded');
+      err.name = 'QuotaExceededError';
+      throw err;
+    };
+    forgetBtn.click();
+    await waitFor(
+      () => /storage is full/i.test(section.textContent ?? '') || /storage is full/i.test(document.querySelector('.toast')?.textContent ?? ''),
+      2000,
+      'quota error surfaced in UI',
+    );
+  });
 });

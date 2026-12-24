@@ -9,6 +9,7 @@
     "build:chromium": "node build.mjs chromium",
     "build:firefox": "node build.mjs firefox",
     "test": "tsc -p tsconfig.json --outDir .test-build && node scripts/fix-specifiers.mjs .test-build && node --test --test-isolation=none tests",
+    "test:reversed": "tsc -p tsconfig.json --outDir .test-build && node scripts/fix-specifiers.mjs .test-build && node --test --test-isolation=none scripts/test-reversed.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {

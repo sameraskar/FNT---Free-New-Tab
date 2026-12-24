@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
@@ -12,19 +12,30 @@ const dom = new JSDOM('<!doctype html><html><body><nav id="page-dots"></nav></bo
   pretendToBeVisual: true,
   virtualConsole,
 });
+const REORDER_KEYS = ['window', 'document', 'HTMLElement', 'Element', 'Node', 'Event', 'KeyboardEvent', 'MouseEvent', 'getComputedStyle'];
+const previousGlobals = new Map(REORDER_KEYS.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
 const bindGlobals = () => {
-  for (const key of ['window', 'document', 'HTMLElement', 'Element', 'Node', 'Event', 'KeyboardEvent', 'MouseEvent', 'getComputedStyle']) {
+  for (const key of REORDER_KEYS) {
     if (dom.window[key] === undefined) continue;
     Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true, writable: true });
   }
   globalThis.window = dom.window;
 };
+const restoreGlobals = () => {
+  for (const [key, descriptor] of previousGlobals) {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+    else delete globalThis[key];
+  }
+};
 bindGlobals();
-globalThis.chrome = { runtime: { id: 'test' }, storage: { local: { get: async () => ({}), set: async () => {} } } };
 
 const { insertionIndex } = await import('../.test-build/ui/reorder.js');
 const { reorderRootDial } = await import('../.test-build/data/ops.js');
 const { renderGrid } = await import('../.test-build/ui/grid.js');
+// Restore immediately after imports so module collection never leaks chrome/DOM into sibling test files.
+restoreGlobals();
+
+after(restoreGlobals);
 
 const rect = (left, top, size = 100) => ({ left, top, right: left + size, bottom: top + size, width: size, height: size, x: left, y: top });
 

@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 
@@ -9,6 +9,7 @@ const dom = new JSDOM('<!doctype html><html><body><div class="grid" id="grid"></
 // this file's DOM before touching it (the module-level install is still needed so
 // grid.js can be imported when `document` does not exist yet).
 const KEYS = ['window','document','HTMLElement','Element','Node','Event','KeyboardEvent','MouseEvent','CustomEvent','getComputedStyle','navigator','HTMLInputElement','HTMLTextAreaElement','HTMLSelectElement','MutationObserver'];
+const previousGlobals = new Map(KEYS.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
 for (const k of KEYS) {
   if (dom.window[k] !== undefined) Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
 }
@@ -17,6 +18,12 @@ function useThisDom() {
     if (dom.window[k] !== undefined) Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
   }
 }
+after(() => {
+  for (const [k, d] of previousGlobals) {
+    if (d) Object.defineProperty(globalThis, k, d);
+    else delete globalThis[k];
+  }
+});
 
 const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
 const { fitToBudget } = await import('../.test-build/data/snapshot.js');

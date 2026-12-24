@@ -22,9 +22,9 @@ function bindDom() {
   }
   globalThis.window = dom.window;
 }
+const previousGlobals = new Map(globalProps.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 bindDom();
 
-const previousGlobals = new Map(globalProps.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 after(() => {
   // The suite shares one process: hand every global back as it was found.
   for (const [key, descriptor] of previousGlobals) {
