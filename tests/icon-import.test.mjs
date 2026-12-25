@@ -318,3 +318,18 @@ test('when every icon download fails, the report still records accurate counts f
   assert.equal(report.icons.failed.length, 44, 'every dial that had a backup icon link is reported as failed');
   assert.deepEqual(importedAtStart, before, 'the real, would-be-saved document is untouched by computing the report');
 });
+
+test('L-01: a legacy icon import clears a stale iconThumb so it is never left holding the previous icon', () => {
+  const { parsed, doc } = docFor([{ type: 'web', name: 'One', target: 'https://example.org/a', bgImage: 'https://lh3.googleusercontent.com/d/abc' }]);
+  const THUMB_A = 'data:image/png;base64,QUFBQQ==';
+  const ICON_B = 'data:image/png;base64,QkJCQg==';
+  doc.dials[0].iconType = 'upload';
+  doc.dials[0].iconData = 'data:image/png;base64,QUFBQUE=';
+  doc.dials[0].iconThumb = THUMB_A;
+  doc.dials[0].iconSource = 'backup';
+  const downloads = new Map([['https://lh3.googleusercontent.com/d/abc', { ok: true, dataUrl: ICON_B }]]);
+  applyLegacyIconsInPlace(doc, parsed.data, downloads, {});
+  assert.equal(doc.dials[0].iconData, ICON_B);
+  assert.notEqual(doc.dials[0].iconThumb, THUMB_A, 'the thumbnail of icon A must not survive next to icon B');
+  assert.equal(doc.dials[0].iconThumb, undefined, 'cleared so the migration pass regenerates it from icon B');
+});

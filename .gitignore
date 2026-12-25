@@ -9,3 +9,7 @@ reports/
 REVIEW*.md
 REAUDIT*.md
 .DS_Store
+
+# Local tooling state, never published
+.kiro/
+.mlai/

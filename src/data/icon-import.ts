@@ -207,6 +207,9 @@ export function applyLegacyIconsInPlace(
     if (result?.ok) {
       dial.iconType = 'upload';
       dial.iconData = result.dataUrl;
+      // L-01: the old thumbnail belongs to the previous icon. Clearing it lets the
+      // thumbnail migration regenerate one from the new icon.
+      delete dial.iconThumb;
       dial.iconSource = 'backup';
       dial.sourceIconUrl = sourceIconUrl;
       reportIcons.downloaded += 1;
