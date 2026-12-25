@@ -411,9 +411,65 @@ main { flex: 1; }
   border: 0;
   background: none;
 }
-.dial-folder .dial-tile { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 9px; }
-.dial-folder .mini { border-radius: 4px; background: rgba(255, 255, 255, 0.12); display: grid; place-items: center; overflow: hidden; }
-.dial-folder .mini img { width: 70%; height: 70%; }
+/* Folder tile: one preview grid fills the tile. The tile itself used to be a
+   2-column grid too, which squeezed the preview into one half-width cell and
+   left the folder looking like a blank rounded square. */
+.dial-folder:hover:not(.drop-target) { background: transparent; }
+.dial-folder .dial-tile {
+  transition: box-shadow 480ms cubic-bezier(0.4, 0, 0.2, 1), border-color 480ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+.dial-folder .folder-preview {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 3px;
+  width: 100%;
+  height: 100%;
+  padding: 8px;
+  box-sizing: border-box;
+}
+.dial-folder .folder-preview.fp-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 7px; }
+.dial-folder .mini {
+  min-width: 0;
+  min-height: 0;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.12);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  font-size: calc(var(--icon-size, 64px) * 0.16);
+  font-weight: 600;
+  line-height: 1;
+  color: #fff;
+}
+.dial-folder .fp-3 .mini { font-size: calc(var(--icon-size, 64px) * 0.11); border-radius: 3px; }
+.dial-folder .mini.mini-empty { background: rgba(255, 255, 255, 0.05); }
+.dial-folder .mini img { width: 78%; height: 78%; object-fit: contain; }
+.dial-folder .folder-preview.is-empty {
+  display: grid;
+  place-items: center;
+  border: 1px dashed rgba(255, 255, 255, 0.22);
+  border-radius: calc(var(--icon-radius, 18px) * 0.6);
+  margin: 6px;
+  width: calc(100% - 12px);
+  height: calc(100% - 12px);
+  padding: 0;
+  color: rgba(242, 244, 246, 0.72);
+}
+.dial-folder .folder-empty-glyph { display: grid; place-items: center; width: 46%; height: 46%; }
+.dial-folder .folder-empty-glyph svg { width: 100%; height: 100%; }
+/* Folder hover glow: only the tile's own shadow fades in, so the preview icons
+   never change and nothing is drawn outside the tile. */
+.grid[data-hover-glow="on"] .dial-folder:hover .dial-tile,
+.grid[data-hover-glow="on"] .dial-folder:focus-visible .dial-tile {
+  border-color: color-mix(in srgb, var(--glow-color, #468cff) 55%, transparent);
+  box-shadow:
+    0 0 10px color-mix(in srgb, var(--glow-color, #468cff) 45%, transparent),
+    0 0 22px color-mix(in srgb, var(--glow-color, #468cff) 25%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .dial-folder .dial-tile { transition: none; }
+}
 .dial-label {
   font-size: 12px;
   line-height: 1.3;
@@ -1217,6 +1273,10 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
   border: 1px solid color-mix(in srgb, var(--tile-color, #1a56c4) 38%, rgba(17, 20, 24, 0.16));
 }
 :root[data-theme="light"] .dial-folder .mini { background: rgba(17, 20, 24, 0.08); }
+:root[data-theme="light"] .dial-folder .mini { color: var(--fg); }
+:root[data-theme="light"] .dial-folder .mini.mini-empty { background: rgba(17, 20, 24, 0.04); }
+:root[data-theme="light"] .dial-folder .folder-preview.is-empty { border-color: rgba(17, 20, 24, 0.28); color: var(--muted); }
+:root[data-theme="light"] .dial-folder:hover:not(.drop-target) { background: transparent; }
 :root[data-theme="light"] .dial-skeleton .dial-tile { background: rgba(17, 20, 24, 0.1); }
 :root[data-theme="light"] .dial-add { color: var(--fg); }
 :root[data-theme="light"] .dial-add .dial-tile {

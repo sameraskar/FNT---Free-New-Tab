@@ -235,12 +235,26 @@ export function dialTile(dial: Dial, mode: DialStyle = 'icon', withGlow = true):
   return letterTile(dial, mode, withGlow);
 }
 
-function folderTile(folder: Folder, children: Dial[]): HTMLElement {
-  const tile = el('div', { class: 'dial-tile', 'aria-hidden': 'true' });
-  const inner = el('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:3px;width:100%;height:100%;padding:9px' });
-  for (let i = 0; i < 4; i++) {
+/** Icon size (px) from which a folder preview shows a 3x3 grid instead of 2x2. */
+export const FOLDER_PREVIEW_LARGE_ICON = 80;
+
+export function folderPreviewSlots(iconSize: number | undefined): number {
+  return (iconSize ?? 64) >= FOLDER_PREVIEW_LARGE_ICON ? 9 : 4;
+}
+
+function folderTile(folder: Folder, children: Dial[], slots = 4): HTMLElement {
+  const tile = el('div', { class: 'dial-tile folder-tile', 'aria-hidden': 'true' });
+  const preview = el('div', { class: slots === 9 ? 'folder-preview fp-3' : 'folder-preview fp-2' });
+  tile.append(preview);
+  if (children.length === 0) {
+    // An empty folder reads as a folder, not as a blank rounded square.
+    preview.classList.add('is-empty');
+    preview.append(el('span', { class: 'folder-empty-glyph' }, icon('folder')));
+    return tile;
+  }
+  for (let i = 0; i < slots; i++) {
     const child = children[i];
-    const mini = el('div', { class: 'mini' });
+    const mini = el('div', { class: child ? 'mini' : 'mini mini-empty' });
     if (child) {
       // Stored icons and primed favicon hints paint immediately (zero I/O).
       // Uncached favicon dials in hidden folder previews defer until idle or hover/open.
@@ -266,9 +280,8 @@ function folderTile(folder: Folder, children: Dial[]): HTMLElement {
         }
       }
     }
-    inner.append(mini);
+    preview.append(mini);
   }
-  tile.append(inner);
   return tile;
 }
 
@@ -566,7 +579,7 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
       'data-folder-id': folder.id,
       'aria-label': `Folder ${folder.title}, ${children.length} dials`,
     });
-    node.append(folderTile(folder, children));
+    node.append(folderTile(folder, children, folderPreviewSlots(settings.iconSize)));
     node.append(el('span', { class: 'dial-label', text: folder.title }));
     node.addEventListener('pointerenter', () => hydrateFolderPreviews(node), { once: true });
     node.addEventListener('click', () => {
