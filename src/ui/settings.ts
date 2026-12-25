@@ -24,6 +24,7 @@ import { DEFAULT_GLOW_COLOR } from '../data/defaults';
 import { getLastBootTiming, readStoredTimings } from '../boot-timing';
 import { buildDiagnosticsText } from '../data/diagnostics';
 import { openImportFilePreview } from './import-preview';
+import { createColorPickerControl } from './color-picker';
 import { buildSyncSection } from './sync-settings';
 import type { createSyncCoordinator } from '../sync/coordinator';
 
@@ -274,166 +275,9 @@ function toggleRow(label: string, checked: boolean, onChange: (v: boolean) => Pr
     btn);
 }
 
-interface StagedColorPickerOpts {
-  initialColor: string;
-  ariaLabel: string;
-  previewRole: string;
-  swatchTitle: string;
-  swatchStyle: string;
-  onPreview: (hex: string) => void;
-  onRevert: () => void;
-  onCommit: (hex: string) => Promise<void> | void;
-}
-
-function createStagedColorPicker(opts: StagedColorPickerOpts): HTMLElement {
-  let saved = opts.initialColor;
-  let staged = false;
-  let stagedValue: string | null = null;
-  let listenersBound = false;
-
-  const swatchBtn = el('button', {
-    class: 'swatch staged-color-swatch',
-    type: 'button',
-    'data-role': opts.previewRole,
-    'aria-label': `${opts.ariaLabel} preview`,
-    title: opts.swatchTitle,
-    style: `background:${saved};${opts.swatchStyle}`,
-  }) as HTMLButtonElement;
-
-  const picker = el('input', {
-    type: 'color',
-    value: saved,
-    'aria-label': opts.ariaLabel,
-    style: 'width:44px;height:30px;background:none;border:1px solid var(--line);border-radius:8px',
-  }) as HTMLInputElement;
-
-  const okBtn = el('button', {
-    class: 'btn btn-primary staged-color-btn',
-    type: 'button',
-    'data-role': 'color-ok',
-    text: 'OK',
-  }) as HTMLButtonElement;
-
-  const cancelBtn = el('button', {
-    class: 'btn staged-color-btn',
-    type: 'button',
-    'data-role': 'color-cancel',
-    text: 'Cancel',
-  }) as HTMLButtonElement;
-
-  const actions = el('span', { class: 'staged-color-actions', hidden: true }, okBtn, cancelBtn);
-  const wrap = el('div', { class: 'staged-color-picker', 'data-staged': 'false' }, swatchBtn, picker, actions);
-
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (!wrap.isConnected) {
-      detachListeners();
-      return;
-    }
-    if (!staged) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      revert(true);
-      return;
-    }
-    if (e.key === 'Enter' && wrap.contains(document.activeElement) && document.activeElement !== cancelBtn) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      void commit();
-    }
-  };
-
-  const onOutside = (e: Event) => {
-    if (!wrap.isConnected) {
-      detachListeners();
-      return;
-    }
-    if (!staged) return;
-    const target = e.target;
-    if (target instanceof Node && wrap.contains(target)) return;
-    revert(false);
-  };
-
-  const attachListeners = () => {
-    if (listenersBound) return;
-    listenersBound = true;
-    document.addEventListener('keydown', onKeyDown, true);
-    document.addEventListener('pointerdown', onOutside, true);
-    document.addEventListener('click', onOutside, true);
-  };
-
-  const detachListeners = () => {
-    if (!listenersBound) return;
-    listenersBound = false;
-    document.removeEventListener('keydown', onKeyDown, true);
-    document.removeEventListener('pointerdown', onOutside, true);
-    document.removeEventListener('click', onOutside, true);
-  };
-
-  const focusSwatch = () => {
-    if (swatchBtn.isConnected) {
-      swatchBtn.focus();
-      return;
-    }
-    document.querySelector<HTMLElement>(`.dialog [data-role="${opts.previewRole}"]`)?.focus();
-  };
-
-  const stage = (hex: string) => {
-    staged = true;
-    stagedValue = hex;
-    swatchBtn.style.background = hex;
-    opts.onPreview(hex);
-    actions.hidden = false;
-    wrap.dataset.staged = 'true';
-    attachListeners();
-  };
-
-  const revert = (restoreFocus: boolean) => {
-    detachListeners();
-    staged = false;
-    stagedValue = null;
-    picker.value = saved;
-    swatchBtn.style.background = saved;
-    opts.onRevert();
-    actions.hidden = true;
-    wrap.dataset.staged = 'false';
-    if (restoreFocus) focusSwatch();
-  };
-
-  const commit = async () => {
-    if (!staged || stagedValue === null) return;
-    const toSave = stagedValue;
-    detachListeners();
-    staged = false;
-    stagedValue = null;
-    saved = toSave;
-    picker.value = toSave;
-    swatchBtn.style.background = toSave;
-    actions.hidden = true;
-    wrap.dataset.staged = 'false';
-    await opts.onCommit(toSave);
-    focusSwatch();
-  };
-
-  swatchBtn.addEventListener('click', () => {
-    picker.focus();
-    picker.click();
-  });
-  // Stage and preview on both input and change; never persist until OK or Enter.
-  picker.addEventListener('input', () => stage(picker.value));
-  picker.addEventListener('change', () => stage(picker.value));
-  picker.addEventListener('cancel', () => {
-    if (staged) revert(true);
-  });
-  okBtn.addEventListener('click', () => void commit());
-  cancelBtn.addEventListener('click', () => revert(true));
-
-  return wrap;
-}
-
 function glowColorRow(ctx: SettingsCtx, savedColor: string, redraw: () => void): HTMLElement {
   let committed = savedColor;
-  const control = createStagedColorPicker({
+  const control = createColorPickerControl({
     initialColor: savedColor,
     ariaLabel: 'Hover glow colour',
     previewRole: 'glow-color-preview',
@@ -463,7 +307,7 @@ function glowColorRow(ctx: SettingsCtx, savedColor: string, redraw: () => void):
     },
   });
   return el('div', { class: 'setting-row' },
-    el('div', {}, el('div', { text: 'Hover glow colour' }), el('div', { class: 'hint', text: 'Applies live to the glow under icons only. Click OK to save.' })),
+    el('div', {}, el('div', { text: 'Hover glow colour' }), el('div', { class: 'hint', text: 'Applies live to the glow under icons only. Click the swatch to pick a colour.' })),
     el('div', { class: 'control' }, control, resetBtn));
 }
 
@@ -561,7 +405,7 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
     }));
   }
   let savedWpLayer: { bgImage: string; bgColor: string; flat: string | undefined } | null = null;
-  const colorControl = createStagedColorPicker({
+  const colorControl = createColorPickerControl({
     initialColor: wp.color,
     ariaLabel: 'Solid background colour',
     previewRole: 'color-preview',
@@ -665,7 +509,7 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
     el('div', { class: 'setting-row' }, el('div', { text: 'Bundled presets' }), presets),
     el('div', { class: 'setting-row' }, el('div', { text: 'Gradients' }), gradients),
     el('div', { class: 'setting-row' },
-      el('div', {}, el('div', { text: 'Solid colour' }), el('div', { class: 'hint', text: 'Pick a colour to preview, then click OK to apply.' })),
+      el('div', {}, el('div', { text: 'Solid colour' }), el('div', { class: 'hint', text: 'Click the swatch to pick a colour, then click OK to apply.' })),
       el('div', { class: 'control', style: 'flex-wrap:wrap;justify-content:flex-end' }, colorControl,
         el('button', { class: 'btn', type: 'button', text: 'Upload image', onclick: () => upload.click() }), upload)),
     ...(storedKeys.length > 0
