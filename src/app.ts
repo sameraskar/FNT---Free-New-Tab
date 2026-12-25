@@ -35,16 +35,60 @@ import { clearSkeleton, faviconHints, openDialEditor, primeFaviconHints, refresh
 import type { RailHandle } from './ui/panels';
 import { applyWallpaper, compressImage, computeAverageColor, iconThumbFrom, selectRotatedWallpaperKey } from './ui/wallpaper';
 import { resolveTheme } from './data/theme';
-import { collectionSlug, exportCollection } from './data/collections';
-import { nextGridIndex, shouldIgnorePageShortcut } from './ui/shortcuts';
-import { applyThumbs, missingThumbs, nextThumbSkips } from './data/icon-thumb';
 import { validateDoc } from './data/doc';
-import { reclaimableWallpaperKeys, referencedWallpaperKeys } from './data/reclaim';
 import { downloadText, notifyBackground, openUrl } from './platform/index';
 import { confirmDialog, el, icon, isDialogOpen, isOverlayOpen, openDialog, showUndoToast } from './ui/dom';
-import { showLoadFailedBanner, showRecoveryScreen } from './ui/recovery';
-import { createSyncCoordinator } from './sync/coordinator';
-import { loadSyncState } from './sync/state';
+
+type SyncCoordinator = ReturnType<typeof import('./sync/coordinator').createSyncCoordinator>;
+type ShortcutsModule = typeof import('./ui/shortcuts');
+let shortcutsMod: ShortcutsModule | null = null;
+let syncCoordinator: SyncCoordinator | null = null;
+let syncCoordinatorPromise: Promise<SyncCoordinator> | null = null;
+
+function ensureSyncCoordinator(): Promise<SyncCoordinator> {
+  if (syncCoordinator) return Promise.resolve(syncCoordinator);
+  if (syncCoordinatorPromise) return syncCoordinatorPromise;
+  syncCoordinatorPromise = Promise.all([
+    import('./sync/coordinator'),
+    import('./sync/state'),
+  ]).then(([{ createSyncCoordinator }, { loadSyncState }]) => {
+    const coord = createSyncCoordinator({
+      getDoc: () => store.get(),
+      replaceDoc: async (doc) => {
+        try {
+          await store.replace(doc);
+          rerender();
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      onUndoAvailable: () => {
+        showUndoToast('Sync merged changes', async () => {
+          if (!syncCoordinator) return;
+          const ok = await confirmDialog(
+            'Undo last sync merge?',
+            'This restores your page to how it was before the last merge. On your next sync, these changes will also revert on your other synced browsers, including removing items that arrived in that merge.',
+            'Undo merge',
+            true,
+          );
+          if (!ok) return;
+          const res = await syncCoordinator.undoLastMerge();
+          const { toast } = await import('./ui/dom');
+          toast(res.message);
+          if (res.ok) rerender();
+        });
+      },
+    });
+    syncCoordinator = coord;
+    void loadSyncState().catch(() => undefined);
+    return coord;
+  }).catch((err) => {
+    syncCoordinatorPromise = null;
+    throw err;
+  });
+  return syncCoordinatorPromise;
+}
 
 let store: DocStore;
 
@@ -139,7 +183,6 @@ const adapter = createStorage();
 
 let search: ReturnType<typeof createSearch> | null = null;
 let rail: RailHandle | null = null;
-let syncCoordinator: ReturnType<typeof createSyncCoordinator> | null = null;
 /** Held until the authoritative document is in memory, so a save can never overwrite it. */
 let bootGate: Promise<void> = Promise.resolve();
 let releaseBoot: () => void = () => undefined;
@@ -288,8 +331,10 @@ function openFolderOverlay(folder: Folder): void {
         el('button', {
           class: 'btn', type: 'button', text: 'Export',
           onclick: () => {
-            const members = store.get().dials.filter((d) => d.folderId === folderId).sort((a, b) => a.position - b.position);
-            downloadText(`free-new-tab-collection-${collectionSlug(live.title)}.json`, exportCollection(live.title, members));
+            void import('./data/collections').then(({ collectionSlug, exportCollection }) => {
+              const members = store.get().dials.filter((d) => d.folderId === folderId).sort((a, b) => a.position - b.position);
+              downloadText(`free-new-tab-collection-${collectionSlug(live.title)}.json`, exportCollection(live.title, members));
+            });
           },
         }),
         el('button', {
@@ -462,7 +507,10 @@ let settingsLoading = false;
 function openSettingsPanel(): void {
   if (settingsLoading || document.querySelector('.dialog[aria-label="Settings"]')) return;
   settingsLoading = true;
-  void import('./ui/settings').then(({ openSettings }) => {
+  void Promise.all([
+    import('./ui/settings'),
+    ensureSyncCoordinator(),
+  ]).then(([{ openSettings }, coordinator]) => {
     settingsLoading = false;
     if (document.querySelector('.dialog[aria-label="Settings"]')) return;
     openSettings({
@@ -563,7 +611,7 @@ function openSettingsPanel(): void {
         return false;
       }
     },
-    syncCoordinator,
+    syncCoordinator: coordinator,
     scheduleAutoSync: () => syncCoordinator?.scheduleAutoSync(),
     cancelAutoSync: () => syncCoordinator?.cancelScheduledSync(),
   });
@@ -587,6 +635,7 @@ async function reclaimWallpaperBlobs(): Promise<void> {
     // Without the list of kept copies nothing can be proven unreferenced.
     return;
   }
+  const { reclaimableWallpaperKeys, referencedWallpaperKeys } = await import('./data/reclaim');
   const inUse = referencedWallpaperKeys(store.get(), keptRaw);
   let keys: string[];
   try {
@@ -643,6 +692,7 @@ function writeThumbSkips(skips: string[]): void {
 async function migrateIconThumbs(): Promise<void> {
   const dials = store.get().dials;
   if (!dials.some((d) => d.iconData && !d.iconThumb)) return;
+  const { applyThumbs, missingThumbs, nextThumbSkips } = await import('./data/icon-thumb');
   const previous = readThumbSkips();
   const { thumbs, failed } = await missingThumbs(dials, iconThumbFrom, previous);
   let settled = dials;
@@ -679,6 +729,7 @@ async function handleUnavailableData(err: unknown, gridEl: HTMLElement): Promise
       preserveError = (preserveErr as Error).message;
       bootLog(`unreadable document not preserved: ${preserveError}`);
     }
+    const { showRecoveryScreen } = await import('./ui/recovery');
     showRecoveryScreen({
       error: err.message,
       preserveError,
@@ -698,6 +749,7 @@ async function handleUnavailableData(err: unknown, gridEl: HTMLElement): Promise
   if (gridEl.querySelector('.dial')) {
     // The snapshot already painted a usable page; keep it and put the pause on a
     // bar the user can act on, instead of a dead end.
+    const { showLoadFailedBanner } = await import('./ui/recovery');
     showLoadFailedBanner({
       message: `Could not read your saved page: ${message}.`,
       onRetry: () => void boot(),
@@ -1036,37 +1088,7 @@ export async function boot(): Promise<void> {
 
     bindSystemThemeListener();
     bindGlobalShortcuts();
-    if (!syncCoordinator) {
-      syncCoordinator = createSyncCoordinator({
-        getDoc: () => store.get(),
-        replaceDoc: async (doc) => {
-          try {
-            await store.replace(doc);
-            rerender();
-            return true;
-          } catch {
-            return false;
-          }
-        },
-        onUndoAvailable: () => {
-          showUndoToast('Sync merged changes', async () => {
-            if (!syncCoordinator) return;
-            const ok = await confirmDialog(
-              'Undo last sync merge?',
-              'This restores your page to how it was before the last merge. On your next sync, these changes will also revert on your other synced browsers, including removing items that arrived in that merge.',
-              'Undo merge',
-              true,
-            );
-            if (!ok) return;
-            const res = await syncCoordinator.undoLastMerge();
-            const { toast } = await import('./ui/dom');
-            toast(res.message);
-            if (res.ok) rerender();
-          });
-        },
-      });
-      void loadSyncState().catch(() => undefined);
-    }
+    void ensureSyncCoordinator().catch(() => undefined);
     checkWallpaperRotation();
     startRotationTimer();
 
@@ -1111,29 +1133,42 @@ let shortcutsBoundOn: Document | null = null;
 function bindGlobalShortcuts(): void {
   if (shortcutsBoundOn === document) return;
   shortcutsBoundOn = document;
+  if (!shortcutsMod) {
+    void import('./ui/shortcuts').then((mod) => { shortcutsMod = mod; });
+  }
   document.addEventListener('keydown', (e) => {
-    // Shortcuts never fire while typing in inputs, notes, dialogs, overlays or open panels.
-    if (shouldIgnorePageShortcut(e.target, isDialogOpen(), isOverlayOpen())) return;
-    if (e.key === '/') {
-      e.preventDefault();
-      search?.focus();
-    } else if (e.key.toLowerCase() === 'n' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      e.preventDefault();
-      gridCtx.addDial();
-    } else if (e.key.toLowerCase() === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      e.preventDefault();
-      void mutate((d) => { d.settings.focusMode = !d.settings.focusMode; });
-    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-      const tiles = Array.from(document.querySelectorAll<HTMLElement>('#grid .dial'));
-      if (tiles.length === 0) return;
-      const current = tiles.indexOf(document.activeElement as HTMLElement);
-      const cols = Math.max(1, store.get().settings.columns || 6);
-      const next = nextGridIndex(current, tiles.length, cols, e.key);
-      if (next >= 0 && tiles[next]) {
+    const run = (mod: ShortcutsModule) => {
+      // Shortcuts never fire while typing in inputs, notes, dialogs, overlays or open panels.
+      if (mod.shouldIgnorePageShortcut(e.target, isDialogOpen(), isOverlayOpen())) return;
+      if (e.key === '/') {
         e.preventDefault();
-        tiles[next].focus();
+        search?.focus();
+      } else if (e.key.toLowerCase() === 'n' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        gridCtx.addDial();
+      } else if (e.key.toLowerCase() === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        void mutate((d) => { d.settings.focusMode = !d.settings.focusMode; });
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        const tiles = Array.from(document.querySelectorAll<HTMLElement>('#grid .dial'));
+        if (tiles.length === 0) return;
+        const current = tiles.indexOf(document.activeElement as HTMLElement);
+        const cols = Math.max(1, store.get().settings.columns || 6);
+        const next = mod.nextGridIndex(current, tiles.length, cols, e.key);
+        if (next >= 0 && tiles[next]) {
+          e.preventDefault();
+          tiles[next].focus();
+        }
       }
+    };
+    if (shortcutsMod) {
+      run(shortcutsMod);
+      return;
     }
+    void import('./ui/shortcuts').then((mod) => {
+      shortcutsMod = mod;
+      run(mod);
+    });
   });
 }
 

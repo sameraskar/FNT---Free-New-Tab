@@ -1,6 +1,5 @@
 import type { Settings } from '../types';
 import type { StorageAdapter } from '../data/store';
-import { ICON_THUMB_SIZE } from '../data/icon-thumb';
 import { MAX_ICON_DATA_URL_CHARS, MAX_ICON_DIMENSION } from '../data/icon-cap';
 import { markWallpaperReady } from '../boot-timing';
 
@@ -174,6 +173,9 @@ export async function applyWallpaper(settings: Settings, adapter: StorageAdapter
     return;
   }
 
+  // Defer IndexedDB wallpaper blob read off frame 1 so it never blocks dials
+  // or contends with the authoritative chrome.storage.local read.
+  await new Promise((r) => setTimeout(r, 0));
   const resolved = await resolveWallpaperBackground(settings, adapter);
   const flatColor = !resolved.image;
   root.dataset.wallpaperFlat = String(flatColor);
@@ -312,6 +314,7 @@ export function resizeIconDataUrl(dataUrl: string, size = ICON_RESIZE_TARGET): P
  */
 export async function iconThumbFrom(iconData: string): Promise<string | null> {
   try {
+    const { ICON_THUMB_SIZE } = await import('../data/icon-thumb');
     const thumb = await resizeIconDataUrl(iconData, ICON_THUMB_SIZE);
     return thumb && thumb !== iconData ? thumb : null;
   } catch {

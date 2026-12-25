@@ -113,7 +113,15 @@ async function build(kind) {
 
     cpSync(join(ROOT, 'src/styles.css'), join(out, 'styles.css'));
     cpSync(join(ROOT, 'src/newtab.html'), join(out, 'newtab.html'));
-    copyDir(join(ROOT, 'assets/wallpapers'), join(out, 'wallpapers'));
+    // Only ship bundled SVG wallpaper presets; never bundle unreferenced local files.
+    const wpSrc = join(ROOT, 'assets/wallpapers');
+    const wpOut = join(out, 'wallpapers');
+    if (existsSync(wpSrc)) {
+      mkdirSync(wpOut, { recursive: true });
+      for (const entry of readdirSync(wpSrc)) {
+        if (entry.endsWith('.svg')) cpSync(join(wpSrc, entry), join(wpOut, entry));
+      }
+    }
     copyDir(join(ROOT, 'assets/icons'), join(out, 'icons'));
 
     writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifestFor(browser), null, 2));

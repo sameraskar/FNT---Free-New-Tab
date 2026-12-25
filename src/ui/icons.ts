@@ -27,7 +27,7 @@ export function iconCandidates(rawUrl: string, browserSrc: string | null): IconC
   return list;
 }
 
-const TIMEOUT_MS = 2500;
+const TIMEOUT_MS = 1200;
 
 function probesIconsHere(): boolean {
   return typeof Image === 'function' && typeof navigator !== 'undefined' && !/jsdom/i.test(navigator.userAgent ?? '');

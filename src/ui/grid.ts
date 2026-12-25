@@ -17,10 +17,8 @@ import { SaveBlockedError, SaveConflictError, StorageWriteError } from '../data/
 import { dropTargetIndex } from './reorder';
 import { attachGridDrag } from './drag';
 import { downloadText, faviconUrl, openUrl } from '../platform/index';
-import { collectionSlug, exportCollection } from '../data/collections';
 import { confirmDialog, el, hostnameOf, icon, openDialog, showUndoToast } from './dom';
 import { compressIcon, iconThumbFrom, resizeIconDataUrl } from './wallpaper';
-import { enforceIconCap } from '../data/icon-cap';
 import { initialIconSrc, resolveDialIcon } from './icons';
 import { markFirstIconRender } from '../boot-timing';
 
@@ -94,6 +92,7 @@ export function primeFaviconHints(hints: Record<string, string | null> | undefin
  */
 function upgradeThumbTile(img: HTMLImageElement, fullSrc: string): void {
   const thumbSrc = img.getAttribute('src');
+  img.decoding = 'async';
   img.src = fullSrc;
   delete img.dataset.iconThumb;
   if (!thumbSrc) return;
@@ -170,7 +169,21 @@ function paintFavicon(tile: HTMLElement, dial: Dial, mode: DialStyle): void {
   if (cached === null) return;
   const start = cached ?? initialIconSrc(dial.url);
   if (!start) return;
-  swapInIcon(tile, start, dial, mode);
+  if (typeof cached === 'string') {
+    swapInIcon(tile, start, dial, mode);
+    return;
+  }
+  // Defer uncached favicon network probes off the first-paint frame.
+  const g = globalThis as { requestAnimationFrame?: (cb: () => void) => number };
+  const run = () => {
+    if (typeof document === 'undefined' || !tile.isConnected) return;
+    swapInIcon(tile, start, dial, mode);
+  };
+  if (typeof g.requestAnimationFrame === 'function') g.requestAnimationFrame(run);
+  else {
+    const t = setTimeout(run, 0);
+    (t as unknown as { unref?: () => void }).unref?.();
+  }
 }
 
 export function dialTile(dial: Dial, mode: DialStyle = 'icon'): HTMLElement {
@@ -291,6 +304,7 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
     if (!file) return;
     try {
       const compressed = await compressIcon(file);
+      const { enforceIconCap } = await import('../data/icon-cap');
       const capped = await enforceIconCap(compressed, resizeIconDataUrl);
       if (!capped) {
         error.textContent = 'That icon is too large to store. Choose a smaller image.';
@@ -616,8 +630,10 @@ function attachGridContextMenu(container: HTMLElement, initial: GridContext): vo
         {
           label: 'Export folder',
           onClick: () => {
-            const members = ctx.getDoc().dials.filter((d) => d.folderId === folder.id).sort((a, b) => a.position - b.position);
-            downloadText(`free-new-tab-collection-${collectionSlug(folder.title)}.json`, exportCollection(folder.title, members));
+            void import('../data/collections').then(({ collectionSlug, exportCollection }) => {
+              const members = ctx.getDoc().dials.filter((d) => d.folderId === folder.id).sort((a, b) => a.position - b.position);
+              downloadText(`free-new-tab-collection-${collectionSlug(folder.title)}.json`, exportCollection(folder.title, members));
+            });
           },
         },
         {

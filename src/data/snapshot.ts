@@ -14,8 +14,9 @@ import { APP_VERSION, SCHEMA_VERSION } from '../config';
  * the writer trims icon data (largest first) once the payload passes the budget.
  */
 export const SNAPSHOT_KEY = 'fnt.snapshot.v1';
-/** Safe under the ~5 MB per-origin localStorage quota, in UTF-16 code units. */
-export const SNAPSHOT_MAX_CHARS = 2_000_000;
+/** Safe under the ~5 MB per-origin localStorage quota, in UTF-16 code units.
+ * Kept tight so synchronous boot-time JSON.parse stays well under one frame. */
+export const SNAPSHOT_MAX_CHARS = 350_000;
 
 export interface BootSnapshot {
   appVersion: string;
@@ -35,16 +36,28 @@ function storage(): Storage | null {
   }
 }
 
-/** Drops icon payloads until the serialised snapshot fits the budget. */
+/** Drops full icon payloads when thumbnails exist, then trims largest-first
+ * until the serialised snapshot fits the budget. */
 export function fitToBudget(doc: Doc, maxChars = SNAPSHOT_MAX_CHARS): { doc: Doc; trimmed: number } {
   const copy = structuredClone(doc);
   // Tombstones never render and should not consume the first-paint budget.
   copy.tombstones = [];
+  let trimmed = 0;
+  // Pass 1: dials that already carry an iconThumb paint instantly from the
+  // thumbnail on frame 1 and upgrade to full iconData after authoritative load.
+  for (const dial of copy.dials) {
+    if (
+      typeof dial.iconThumb === 'string' && dial.iconThumb.length > 0 &&
+      typeof dial.iconData === 'string' && dial.iconData.length > 0
+    ) {
+      delete dial.iconData;
+      trimmed += 1;
+    }
+  }
   const withIcons = copy.dials.filter((d) => typeof d.iconData === 'string' && d.iconData.length > 0);
   let size = JSON.stringify(copy).length;
-  if (size <= maxChars) return { doc: copy, trimmed: 0 };
+  if (size <= maxChars) return { doc: copy, trimmed };
   withIcons.sort((a, b) => (b.iconData?.length ?? 0) - (a.iconData?.length ?? 0));
-  let trimmed = 0;
   for (const dial of withIcons) {
     if (size <= maxChars) break;
     // Only the full icon is trimmed. `iconThumb` is a few KB and is kept for

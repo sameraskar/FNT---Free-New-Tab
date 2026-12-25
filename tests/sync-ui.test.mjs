@@ -513,6 +513,11 @@ test('F-01 Reconnect sync file after restart prompts Unlock (not Create) and F-1
       unlockDialog.querySelector('input[type="password"]').value = PASS;
       [...unlockDialog.querySelectorAll('button')].find((b) => b.textContent === 'Unlock').click();
       await waitFor(() => doc.dials.some((d) => d.title === 'AfterRestart'), 3000, 'merged after reconnect');
+      await waitFor(
+        () => /Synced/i.test(document.querySelector('.toast')?.textContent ?? ''),
+        3000,
+        'reconnect sync finished',
+      );
 
       // F-12: concurrent calls on one shared coordinator serialize via running mutex.
       let releaseRead;
