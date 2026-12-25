@@ -66,6 +66,7 @@ export type ApplyRemoteResult =
       ok: true;
       doc: Doc;
       nextState: SyncState;
+      remoteBase: SyncBaseSnapshot;
       report: MergeReport;
       changed: boolean;
       diverged: boolean;
@@ -173,6 +174,10 @@ export async function applyRemoteEnvelope(
     now: options.now,
   });
 
+  const remoteBase: SyncBaseSnapshot = {
+    ...(await computeBaseSnapshot(hydrated.doc, decrypted.envelope.generation, hydrated.orderKeys)),
+    envelopeHash: incomingHash,
+  };
   const nextBase = await computeBaseSnapshot(merged.doc, decrypted.envelope.generation, merged.orderKeys);
   const nextState: SyncState = {
     ...state,
@@ -193,6 +198,7 @@ export async function applyRemoteEnvelope(
     ok: true,
     doc: merged.doc,
     nextState,
+    remoteBase,
     report: merged.report,
     changed: merged.changed,
     diverged,

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDefaultDoc } from '../.test-build/data/defaults.js';
-import { addDial } from '../.test-build/data/ops.js';
+import { addDial, addFolder, addNote, addTodo, deleteDial } from '../.test-build/data/ops.js';
 import { deriveMasterKey } from '../.test-build/sync/crypto.js';
 import { createEmptySyncState } from '../.test-build/sync/types.js';
 import { inspectSyncFileText } from '../.test-build/sync/file-route.js';
@@ -437,4 +437,107 @@ test('N7 (P8): Firefox manual export reconciles orderKeys and manual export/impo
   assert.match(busyImp.message, /already running/i);
   release();
   await runningPromise;
+});
+
+test('C-01: Firefox manual import does not poison ancestor base with unexported local entities', async () => {
+  const key = await getKey();
+
+  const makeEdgeSetup = () => {
+    let doc = createDefaultDoc(false);
+    doc.dials = [];
+    const e1 = addDial(doc, 'https://edge1.example/', 'Edge1');
+    let state = createEmptySyncState();
+    const coord = createSyncCoordinator({
+      getDoc: () => doc,
+      replaceDoc: async (next) => { doc = next; return true; },
+      loadState: async () => state,
+      saveState: async (next) => { state = next; },
+      getKeyMaterial: async () => key,
+    });
+    return { getDoc: () => doc, e1, coord };
+  };
+
+  const makeFirefoxSetup = () => {
+    let doc = createDefaultDoc(false);
+    doc.dials = [];
+    const ffDial = addDial(doc, 'https://ff-only.example/', 'FFOnly');
+    const ffFolder = addFolder(doc, 'FFFolder');
+    const ffChild = addDial(doc, 'https://ff-child.example/', 'FFChild');
+    ffChild.folderId = ffFolder.id;
+    ffChild.position = 0;
+    const ffTodo = addTodo(doc, 'FF todo');
+    const ffNote = addNote(doc, 'FF note', 'Local note body');
+    doc.weatherCities = [{ id: 'city-ff', name: 'Cairo', lat: 30.04, lon: 31.24 }];
+    let state = createEmptySyncState();
+    const coord = createSyncCoordinator({
+      getDoc: () => doc,
+      replaceDoc: async (next) => { doc = next; return true; },
+      loadState: async () => state,
+      saveState: async (next) => { state = next; },
+      getKeyMaterial: async () => key,
+    });
+    return {
+      getDoc: () => doc,
+      ids: { ffDial: ffDial.id, ffFolder: ffFolder.id, ffChild: ffChild.id, ffTodo: ffTodo.id, ffNote: ffNote.id, city: 'city-ff' },
+      coord,
+    };
+  };
+
+  const assertFirefoxIntact = (doc, ids, label) => {
+    assert.ok(doc.dials.some((d) => d.id === ids.ffDial), `${label}: ffDial survived`);
+    assert.ok(doc.folders.some((f) => f.id === ids.ffFolder), `${label}: ffFolder survived`);
+    assert.ok(doc.dials.some((d) => d.id === ids.ffChild && d.folderId === ids.ffFolder), `${label}: ffChild survived in folder`);
+    assert.ok(doc.todos.some((t) => t.id === ids.ffTodo), `${label}: ffTodo survived`);
+    assert.ok(doc.notes.some((n) => n.id === ids.ffNote), `${label}: ffNote survived`);
+    assert.ok(doc.weatherCities.some((c) => c.id === ids.city), `${label}: ffCity survived`);
+    assert.ok(doc.dials.some((d) => d.title === 'Edge1'), `${label}: Edge1 arrived`);
+    assert.ok(doc.dials.some((d) => d.title === 'Edge2'), `${label}: Edge2 arrived`);
+    assert.equal(doc.tombstones.length, 0, `${label}: zero false tombstones`);
+  };
+
+  // Sequence 1A: without Export after first import.
+  const edgeA = makeEdgeSetup();
+  const ffA = makeFirefoxSetup();
+  const gen1A = await edgeA.coord.exportManualEnvelope(key);
+  assert.equal(gen1A.ok, true);
+  addDial(edgeA.getDoc(), 'https://edge2.example/', 'Edge2');
+  const gen2A = await edgeA.coord.exportManualEnvelope(key);
+  assert.equal(gen2A.ok, true);
+
+  const imp1A = await ffA.coord.importManualEnvelope(gen1A.envelopeText, key);
+  assert.equal(imp1A.ok, true);
+  const imp2A = await ffA.coord.importManualEnvelope(gen2A.envelopeText, key);
+  assert.equal(imp2A.ok, true);
+  assert.equal(imp2A.report.deleted, 0, '1A: zero false deletions');
+  assertFirefoxIntact(ffA.getDoc(), ffA.ids, '1A');
+
+  // Sequence 1B: with Export after first import (Edge does not see Firefox's export).
+  const edgeB = makeEdgeSetup();
+  const ffB = makeFirefoxSetup();
+  const gen1B = await edgeB.coord.exportManualEnvelope(key);
+  assert.equal(gen1B.ok, true);
+  addDial(edgeB.getDoc(), 'https://edge2.example/', 'Edge2');
+  const gen2B = await edgeB.coord.exportManualEnvelope(key);
+  assert.equal(gen2B.ok, true);
+
+  assert.equal((await ffB.coord.importManualEnvelope(gen1B.envelopeText, key)).ok, true);
+  assert.equal((await ffB.coord.exportManualEnvelope(key)).ok, true);
+  const imp2B = await ffB.coord.importManualEnvelope(gen2B.envelopeText, key);
+  assert.equal(imp2B.ok, true);
+  assert.equal(imp2B.report.deleted, 0, '1B: zero false deletions');
+  assertFirefoxIntact(ffB.getDoc(), ffB.ids, '1B');
+
+  // Control: real remote deletion of an item that WAS in Gen 1 still propagates.
+  const edgeC = makeEdgeSetup();
+  const ffC = makeFirefoxSetup();
+  const gen1C = await edgeC.coord.exportManualEnvelope(key);
+  assert.equal(gen1C.ok, true);
+  assert.equal((await ffC.coord.importManualEnvelope(gen1C.envelopeText, key)).ok, true);
+  deleteDial(edgeC.getDoc(), edgeC.e1.id);
+  const gen2C = await edgeC.coord.exportManualEnvelope(key);
+  assert.equal(gen2C.ok, true);
+  const imp2C = await ffC.coord.importManualEnvelope(gen2C.envelopeText, key);
+  assert.equal(imp2C.ok, true);
+  assert.equal(ffC.getDoc().dials.some((d) => d.id === edgeC.e1.id), false, 'control: genuine remote delete propagated');
+  assert.ok(ffC.getDoc().dials.some((d) => d.id === ffC.ids.ffDial), 'control: ffDial still survives');
 });

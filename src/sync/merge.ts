@@ -1,7 +1,8 @@
 import type { Dial, Doc, Folder, Note, Settings, Todo, Tombstone, TombstoneKind } from '../types';
 import { TOMBSTONE_MAX_AGE_MS, TOMBSTONE_MAX_COUNT, pruneTombstones } from '../data/ops';
 import { validateDoc } from '../data/doc';
-import { canonicalStringify, ensureOrderKeys, sha256Hex } from './payload';
+import { MAX_ICON_DATA_URL_CHARS } from '../data/icon-cap';
+import { canonicalStringify, ensureOrderKeys, sha256Hex, syncableIconForDial } from './payload';
 import type { MergeReport, SyncBaseSnapshot, SyncConflict, SyncOrderKeys } from './types';
 
 function entityCompareShape<T extends { position?: number; iconThumb?: string }>(entity: T): unknown {
@@ -10,6 +11,14 @@ function entityCompareShape<T extends { position?: number; iconThumb?: string }>
   // iconThumb is a device-local snapshot cache stripped from sync payloads.
   delete copy.position;
   delete copy.iconThumb;
+  // C-02: normalize oversized dial icons so local high-res iconData matches the
+  // syncable icon (iconThumb fallback or letter) transmitted in sync payloads.
+  if ('iconType' in copy && 'url' in copy) {
+    const syncable = syncableIconForDial(entity as unknown as Dial);
+    if (syncable) copy.iconData = syncable;
+    else delete copy.iconData;
+    if (copy.iconType === 'upload' && !syncable) copy.iconType = 'letter';
+  }
   return copy;
 }
 
@@ -265,15 +274,22 @@ function mergeEntityCollection<T extends { id: string; updatedAt: number; positi
 
     const mergedKey = mergeOrderKey(id, localOrder[id], remoteOrder[id], baseOrder[id], preferRemoteOrder);
     if (mergedKey) outOrder[id] = mergedKey;
-    // Preserve device-local iconThumb when the winning remote dial has the same iconData.
-    if (
-      preferRemoteOrder &&
-      kind === 'dial' &&
-      (l as unknown as Dial).iconThumb &&
-      !(winner as unknown as Dial).iconThumb &&
-      (l as unknown as Dial).iconData === (winner as unknown as Dial).iconData
-    ) {
-      (winner as unknown as Dial).iconThumb = (l as unknown as Dial).iconThumb;
+    // Preserve device-local oversized iconData (and iconThumb) when remote did not
+    // supply a genuinely different new icon (e.g. remote reorder after C-02 fallback).
+    if (preferRemoteOrder && kind === 'dial') {
+      const localDial = l as unknown as Dial;
+      const winDial = winner as unknown as Dial;
+      const localOversized = typeof localDial.iconData === 'string' && localDial.iconData.length > MAX_ICON_DATA_URL_CHARS;
+      const remoteSyncable = syncableIconForDial(winDial);
+      const localSyncable = syncableIconForDial(localDial);
+      if (localOversized && (!remoteSyncable || remoteSyncable === localSyncable)) {
+        winDial.iconData = localDial.iconData;
+        if (localDial.iconThumb) winDial.iconThumb = localDial.iconThumb;
+        winDial.iconType = localDial.iconType;
+        if (localDial.iconSource) winDial.iconSource = localDial.iconSource;
+      } else if (localDial.iconThumb && !winDial.iconThumb && localDial.iconData === winDial.iconData) {
+        winDial.iconThumb = localDial.iconThumb;
+      }
     }
     out.push(winner);
   }

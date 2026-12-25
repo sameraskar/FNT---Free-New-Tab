@@ -33,7 +33,8 @@ import {
 import { createSearch } from './ui/search';
 import { clearSkeleton, faviconHints, openDialEditor, primeFaviconHints, refreshDialTiles, renderGrid, renderSkeleton, dialTile } from './ui/grid';
 import type { RailHandle } from './ui/panels';
-import { applyWallpaper, compressImage, computeAverageColor, iconThumbFrom, selectRotatedWallpaperKey } from './ui/wallpaper';
+import { applyWallpaper, compressImage, computeAverageColor, iconThumbFrom, resizeIconDataUrl, selectRotatedWallpaperKey } from './ui/wallpaper';
+import { MAX_ICON_DATA_URL_CHARS, enforceIconCap } from './data/icon-cap';
 import { resolveTheme } from './data/theme';
 import { validateDoc } from './data/doc';
 import { downloadText, notifyBackground, openUrl } from './platform/index';
@@ -691,21 +692,61 @@ function writeThumbSkips(skips: string[]): void {
 
 async function migrateIconThumbs(): Promise<void> {
   const dials = store.get().dials;
-  if (!dials.some((d) => d.iconData && !d.iconThumb)) return;
-  const { applyThumbs, missingThumbs, nextThumbSkips } = await import('./data/icon-thumb');
+  const needsThumbs = dials.some((d) => d.iconData && !d.iconThumb);
+  const needsCap = typeof document !== 'undefined' && dials.some(
+    (d) => d.iconType === 'upload' && typeof d.iconData === 'string' && d.iconData.length > MAX_ICON_DATA_URL_CHARS,
+  );
+  if (!needsThumbs && !needsCap) return;
+
+  const shrunk = new Map<string, string>();
+  if (needsCap) {
+    for (const d of dials) {
+      if (d.iconType !== 'upload' || typeof d.iconData !== 'string' || d.iconData.length <= MAX_ICON_DATA_URL_CHARS) continue;
+      const capped = await enforceIconCap(d.iconData, resizeIconDataUrl, MAX_ICON_DATA_URL_CHARS);
+      if (capped && capped.length < d.iconData.length) shrunk.set(d.id, capped);
+    }
+  }
+
+  let thumbs = new Map<string, string>();
+  let failed: string[] = [];
   const previous = readThumbSkips();
-  const { thumbs, failed } = await missingThumbs(dials, iconThumbFrom, previous);
+  if (needsThumbs) {
+    const { missingThumbs } = await import('./data/icon-thumb');
+    const res = await missingThumbs(dials, iconThumbFrom, previous);
+    thumbs = res.thumbs;
+    failed = res.failed;
+  }
+
   let settled = dials;
-  if (thumbs.size > 0) {
+  if (thumbs.size > 0 || shrunk.size > 0) {
     try {
-      await store.save((doc) => { applyThumbs(doc, thumbs); }, { acceptNoChange: true });
-      settled = dials.map((d) => (thumbs.has(d.id) ? { ...d, iconThumb: thumbs.get(d.id) } : d));
+      const { applyThumbs } = await import('./data/icon-thumb');
+      await store.save((doc) => {
+        if (shrunk.size > 0) {
+          for (const d of doc.dials) {
+            const nextIcon = shrunk.get(d.id);
+            if (nextIcon) {
+              d.iconData = nextIcon;
+              d.updatedAt = Date.now();
+            }
+          }
+        }
+        if (thumbs.size > 0) applyThumbs(doc, thumbs);
+      }, { acceptNoChange: true });
+      settled = dials.map((d) => ({
+        ...d,
+        ...(shrunk.has(d.id) ? { iconData: shrunk.get(d.id) } : {}),
+        ...(thumbs.has(d.id) ? { iconThumb: thumbs.get(d.id) } : {}),
+      }));
     } catch (err) {
       bootLog(`icon thumbnails not saved: ${(err as Error).message}`);
     }
   }
-  const next = nextThumbSkips(previous, settled, failed);
-  if (next.length !== previous.size || next.some((k) => !previous.has(k))) writeThumbSkips(next);
+  if (needsThumbs) {
+    const { nextThumbSkips } = await import('./data/icon-thumb');
+    const next = nextThumbSkips(previous, settled, failed);
+    if (next.length !== previous.size || next.some((k) => !previous.has(k))) writeThumbSkips(next);
+  }
 }
 
 /**

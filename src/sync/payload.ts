@@ -204,6 +204,22 @@ export function midpointOrderKey(before?: string, after?: string): string {
   return `${prefix}V`;
 }
 
+/**
+ * Returns the best dial icon data URL that fits within the sync cap.
+ * Falls back to iconThumb when iconData is oversized (for example 1.0.8 profiles).
+ */
+export function syncableIconForDial(dial: Dial): string | undefined {
+  if (dial.iconData) {
+    const safeIcon = sanitizeIconData(dial.iconData);
+    if (safeIcon && safeIcon.length <= MAX_ICON_DATA_URL_CHARS) return safeIcon;
+  }
+  if (dial.iconThumb) {
+    const safeThumb = sanitizeIconData(dial.iconThumb);
+    if (safeThumb && safeThumb.length <= MAX_ICON_DATA_URL_CHARS) return safeThumb;
+  }
+  return undefined;
+}
+
 export async function buildSyncPayload(
   doc: Doc,
   existingOrderKeys?: SyncOrderKeys,
@@ -215,20 +231,19 @@ export async function buildSyncPayload(
 
   for (const dial of clone.dials) {
     let iconHash: string | undefined;
-    if (dial.iconData) {
-      const safeIcon = sanitizeIconData(dial.iconData);
-      if (safeIcon && safeIcon.length <= MAX_ICON_DATA_URL_CHARS) {
-        iconHash = await sha256Hex(safeIcon);
-        icons[iconHash] = safeIcon;
-      }
+    const syncableIcon = syncableIconForDial(dial);
+    if (syncableIcon) {
+      iconHash = await sha256Hex(syncableIcon);
+      icons[iconHash] = syncableIcon;
     }
+    const emitIconType = dial.iconType === 'upload' && !syncableIcon ? 'letter' : dial.iconType;
     strippedDials.push({
       id: dial.id,
       title: dial.title,
       url: dial.url,
       folderId: dial.folderId,
       position: dial.position,
-      iconType: dial.iconType,
+      iconType: emitIconType,
       ...(iconHash ? { iconHash } : {}),
       ...(dial.iconSource ? { iconSource: dial.iconSource } : {}),
       ...(dial.sourceIconUrl ? { sourceIconUrl: dial.sourceIconUrl } : {}),

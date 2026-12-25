@@ -613,7 +613,9 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       lastVaultSalt: key.vaultSalt,
       lastKdfIterations: key.iterations,
       lastKeyVerifier: state.rememberKey ? await computeKeyVerifier(key) : null,
-      base: applied.nextState.base,
+      // C-01: tag check.hash ONLY with what actually existed in the remote envelope,
+      // never with unexported local entities from the merged document.
+      base: applied.remoteBase,
       status: {
         lastSyncedAt: new Date(now).toISOString(),
         route: 'manual',

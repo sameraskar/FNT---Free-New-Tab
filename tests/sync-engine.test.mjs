@@ -945,3 +945,96 @@ test('K2: undoLastMerge bumps target.updatedAt on a settings-only merge undo so 
   await cB.runFileSync(key, 'file');
   assert.equal(docB.settings.theme, 'light', 'bumped undo timestamp wins concurrent same-key tie-break');
 });
+
+test('C-02: 44-dial oversized 1.0.8 icons preserve iconData across sync out, remote reorder, and sync back', async () => {
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const { buildSyncPayload } = await import('../.test-build/sync/payload.js');
+  const { reorderRootDial } = await import('../.test-build/data/ops.js');
+  const key = await getKeyMaterial();
+  const oversized = `data:image/png;base64,${'A'.repeat(45_000)}`;
+  const thumb = `data:image/png;base64,${'B'.repeat(2_000)}`;
+
+  // Case 1: oversized iconData WITH iconThumb <= 32,768 chars.
+  const runCase = async (withThumb) => {
+    let docA = createDefaultDoc(false);
+    docA.dials = [];
+    for (let i = 0; i < 44; i += 1) {
+      const d = addDial(docA, `https://s${i}.example/`, `Site ${i}`);
+      d.iconType = 'upload';
+      d.iconData = oversized;
+      if (withThumb) d.iconThumb = thumb;
+      d.updatedAt = 1000;
+    }
+
+    // Verify outbound payload never emits iconType:'upload' without iconHash.
+    const payload = await buildSyncPayload(docA);
+    for (const d of payload.doc.dials) {
+      if (withThumb) {
+        assert.equal(d.iconType, 'upload');
+        assert.ok(d.iconHash && payload.icons[d.iconHash] === thumb, 'payload uses iconThumb fallback');
+      } else {
+        assert.equal(d.iconType, 'letter', 'never emits upload without iconHash');
+        assert.equal(d.iconHash, undefined);
+      }
+    }
+
+    let fileContent = '';
+    const makeHandle = () => ({
+      name: 'sync.json',
+      async queryPermission() { return 'granted'; },
+      async requestPermission() { return 'granted'; },
+      async getFile() { return new File([fileContent], 'sync.json', { type: 'application/json' }); },
+      async createWritable() {
+        let buf = '';
+        return {
+          async write(data) { buf = String(data); },
+          async close() { fileContent = buf; },
+        };
+      },
+    });
+
+    let stateA = { ...createEmptySyncState(), fileEnabled: true };
+    const coordA = createSyncCoordinator({
+      getDoc: () => docA,
+      replaceDoc: async (d) => { docA = d; return true; },
+      getHandle: async () => makeHandle(),
+      loadState: async () => stateA,
+      saveState: async (st) => { stateA = st; },
+      getKeyMaterial: async () => key,
+    });
+    assert.equal((await coordA.runFileSync(key, 'file')).ok, true);
+
+    let docB = createDefaultDoc(false);
+    docB.dials = [];
+    let stateB = { ...createEmptySyncState(), fileEnabled: true };
+    const coordB = createSyncCoordinator({
+      getDoc: () => docB,
+      replaceDoc: async (d) => { docB = d; return true; },
+      getHandle: async () => makeHandle(),
+      loadState: async () => stateB,
+      saveState: async (st) => { stateB = st; },
+      getKeyMaterial: async () => key,
+    });
+    assert.equal((await coordB.runFileSync(key, 'file')).ok, true);
+    assert.equal(docB.dials.length, 44);
+    if (withThumb) {
+      assert.ok(docB.dials.every((d) => d.iconType === 'upload' && d.iconData === thumb), 'remote receives iconThumb');
+    } else {
+      assert.ok(docB.dials.every((d) => d.iconType === 'letter'), 'remote receives clean letter fallback');
+    }
+
+    // Remote reorders a dial (bumping updatedAt on shifted dials) and syncs back.
+    reorderRootDial(docB, docB.dials[43].id, 0);
+    assert.equal((await coordB.runFileSync(key, 'file')).ok, true);
+
+    assert.equal((await coordA.runFileSync(key, 'file')).ok, true);
+    assert.equal(docA.dials.length, 44);
+    assert.ok(
+      docA.dials.every((d) => d.iconType === 'upload' && d.iconData === oversized),
+      `primary kept all 44 full oversized iconData intact (withThumb=${withThumb})`,
+    );
+  };
+
+  await runCase(true);
+  await runCase(false);
+});
