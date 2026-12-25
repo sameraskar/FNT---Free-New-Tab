@@ -405,19 +405,41 @@ export function createColorPickerControl(opts: ColorPickerOpts): HTMLElement {
       if (closed) return;
       const target = e.target;
       if (target instanceof Node && (popover.contains(target) || swatchBtn.contains(target))) return;
-      // C-11: swallow the trailing click on a dialog .scrim so closing the colour
-      // popover does not also dismiss the underlying Settings dialog.
+      // C-11 / D-02: swallow the trailing click on a dialog .scrim across a real
+      // press-and-release hold so closing the colour popover never dismisses Settings.
       if (target instanceof Element && target.classList.contains('scrim')) {
-        const swallowScrimClick = (clickEvt: Event) => {
+        let releaseTimer: ReturnType<typeof setTimeout> | null = null;
+        let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+        const disarm = () => {
           document.removeEventListener('click', swallowScrimClick, true);
+          document.removeEventListener('pointerup', onRelease, true);
+          document.removeEventListener('mouseup', onRelease, true);
+          if (releaseTimer !== null) {
+            clearTimeout(releaseTimer);
+            releaseTimer = null;
+          }
+          if (safetyTimer !== null) {
+            clearTimeout(safetyTimer);
+            safetyTimer = null;
+          }
+        };
+        const swallowScrimClick = (clickEvt: Event) => {
+          disarm();
           if (clickEvt.target === target) {
             clickEvt.stopPropagation();
             clickEvt.preventDefault();
           }
         };
+        const onRelease = () => {
+          if (releaseTimer !== null) return;
+          releaseTimer = setTimeout(disarm, 50);
+          (releaseTimer as unknown as { unref?: () => void }).unref?.();
+        };
         document.addEventListener('click', swallowScrimClick, true);
-        const t = setTimeout(() => document.removeEventListener('click', swallowScrimClick, true), 0);
-        (t as unknown as { unref?: () => void }).unref?.();
+        document.addEventListener('pointerup', onRelease, true);
+        document.addEventListener('mouseup', onRelease, true);
+        safetyTimer = setTimeout(disarm, 2000);
+        (safetyTimer as unknown as { unref?: () => void }).unref?.();
       }
       cancel(true);
     };

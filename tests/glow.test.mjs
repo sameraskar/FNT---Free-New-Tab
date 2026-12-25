@@ -135,3 +135,34 @@ test('Group D: grid renders .dial-glow under foreground icons, syncs thumb upgra
     }
   }
 });
+
+test('D-01: .dial-glow-img matches foreground icon size under real CSS cascade in both icon and boxed modes, and folder overlay sets hoverGlow', async () => {
+  const { JSDOM } = await import('jsdom');
+  const rawCss = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  // Replace multi-line drop-shadow/color-mix filter values only so jsdom's CSSOM parser keeps width/height rules.
+  const css = rawCss.replace(/filter:\s*drop-shadow[\s\S]*?;/g, 'filter: none;');
+  const dom = new JSDOM(`<!doctype html><html><head><style>${css}</style></head><body>
+    <div class="grid" id="g-icon" data-dial-style="icon" data-hover-glow="on">
+      <a class="dial"><div class="dial-tile"><img class="fg" src="data:image/png;base64,AA"><span class="dial-glow"><img class="dial-glow-img" src="data:image/png;base64,AA"></span></div></a>
+    </div>
+    <div class="grid" id="g-boxed" data-dial-style="boxed" data-hover-glow="on">
+      <a class="dial"><div class="dial-tile"><img class="fg" src="data:image/png;base64,AA"><span class="dial-glow"><img class="dial-glow-img" src="data:image/png;base64,AA"></span></div></a>
+    </div>
+  </body></html>`);
+  const iconFg = dom.window.document.querySelector('#g-icon img.fg');
+  const iconGlow = dom.window.document.querySelector('#g-icon img.dial-glow-img');
+  assert.equal(dom.window.getComputedStyle(iconFg).width, '100%');
+  assert.equal(dom.window.getComputedStyle(iconGlow).width, '100%', 'icon-mode glow image must not shrink to 58%');
+  assert.equal(dom.window.getComputedStyle(iconGlow).height, '100%');
+
+  const boxedFg = dom.window.document.querySelector('#g-boxed img.fg');
+  const boxedGlow = dom.window.document.querySelector('#g-boxed img.dial-glow-img');
+  assert.equal(dom.window.getComputedStyle(boxedFg).width, '58%');
+  assert.equal(dom.window.getComputedStyle(boxedGlow).width, '58%', 'boxed-mode glow image matches 58% icon');
+  assert.equal(dom.window.getComputedStyle(boxedGlow).height, '58%');
+
+  const appSrc = readFileSync(new URL('../src/app.ts', import.meta.url), 'utf8');
+  assert.match(appSrc, /grid\.dataset\.hoverGlow\s*=\s*doc\.settings\.hoverGlow\s*===\s*false\s*\?\s*'off'\s*:\s*'on'/, 'folder overlay sets dataset.hoverGlow');
+  const gridSrc = readFileSync(new URL('../src/ui/grid.ts', import.meta.url), 'utf8');
+  assert.match(gridSrc, /dialTile\(\{\s*\.\.\.dial,\s*iconType\s*\},\s*doc\.settings\.dialStyle\s*\?\?\s*'icon',\s*false\)/, 'dial editor preview omits unused glow layer');
+});

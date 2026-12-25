@@ -1904,6 +1904,8 @@ test('C-11 and C-16: outside click on .scrim closes only .color-popover, and 4/8
   const scrim = domDoc.querySelector('.scrim');
   assert.ok(scrim, 'settings scrim exists');
   scrim.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+  // D-02: realistic human hold between pointer/mouse press and release + click.
+  await new Promise((r) => setTimeout(r, 25));
   scrim.dispatchEvent(new dom.window.MouseEvent('mouseup', { bubbles: true, cancelable: true }));
   scrim.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
 

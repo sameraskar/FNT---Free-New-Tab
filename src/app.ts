@@ -314,6 +314,7 @@ function openFolderOverlay(folder: Folder): void {
     const children = doc.dials.filter((d) => d.folderId === folderId).sort((a, b) => a.position - b.position);
     const grid = el('div', { class: 'grid' });
     grid.dataset.dialStyle = doc.settings.dialStyle ?? 'icon';
+    grid.dataset.hoverGlow = doc.settings.hoverGlow === false ? 'off' : 'on';
     scrim.setAttribute('aria-label', `Folder ${live.title}`);
     const title = el('h2', { style: 'margin:0 0 16px;font-size:18px;font-weight:600', text: live.title });
     const closeBtn = el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close folder', onclick: () => close() }, icon('close'));

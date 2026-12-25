@@ -51,7 +51,7 @@ function buildLetterGlow(letter: string): HTMLElement {
   return glow;
 }
 
-function renderLetter(tile: HTMLElement, dial: Dial, mode: DialStyle): void {
+function renderLetter(tile: HTMLElement, dial: Dial, mode: DialStyle, withGlow = true): void {
   const ch = (dial.title || '?').trim().charAt(0).toUpperCase();
   tile.replaceChildren();
   tile.classList.add('tile-letter');
@@ -59,19 +59,18 @@ function renderLetter(tile: HTMLElement, dial: Dial, mode: DialStyle): void {
   if (mode === 'boxed') {
     tile.style.background = `linear-gradient(155deg, ${dial.color ?? '#4F8DF7'}33, ${dial.color ?? '#4F8DF7'}14)`;
   }
-  tile.append(
-    el('span', {
-      class: 'letter',
-      style: `color:${dial.color ?? '#fff'}`,
-      text: ch,
-    }),
-    buildLetterGlow(ch),
-  );
+  const letterEl = el('span', {
+    class: 'letter',
+    style: `color:${dial.color ?? '#fff'}`,
+    text: ch,
+  });
+  if (withGlow) tile.append(letterEl, buildLetterGlow(ch));
+  else tile.append(letterEl);
 }
 
-function letterTile(dial: Dial, mode: DialStyle): HTMLElement {
+function letterTile(dial: Dial, mode: DialStyle, withGlow = true): HTMLElement {
   const tile = el('div', { class: 'dial-tile', 'aria-hidden': 'true' });
-  renderLetter(tile, dial, mode);
+  renderLetter(tile, dial, mode, withGlow);
   return tile;
 }
 
@@ -160,14 +159,15 @@ export function refreshDialTiles(container: HTMLElement, doc: Doc): number {
 }
 
 /** Paints a decoded image over the letter that is already in the tile. */
-function swapInIcon(tile: HTMLElement, src: string, dial: Dial, mode: DialStyle): void {
+function swapInIcon(tile: HTMLElement, src: string, dial: Dial, mode: DialStyle, withGlow = true): void {
   const img = el('img', { src, alt: '', draggable: 'false', decoding: 'async' });
   img.addEventListener(
     'load',
     () => {
       if (!tile.isConnected) return;
       tile.classList.remove('tile-letter');
-      tile.replaceChildren(img, buildImageGlow(src));
+      if (withGlow) tile.replaceChildren(img, buildImageGlow(src));
+      else tile.replaceChildren(img);
       markFirstIconRender();
     },
     { once: true },
@@ -178,8 +178,8 @@ function swapInIcon(tile: HTMLElement, src: string, dial: Dial, mode: DialStyle)
       void resolveDialIcon(dial.url).then((resolved) => {
         faviconCache.set(dial.url, resolved);
         if (!tile.isConnected) return;
-        if (resolved && resolved !== src) swapInIcon(tile, resolved, dial, mode);
-        else if (!tile.querySelector('img:not(.dial-glow-img)')) renderLetter(tile, dial, mode);
+        if (resolved && resolved !== src) swapInIcon(tile, resolved, dial, mode, withGlow);
+        else if (!tile.querySelector('img:not(.dial-glow-img)')) renderLetter(tile, dial, mode, withGlow);
       }),
     { once: true },
   );
@@ -190,21 +190,21 @@ function swapInIcon(tile: HTMLElement, src: string, dial: Dial, mode: DialStyle)
  * decodes off the main thread and fills the same tile when it arrives, so a
  * slow or failing icon never leaves a blank tile or moves its neighbours.
  */
-function paintFavicon(tile: HTMLElement, dial: Dial, mode: DialStyle): void {
-  renderLetter(tile, dial, mode);
+function paintFavicon(tile: HTMLElement, dial: Dial, mode: DialStyle, withGlow = true): void {
+  renderLetter(tile, dial, mode, withGlow);
   const cached = faviconCache.get(dial.url);
   if (cached === null) return;
   const start = cached ?? initialIconSrc(dial.url);
   if (!start) return;
   if (typeof cached === 'string') {
-    swapInIcon(tile, start, dial, mode);
+    swapInIcon(tile, start, dial, mode, withGlow);
     return;
   }
   // Defer uncached favicon network probes off the first-paint frame.
   const g = globalThis as { requestAnimationFrame?: (cb: () => void) => number };
   const run = () => {
     if (typeof document === 'undefined' || !tile.isConnected) return;
-    swapInIcon(tile, start, dial, mode);
+    swapInIcon(tile, start, dial, mode, withGlow);
   };
   if (typeof g.requestAnimationFrame === 'function') g.requestAnimationFrame(run);
   else {
@@ -213,7 +213,7 @@ function paintFavicon(tile: HTMLElement, dial: Dial, mode: DialStyle): void {
   }
 }
 
-export function dialTile(dial: Dial, mode: DialStyle = 'icon'): HTMLElement {
+export function dialTile(dial: Dial, mode: DialStyle = 'icon', withGlow = true): HTMLElement {
   if (dial.iconType === 'upload' && (dial.iconData || dial.iconThumb)) {
     const src = dial.iconData ?? dial.iconThumb ?? '';
     const tile = el('div', { class: 'dial-tile', 'aria-hidden': 'true' });
@@ -222,16 +222,17 @@ export function dialTile(dial: Dial, mode: DialStyle = 'icon'): HTMLElement {
     // tile can paint the small copy until the authoritative icon arrives.
     if (!dial.iconData) img.dataset.iconThumb = '1';
     img.addEventListener('load', () => markFirstIconRender(), { once: true });
-    tile.append(img, buildImageGlow(src));
+    if (withGlow) tile.append(img, buildImageGlow(src));
+    else tile.append(img);
     markFirstIconRender();
     return tile;
   }
   if (dial.iconType === 'favicon') {
     const tile = el('div', { class: 'dial-tile', 'aria-hidden': 'true' });
-    paintFavicon(tile, dial, mode);
+    paintFavicon(tile, dial, mode, withGlow);
     return tile;
   }
-  return letterTile(dial, mode);
+  return letterTile(dial, mode, withGlow);
 }
 
 function folderTile(folder: Folder, children: Dial[]): HTMLElement {
@@ -324,7 +325,7 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
   // link is lost and Refresh icons can never update it again.
   let pickedIcon = false;
   const iconPreview = el('div', { class: 'dial-tile', style: 'width:44px;height:44px;border-radius:12px' });
-  if (dial) iconPreview.append(dialTile({ ...dial, iconType }, doc.settings.dialStyle ?? 'icon'));
+  if (dial) iconPreview.append(dialTile({ ...dial, iconType }, doc.settings.dialStyle ?? 'icon', false));
   else iconPreview.append(el('span', { style: 'color:var(--faint);font-size:18px', text: '+' }));
   const upload = el('input', { type: 'file', accept: 'image/*', hidden: true });
   upload.addEventListener('change', async () => {
