@@ -1931,6 +1931,8 @@ test('C-11 and C-16: outside click on .scrim closes only .color-popover, and 4/8
 });
 
 test('C-15: openUrl swallows rejected tabs.create promises and downloadText does not keep Node alive', async () => {
+  // D-07: bind globals locally so this test passes standalone under --test-name-pattern.
+  bindAppGlobals();
   const { openUrl } = await import('../.test-build/platform/index.js');
   const prevTabs = globalThis.chrome?.tabs;
   let unhandled = 0;

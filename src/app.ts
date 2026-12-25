@@ -710,12 +710,13 @@ async function migrateIconThumbs(): Promise<void> {
   );
   if (!needsThumbs && !needsCap) return;
 
-  const shrunk = new Map<string, string>();
+  const shrunk = new Map<string, { original: string; next: string }>();
   if (needsCap) {
     for (const d of dials) {
       if (d.iconType !== 'upload' || typeof d.iconData !== 'string' || d.iconData.length <= MAX_ICON_DATA_URL_CHARS) continue;
-      const capped = await enforceIconCap(d.iconData, resizeIconDataUrl, MAX_ICON_DATA_URL_CHARS);
-      if (capped && capped.length < d.iconData.length) shrunk.set(d.id, capped);
+      const original = d.iconData;
+      const capped = await enforceIconCap(original, resizeIconDataUrl, MAX_ICON_DATA_URL_CHARS);
+      if (capped && capped.length < original.length) shrunk.set(d.id, { original, next: capped });
     }
   }
 
@@ -736,20 +737,24 @@ async function migrateIconThumbs(): Promise<void> {
       await store.save((doc) => {
         if (shrunk.size > 0) {
           for (const d of doc.dials) {
-            const nextIcon = shrunk.get(d.id);
-            if (nextIcon) {
-              d.iconData = nextIcon;
+            const entry = shrunk.get(d.id);
+            // D-07: skip stale resize results if the user changed this dial's icon concurrently.
+            if (entry && d.iconType === 'upload' && d.iconData === entry.original) {
+              d.iconData = entry.next;
               d.updatedAt = Date.now();
             }
           }
         }
         if (thumbs.size > 0) applyThumbs(doc, thumbs);
       }, { acceptNoChange: true });
-      settled = dials.map((d) => ({
-        ...d,
-        ...(shrunk.has(d.id) ? { iconData: shrunk.get(d.id) } : {}),
-        ...(thumbs.has(d.id) ? { iconThumb: thumbs.get(d.id) } : {}),
-      }));
+      settled = dials.map((d) => {
+        const entry = shrunk.get(d.id);
+        return {
+          ...d,
+          ...(entry && d.iconType === 'upload' && d.iconData === entry.original ? { iconData: entry.next } : {}),
+          ...(thumbs.has(d.id) ? { iconThumb: thumbs.get(d.id) } : {}),
+        };
+      });
     } catch (err) {
       bootLog(`icon thumbnails not saved: ${(err as Error).message}`);
     }

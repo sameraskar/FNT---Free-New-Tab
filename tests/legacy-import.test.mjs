@@ -192,3 +192,42 @@ test('C-08: applyLegacyImport in merge mode preserves folders, remaps child dial
   assert.equal(second.doc.folders.filter((f) => f.title === 'Work Tools').length, 1);
   assert.equal(second.report.folders, 0);
 });
+
+test('D-06: applyLegacyImport merge reports actual added todo/note counts and resequences todo positions', () => {
+  const base = createDefaultDoc(false);
+  base.todos = [{ id: 't0', text: 'Existing todo', done: false, position: 0, createdAt: 1, updatedAt: 1 }];
+  base.notes = [{ id: 'n0', title: 'Existing note', body: 'Same body', updatedAt: 1 }];
+  const synthetic = {
+    version: 'v2',
+    data: {
+      site: { sites: [[]] },
+      todo: {
+        todoList: [
+          { text: 'Existing todo', done: false, time: 1 },
+          { text: 'New todo A', done: false, time: 2 },
+          { text: 'New todo A', done: false, time: 3 },
+          { text: 'New todo B', done: false, time: 4 },
+        ],
+      },
+      note: {
+        list: [
+          { title: 'Existing note', content: 'Same body', updatetime: 1 },
+          { title: 'New note', content: 'Fresh body', updatetime: 2 },
+          { title: 'New note', content: 'Fresh body', updatetime: 3 },
+        ],
+      },
+      weather: { list: [] },
+      setting: { setting: {} },
+      wallpaper: { type: 'color', color: '#111111', opacity: 0, blur: 0 },
+      searcher: { searchEngine: { current: { name: 'Google' } } },
+    },
+  };
+  const parsed = parseLegacyBackup(JSON.stringify(synthetic));
+  assert.equal(parsed.ok, true);
+  const merged = applyLegacyImport(parsed.data, base, 'merge');
+  assert.equal(merged.doc.todos.length, 3);
+  assert.equal(merged.report.todos, 2, 'report.todos counts actual non-duplicate additions');
+  assert.deepEqual(merged.doc.todos.map((t) => t.position), [0, 1, 2], 'todo positions are sequential and unique');
+  assert.equal(merged.doc.notes.length, 2);
+  assert.equal(merged.report.notes, 1, 'report.notes counts actual non-duplicate additions');
+});

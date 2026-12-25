@@ -389,14 +389,20 @@ export function applyLegacyImport(
     }
     const noteTitles = new Set(doc.notes.map((n) => `${n.title}\u0000${n.body}`));
     for (const note of parsed.notes) {
-      if (noteTitles.has(`${note.title}\u0000${note.body}`)) continue;
+      const key = `${note.title}\u0000${note.body}`;
+      if (noteTitles.has(key)) continue;
+      noteTitles.add(key);
       doc.notes.push(note);
     }
     const todoText = new Set(doc.todos.map((t) => t.text));
     for (const todo of parsed.todos) {
       if (todoText.has(todo.text)) continue;
-      doc.todos.push(todo);
+      todoText.add(todo.text);
+      doc.todos.push({ ...todo, position: doc.todos.length });
     }
+    doc.todos.forEach((t, i) => {
+      t.position = i;
+    });
     doc.settings = { ...doc.settings, ...parsed.settingsPatch };
     doc.settings.dialStyle = 'icon';
   }
@@ -407,6 +413,8 @@ export function applyLegacyImport(
   const safeDoc = checked.ok ? checked.doc! : doc;
   const baseDials = mode === 'merge' ? base.dials.length : 0;
   const baseFolders = mode === 'merge' ? base.folders.length : 0;
+  const baseTodos = mode === 'merge' ? base.todos.length : 0;
+  const baseNotes = mode === 'merge' ? base.notes.length : 0;
   const report: ImportReport = {
     source: 'legacy',
     mode,
@@ -414,8 +422,8 @@ export function applyLegacyImport(
     foldersFound: parsed.folders.length,
     dials: Math.max(0, safeDoc.dials.length - baseDials),
     folders: Math.max(0, safeDoc.folders.length - baseFolders),
-    todos: parsed.todos.length,
-    notes: parsed.notes.length,
+    todos: Math.max(0, safeDoc.todos.length - baseTodos),
+    notes: Math.max(0, safeDoc.notes.length - baseNotes),
     weatherCities: 0,
     settings: parsed.settingsApplied,
     skipped: parsed.skipped,
