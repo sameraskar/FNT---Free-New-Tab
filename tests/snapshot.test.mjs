@@ -183,3 +183,19 @@ test('C-10: oversized legacy snapshot exceeding SNAPSHOT_MAX_CHARS is purged on 
   assert.ok(compact, 'compact snapshot reads back cleanly');
   assert.equal(compact.doc.dials.length, 44);
 }));
+
+test('D-04: writeBootSnapshot accounts for iconHints and wrapper overhead so readBootSnapshot never purges what was just written', () => withStorage(async () => {
+  memory.clear();
+  const doc = bigDoc(11, 31_500);
+  const hints = {};
+  for (let i = 0; i < 40; i += 1) {
+    hints[`https://h${i}.example/`] = `https://h${i}.example/apple-touch-icon-precomposed.png`;
+  }
+  const written = writeBootSnapshot(doc, hints);
+  assert.equal(written.written, true);
+  assert.ok(written.chars <= SNAPSHOT_MAX_CHARS, `written ${written.chars} <= ${SNAPSHOT_MAX_CHARS}`);
+  const readBack = readBootSnapshot();
+  assert.ok(readBack, 'snapshot written by writeBootSnapshot reads back cleanly without thrashing');
+  assert.equal(memory.has(SNAPSHOT_KEY), true);
+  assert.equal(readBack.doc.dials.length, 11);
+}));

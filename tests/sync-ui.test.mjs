@@ -1277,3 +1277,84 @@ test('C-07: offline Firefox manual export with rememberKey false requires double
     }
   });
 });
+
+test('D-05: unreadable, pending, or oversized verification file blocks Unlock honestly instead of silently bypassing', async () => {
+  const { openUnlockPassphraseDialog } = await import('../.test-build/ui/sync-modals.js');
+  const { SYNC_MAX_ENVELOPE_BYTES } = await import('../.test-build/sync/types.js');
+
+  await withSyncUiEnv({ isFirefox: true, grantOrigin: false }, null, async () => {
+    // 1. Unreadable file (.text() rejects) must block Unlock.
+    let verifyCalls = 0;
+    const pErr = openUnlockPassphraseDialog({
+      requireConfirm: true,
+      onVerifyFile: async () => { verifyCalls += 1; return { ok: true }; },
+    });
+    const inputErr = document.querySelector('[data-role="unlock-verify-file"]');
+    Object.defineProperty(inputErr, 'files', {
+      configurable: true,
+      value: [{ name: 'corrupt.json', size: 120, text: async () => { throw new Error('ReadError'); } }],
+    });
+    inputErr.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 20));
+    document.querySelector('input[aria-label="Sync passphrase"]').value = 'matching-pass!';
+    document.querySelector('[data-role="unlock-confirm"]').value = 'matching-pass!';
+    [...document.querySelectorAll('.dialog button')].find((b) => b.textContent === 'Unlock').click();
+    await waitFor(
+      () => /could not read/i.test(document.querySelector('.dialog .error')?.textContent ?? ''),
+      1500,
+      'unreadable file error',
+    );
+    assert.equal(verifyCalls, 0);
+    [...document.querySelectorAll('.dialog button')].find((b) => b.textContent === 'Cancel').click();
+    assert.equal(await pErr, null, 'unreadable file never resolved unlock');
+
+    // 2. Pending file read must block Unlock.
+    let releaseRead;
+    const pPending = openUnlockPassphraseDialog({
+      requireConfirm: true,
+      onVerifyFile: async () => ({ ok: true }),
+    });
+    const inputPending = document.querySelector('[data-role="unlock-verify-file"]');
+    Object.defineProperty(inputPending, 'files', {
+      configurable: true,
+      value: [{ name: 'slow.json', size: 120, text: () => new Promise((r) => { releaseRead = r; }) }],
+    });
+    inputPending.dispatchEvent(new window.Event('change', { bubbles: true }));
+    document.querySelector('input[aria-label="Sync passphrase"]').value = 'matching-pass!';
+    document.querySelector('[data-role="unlock-confirm"]').value = 'matching-pass!';
+    [...document.querySelectorAll('.dialog button')].find((b) => b.textContent === 'Unlock').click();
+    await waitFor(
+      () => /still reading/i.test(document.querySelector('.dialog .error')?.textContent ?? ''),
+      1500,
+      'pending read error',
+    );
+    releaseRead('{}');
+    [...document.querySelectorAll('.dialog button')].find((b) => b.textContent === 'Cancel').click();
+    assert.equal(await pPending, null, 'pending read never bypassed unlock');
+
+    // 3. Oversized file (> 16 MB) is rejected before calling .text().
+    let textCalled = false;
+    const pBig = openUnlockPassphraseDialog({
+      requireConfirm: true,
+      onVerifyFile: async () => ({ ok: true }),
+    });
+    const inputBig = document.querySelector('[data-role="unlock-verify-file"]');
+    Object.defineProperty(inputBig, 'files', {
+      configurable: true,
+      value: [{ name: 'huge.json', size: SYNC_MAX_ENVELOPE_BYTES + 1, text: async () => { textCalled = true; return '{}'; } }],
+    });
+    inputBig.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(textCalled, false, 'oversized file is not read into memory');
+    document.querySelector('input[aria-label="Sync passphrase"]').value = 'matching-pass!';
+    document.querySelector('[data-role="unlock-confirm"]').value = 'matching-pass!';
+    [...document.querySelectorAll('.dialog button')].find((b) => b.textContent === 'Unlock').click();
+    await waitFor(
+      () => /16 mb/i.test(document.querySelector('.dialog .error')?.textContent ?? ''),
+      1500,
+      'oversized file error',
+    );
+    [...document.querySelectorAll('.dialog button')].find((b) => b.textContent === 'Cancel').click();
+    assert.equal(await pBig, null, 'oversized file blocked unlock');
+  });
+});

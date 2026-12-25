@@ -258,12 +258,13 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               requireConfirm: true,
               onVerifyFile: async (text, passphrase) => {
                 const dec = await decryptSyncEnvelope(text, { passphrase });
-                return dec.ok ? { ok: true } : { ok: false, error: dec.error };
+                return dec.ok ? { ok: true, keyMaterial: dec.keyMaterial } : { ok: false, error: dec.error };
               },
             },
       );
       if (!unlocked) return null;
-      const derived = await deriveMasterKey(
+      // D-05: reuse keyMaterial derived during file verification to avoid a second 600k PBKDF2 run.
+      const derived = unlocked.verifiedKey ?? await deriveMasterKey(
         unlocked.passphrase,
         decodeBase64(st.lastVaultSalt),
         st.lastKdfIterations ?? SYNC_PBKDF2_ITERATIONS,

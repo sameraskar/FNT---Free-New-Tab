@@ -1099,3 +1099,73 @@ test('C-03: per-setting merge preserves concurrent edits, merges custom engines,
   assert.equal(mergedWp.doc.settings.wallpaper.mode, 'color', 'wallpaper mode stays device-local');
   assert.equal(mergedWp.doc.settings.wallpaper.color, '#102030', 'wallpaper color stays device-local');
 });
+
+test('D-03: remote intentional switch from oversized upload icon to favicon wins and never reverts to upload', async () => {
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const key = await getKeyMaterial();
+  const oversized = `data:image/png;base64,${'A'.repeat(44_000)}`;
+  const thumb = `data:image/png;base64,${'B'.repeat(2_000)}`;
+
+  let content = '';
+  const makeHandle = () => ({
+    name: 'sync.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return new File([content], 'sync.json', { type: 'application/json' }); },
+    async createWritable() {
+      let buf = '';
+      return {
+        async write(data) { buf = String(data); },
+        async close() { content = buf; },
+      };
+    },
+  });
+
+  let docA = createDefaultDoc(false);
+  docA.dials = [];
+  const dA = addDial(docA, 'https://example.com/', 'SiteA');
+  dA.iconType = 'upload';
+  dA.iconData = oversized;
+  dA.iconThumb = thumb;
+  dA.updatedAt = 1000;
+  let stA = { ...createEmptySyncState(), fileEnabled: true };
+  const cA = createSyncCoordinator({
+    getDoc: () => docA,
+    replaceDoc: async (d) => { docA = d; return true; },
+    getHandle: async () => makeHandle(),
+    loadState: async () => stA,
+    saveState: async (s) => { stA = s; },
+    getKeyMaterial: async () => key,
+  });
+  await cA.runFileSync(key, 'file');
+
+  let docB = createDefaultDoc(false);
+  docB.dials = [];
+  let stB = { ...createEmptySyncState(), fileEnabled: true };
+  const cB = createSyncCoordinator({
+    getDoc: () => docB,
+    replaceDoc: async (d) => { docB = d; return true; },
+    getHandle: async () => makeHandle(),
+    loadState: async () => stB,
+    saveState: async (s) => { stB = s; },
+    getKeyMaterial: async () => key,
+  });
+  await cB.runFileSync(key, 'file');
+
+  // User on B explicitly switches dial from custom upload to site favicon.
+  docB.dials[0].iconType = 'favicon';
+  delete docB.dials[0].iconData;
+  delete docB.dials[0].iconThumb;
+  docB.dials[0].updatedAt = Date.now() + 50_000;
+  await cB.runFileSync(key, 'file');
+
+  // Sync back to A, then push an unrelated dial from A and pull back on B.
+  await cA.runFileSync(key, 'file');
+  assert.equal(docA.dials[0].iconType, 'favicon', 'primary accepted remote switch to favicon');
+  assert.equal(docA.dials[0].iconData, undefined, 'oversized upload icon cleared on primary');
+  addDial(docA, 'https://extra.example/', 'Extra');
+  await cA.runFileSync(key, 'file');
+  await cB.runFileSync(key, 'file');
+  const bSite = docB.dials.find((d) => d.url === 'https://example.com/');
+  assert.equal(bSite.iconType, 'favicon', 'remote switch stays favicon after round-trip');
+});

@@ -4,7 +4,7 @@ import {
   checkPassphraseStrength,
   deriveMasterKey,
 } from '../sync/crypto';
-import type { MergeReport, SyncKeyMaterial } from '../sync/types';
+import { SYNC_MAX_ENVELOPE_BYTES, type MergeReport, type SyncKeyMaterial } from '../sync/types';
 import { el, openDialog } from './dom';
 
 export interface CreatePassphraseResult {
@@ -137,12 +137,13 @@ export function openCreatePassphraseDialog(): Promise<CreatePassphraseResult | n
 export interface UnlockPassphraseResult {
   passphrase: string;
   rememberOnDevice: boolean;
+  verifiedKey?: SyncKeyMaterial;
 }
 
 export function openUnlockPassphraseDialog(opts: {
   note?: string;
   requireConfirm?: boolean;
-  onVerifyFile?: (text: string, passphrase: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onVerifyFile?: (text: string, passphrase: string) => Promise<{ ok: true; keyMaterial?: SyncKeyMaterial } | { ok: false; error: string }>;
 } = {}): Promise<UnlockPassphraseResult | null> {
   return new Promise((resolve) => {
     let settled = false;
@@ -173,7 +174,10 @@ export function openUnlockPassphraseDialog(opts: {
         }) as HTMLInputElement)
       : null;
 
+    let verifyState: 'none' | 'reading' | 'ready' | 'error' = 'none';
     let verifyFileText: string | null = null;
+    let verifyError: string | null = null;
+    let verifySeq = 0;
     const verifyStatus = el('div', { class: 'hint', style: 'margin-top:4px', text: '' });
     const verifyInput = opts.onVerifyFile
       ? (el('input', {
@@ -185,18 +189,39 @@ export function openUnlockPassphraseDialog(opts: {
       : null;
     if (verifyInput) {
       verifyInput.addEventListener('change', async () => {
+        const seq = ++verifySeq;
         const file = verifyInput.files?.[0];
         if (!file) {
+          verifyState = 'none';
           verifyFileText = null;
+          verifyError = null;
           verifyStatus.textContent = '';
           return;
         }
+        // D-05: enforce size cap and block Unlock while reading or on read error.
+        if (typeof file.size === 'number' && file.size > SYNC_MAX_ENVELOPE_BYTES) {
+          verifyState = 'error';
+          verifyFileText = null;
+          verifyError = 'Selected sync file exceeds the 16 MB safety limit.';
+          verifyStatus.textContent = verifyError;
+          return;
+        }
+        verifyState = 'reading';
+        verifyFileText = null;
+        verifyError = null;
+        verifyStatus.textContent = `Reading ${file.name}...`;
         try {
-          verifyFileText = await file.text();
+          const text = await file.text();
+          if (seq !== verifySeq) return;
+          verifyFileText = text;
+          verifyState = 'ready';
           verifyStatus.textContent = `Selected: ${file.name}`;
         } catch {
+          if (seq !== verifySeq) return;
+          verifyState = 'error';
           verifyFileText = null;
-          verifyStatus.textContent = 'Could not read selected file.';
+          verifyError = 'Could not read the selected sync file. Choose a readable file or clear the selection.';
+          verifyStatus.textContent = verifyError;
         }
       });
     }
@@ -244,14 +269,28 @@ export function openUnlockPassphraseDialog(opts: {
               errorEl.textContent = 'Passphrases do not match. Check your spelling and try again.';
               return false;
             }
-            if (verifyFileText && opts.onVerifyFile) {
+            let verifiedKey: SyncKeyMaterial | undefined;
+            if (verifyState === 'reading') {
+              errorEl.textContent = 'Still reading the selected sync file. Wait a moment and try again.';
+              return false;
+            }
+            if (verifyState === 'error') {
+              errorEl.textContent = verifyError ?? 'Could not read the selected sync file. Choose a readable file or clear the selection.';
+              return false;
+            }
+            if (verifyState === 'ready' && verifyFileText !== null && opts.onVerifyFile) {
               const checked = await opts.onVerifyFile(verifyFileText, input.value);
               if (!checked.ok) {
                 errorEl.textContent = checked.error;
                 return false;
               }
+              verifiedKey = checked.keyMaterial;
             }
-            done({ passphrase: input.value, rememberOnDevice: rememberCb.checked });
+            done({
+              passphrase: input.value,
+              rememberOnDevice: rememberCb.checked,
+              ...(verifiedKey ? { verifiedKey } : {}),
+            });
             return true;
           },
         },

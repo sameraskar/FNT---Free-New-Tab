@@ -306,7 +306,11 @@ function mergeEntityCollection<T extends { id: string; updatedAt: number; positi
       const localOversized = typeof localDial.iconData === 'string' && localDial.iconData.length > MAX_ICON_DATA_URL_CHARS;
       const remoteSyncable = syncableIconForDial(winDial);
       const localSyncable = syncableIconForDial(localDial);
-      if (localOversized && (!remoteSyncable || remoteSyncable === localSyncable)) {
+      if (
+        localOversized &&
+        remoteSyncable === localSyncable &&
+        (remoteSyncable !== undefined || winDial.iconType === 'letter')
+      ) {
         winDial.iconData = localDial.iconData;
         if (localDial.iconThumb) winDial.iconThumb = localDial.iconThumb;
         winDial.iconType = localDial.iconType;

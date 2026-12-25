@@ -117,15 +117,51 @@ export function writeBootSnapshot(
 ): { written: boolean; chars: number; trimmed: number } {
   const s = storage();
   if (!s) return { written: false, chars: 0, trimmed: 0 };
-  const { doc: fitted, trimmed } = fitToBudget(doc);
-  const payload: BootSnapshot = {
+  // D-04: account for iconHints and snapshot wrapper overhead so writeBootSnapshot
+  // never writes a payload over SNAPSHOT_MAX_CHARS that readBootSnapshot would purge.
+  let hints: Record<string, string | null> = { ...iconHints };
+  const savedAt = Date.now();
+  const wrapperAndHintsLen = JSON.stringify({
     appVersion: APP_VERSION,
     schemaVersion: SCHEMA_VERSION,
-    savedAt: Date.now(),
+    savedAt,
+    doc: null,
+    iconHints: hints,
+  }).length;
+  const docBudget = Math.max(0, SNAPSHOT_MAX_CHARS - wrapperAndHintsLen);
+  let { doc: fitted, trimmed } = fitToBudget(doc, docBudget);
+  let payload: BootSnapshot = {
+    appVersion: APP_VERSION,
+    schemaVersion: SCHEMA_VERSION,
+    savedAt,
     doc: fitted,
-    iconHints,
+    iconHints: hints,
   };
-  const text = JSON.stringify(payload);
+  let text = JSON.stringify(payload);
+  if (text.length > SNAPSHOT_MAX_CHARS) {
+    // Drop icon hints first if hints pushed the wrapped payload over the cap.
+    hints = {};
+    const docOnlyBudget = Math.max(
+      0,
+      SNAPSHOT_MAX_CHARS -
+        JSON.stringify({ appVersion: APP_VERSION, schemaVersion: SCHEMA_VERSION, savedAt, doc: null, iconHints: {} }).length,
+    );
+    const refitted = fitToBudget(doc, docOnlyBudget);
+    fitted = refitted.doc;
+    trimmed = refitted.trimmed;
+    payload = {
+      appVersion: APP_VERSION,
+      schemaVersion: SCHEMA_VERSION,
+      savedAt,
+      doc: fitted,
+      iconHints: hints,
+    };
+    text = JSON.stringify(payload);
+  }
+  if (text.length > SNAPSHOT_MAX_CHARS) {
+    try { s.removeItem(SNAPSHOT_KEY); } catch { /* ignore */ }
+    return { written: false, chars: text.length, trimmed };
+  }
   try {
     s.setItem(SNAPSHOT_KEY, text);
     return { written: true, chars: text.length, trimmed };
