@@ -1409,30 +1409,35 @@ test('N12: a clean boot adopts the snapshot without rewriting or re-reading it',
   assert.ok(doc.querySelector('#grid'), 'the page rendered');
 });
 
-test('item 12: the colour picker previews on input and saves only on change', async () => {
+test('item 12: the colour picker stages preview on input and change and saves only on OK', async () => {
   bindAppGlobals();
   const domDoc = dom.window.document;
   const { boot } = await import('../.test-build/app.js');
   for (const k of Object.keys(store)) delete store[k];
   dom.window.localStorage.clear();
   await boot();
-  const doc = domDoc;
   const settings = await openSettingsDialog();
   const picker = settings.querySelector('input[aria-label="Solid background colour"]');
   assert.ok(picker, 'colour picker present');
+  const wrap = picker.closest('.staged-color-picker');
   const preview = settings.querySelector('[data-role="color-preview"]');
+  const okBtn = wrap.querySelector('[data-role="color-ok"]');
+  const cancelBtn = wrap.querySelector('[data-role="color-cancel"]');
+  assert.ok(okBtn && cancelBtn, 'OK and Cancel buttons rendered');
+  assert.equal(wrap.querySelector('.staged-color-actions').hidden, true, 'actions hidden until staged');
   const before = store['doc.v1']?.settings?.wallpaper?.color ?? null;
-  const writesBefore = Object.keys(store).length;
   picker.value = '#123456';
   picker.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-  assert.match(preview.style.background, /(#123456|rgb\(18,\s*52,\s*86\))/i, 'the swatch previews the picked colour');
-  await new Promise((resolve) => setTimeout(resolve, 120));
-  assert.equal(store['doc.v1']?.settings?.wallpaper?.color ?? null, before, 'input alone does not save');
   picker.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-  await waitFor(() => store['doc.v1']?.settings?.wallpaper?.color === '#123456', 2000, 'change saves the colour');
-  assert.ok(Object.keys(store).length >= writesBefore, 'storage still holds the document');
+  assert.match(preview.style.background, /(#123456|rgb\(18,\s*52,\s*86\))/i, 'swatch previews the picked colour');
+  assert.equal(wrap.querySelector('.staged-color-actions').hidden, false, 'OK and Cancel appear when staged');
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(store['doc.v1']?.settings?.wallpaper?.color ?? null, before, 'input and change alone do not save');
+  okBtn.click();
+  await waitFor(() => store['doc.v1']?.settings?.wallpaper?.color === '#123456', 2000, 'OK saves the colour');
+  assert.equal(wrap.querySelector('.staged-color-actions').hidden, true, 'actions hide after OK');
   pressKey('Escape');
-  await waitFor(() => !dom.window.document.querySelector('.scrim'), 2000, 'settings closed');
+  await waitFor(() => !domDoc.querySelector('.scrim'), 2000, 'settings closed');
 });
 
 test('item 11: a to-do message is sent only when to-dos change', async () => {
@@ -1455,6 +1460,7 @@ test('item 11: a to-do message is sent only when to-dos change', async () => {
     const picker = settings.querySelector('input[aria-label="Solid background colour"]');
     picker.value = '#654321';
     picker.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    picker.closest('.staged-color-picker').querySelector('[data-role="color-ok"]').click();
     await waitFor(() => store['doc.v1']?.settings?.wallpaper?.color === '#654321', 2000, 'colour saved');
     pressKey('Escape');
     await waitFor(() => !doc.querySelector('.scrim'), 2000, 'settings closed');
@@ -1583,20 +1589,120 @@ test('N13: cancelling the colour picker restores the saved swatch and value', as
   await boot();
   const settings = await openSettingsDialog();
   const picker = settings.querySelector('input[aria-label="Solid background colour"]');
+  const wrap = picker.closest('.staged-color-picker');
   const preview = settings.querySelector('[data-role="color-preview"]');
   const savedValue = picker.value;
   const savedBackground = preview.style.background;
   picker.value = '#abcdef';
   picker.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   assert.match(preview.style.background, /(#abcdef|rgb\(171,\s*205,\s*239\))/i, 'input previews the pick');
-  picker.dispatchEvent(new dom.window.Event('blur', { bubbles: true }));
-  assert.equal(preview.style.background, savedBackground, 'blur without change restores the saved swatch');
-  assert.equal(picker.value, savedValue, 'blur without change restores the saved value');
+  // Clicking Cancel discards and restores the saved swatch and value.
+  wrap.querySelector('[data-role="color-cancel"]').click();
+  assert.equal(preview.style.background, savedBackground, 'Cancel restores the saved swatch');
+  assert.equal(picker.value, savedValue, 'Cancel restores the saved value');
+  // Native cancel event also discards and restores the saved swatch and value.
   picker.value = '#fedcba';
   picker.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   picker.dispatchEvent(new dom.window.Event('cancel', { bubbles: true }));
-  assert.equal(preview.style.background, savedBackground, 'cancel restores the saved swatch');
-  assert.equal(picker.value, savedValue, 'cancel restores the saved value');
+  assert.equal(preview.style.background, savedBackground, 'native cancel restores the saved swatch');
+  assert.equal(picker.value, savedValue, 'native cancel restores the saved value');
+  pressKey('Escape');
+  await waitFor(() => !domDoc.querySelector('.scrim'), 2000, 'settings closed');
+});
+
+test('Group B: staged OK and Cancel colour pickers for background and glow colours', async () => {
+  bindAppGlobals();
+  const domDoc = dom.window.document;
+  const { boot } = await import('../.test-build/app.js');
+  for (const k of Object.keys(store)) delete store[k];
+  dom.window.localStorage.clear();
+  await boot();
+  const settings = await openSettingsDialog();
+
+  for (const cfg of [
+    {
+      label: 'Solid background colour',
+      previewRole: 'color-preview',
+      readSaved: () => store['doc.v1']?.settings?.wallpaper?.color ?? null,
+      readPreview: (el) => el.style.background,
+      stagedHex1: '#aa2233',
+      stagedHex2: '#33bb44',
+      stagedHex3: '#4455cc',
+      commitHexOk: '#1188aa',
+      commitHexEnter: '#cc7711',
+    },
+    {
+      label: 'Hover glow colour',
+      previewRole: 'glow-color-preview',
+      readSaved: () => store['doc.v1']?.settings?.hoverGlowColor ?? null,
+      readPreview: (el) => el.style.background,
+      stagedHex1: '#aa2233',
+      stagedHex2: '#33bb44',
+      stagedHex3: '#4455cc',
+      commitHexOk: '#1188aa',
+      commitHexEnter: '#cc7711',
+    },
+  ]) {
+    const picker = settings.querySelector(`input[aria-label="${cfg.label}"]`);
+    assert.ok(picker, `${cfg.label} picker present`);
+    const wrap = picker.closest('.staged-color-picker');
+    const swatch = wrap.querySelector(`[data-role="${cfg.previewRole}"]`);
+    const okBtn = wrap.querySelector('[data-role="color-ok"]');
+    const cancelBtn = wrap.querySelector('[data-role="color-cancel"]');
+    const actions = wrap.querySelector('.staged-color-actions');
+    const initialVal = picker.value;
+    const initialBg = cfg.readPreview(swatch);
+    const initialSaved = cfg.readSaved();
+
+    // 1. Staging (input + change) previews live, shows OK/Cancel, and does NOT save.
+    picker.value = cfg.stagedHex1;
+    picker.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    picker.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    assert.equal(actions.hidden, false, `${cfg.label}: actions shown when staged`);
+    assert.equal(cfg.readSaved(), initialSaved, `${cfg.label}: staging does not save`);
+
+    // 2. Cancel restores previous colour without saving and returns focus to swatch.
+    cancelBtn.click();
+    assert.equal(actions.hidden, true, `${cfg.label}: actions hidden after Cancel`);
+    assert.equal(picker.value, initialVal, `${cfg.label}: Cancel restores value`);
+    assert.equal(cfg.readPreview(swatch), initialBg, `${cfg.label}: Cancel restores swatch`);
+    assert.equal(cfg.readSaved(), initialSaved, `${cfg.label}: Cancel does not save`);
+    assert.equal(domDoc.activeElement, swatch, `${cfg.label}: Cancel returns focus to swatch`);
+
+    // 3. Escape restores previous colour without closing Settings and returns focus to swatch.
+    picker.value = cfg.stagedHex2;
+    picker.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    domDoc.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    assert.ok(domDoc.querySelector('.dialog[aria-label="Settings"]'), `${cfg.label}: Escape does not close Settings`);
+    assert.equal(picker.value, initialVal, `${cfg.label}: Escape restores value`);
+    assert.equal(cfg.readSaved(), initialSaved, `${cfg.label}: Escape does not save`);
+    assert.equal(domDoc.activeElement, swatch, `${cfg.label}: Escape returns focus to swatch`);
+
+    // 4. Clicking outside discards staged colour without saving.
+    picker.value = cfg.stagedHex3;
+    picker.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    settings.querySelector('h2')?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    assert.equal(actions.hidden, true, `${cfg.label}: outside click hides actions`);
+    assert.equal(picker.value, initialVal, `${cfg.label}: outside click restores value`);
+    assert.equal(cfg.readSaved(), initialSaved, `${cfg.label}: outside click does not save`);
+
+    // 5. OK saves the exact picked colour and returns focus to swatch.
+    picker.value = cfg.commitHexOk;
+    picker.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    okBtn.click();
+    await waitFor(() => cfg.readSaved() === cfg.commitHexOk, 2000, `${cfg.label}: OK saves exact colour`);
+    assert.equal(actions.hidden, true, `${cfg.label}: actions hidden after OK`);
+    assert.equal(domDoc.activeElement, swatch, `${cfg.label}: OK returns focus to swatch`);
+
+    // 6. Enter confirms and saves the exact picked colour and returns focus to swatch.
+    picker.value = cfg.commitHexEnter;
+    picker.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    picker.focus();
+    domDoc.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await waitFor(() => cfg.readSaved() === cfg.commitHexEnter, 2000, `${cfg.label}: Enter saves exact colour`);
+    assert.equal(domDoc.activeElement, swatch, `${cfg.label}: Enter returns focus to swatch`);
+  }
+
   pressKey('Escape');
   await waitFor(() => !domDoc.querySelector('.scrim'), 2000, 'settings closed');
 });
