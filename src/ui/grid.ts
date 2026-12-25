@@ -31,18 +31,42 @@ export interface GridContext {
   openFolder: (folder: Folder) => void;
 }
 
+function buildImageGlow(src: string): HTMLElement {
+  const glow = el('span', { class: 'dial-glow', 'aria-hidden': 'true' });
+  const glowImg = el('img', {
+    class: 'dial-glow-img',
+    src,
+    alt: '',
+    'aria-hidden': 'true',
+    draggable: 'false',
+    decoding: 'async',
+  });
+  glow.append(glowImg);
+  return glow;
+}
+
+function buildLetterGlow(letter: string): HTMLElement {
+  const glow = el('span', { class: 'dial-glow', 'aria-hidden': 'true' });
+  glow.append(el('span', { class: 'dial-glow-letter', 'data-letter': letter, 'aria-hidden': 'true' }));
+  return glow;
+}
+
 function renderLetter(tile: HTMLElement, dial: Dial, mode: DialStyle): void {
+  const ch = (dial.title || '?').trim().charAt(0).toUpperCase();
   tile.replaceChildren();
   tile.classList.add('tile-letter');
   tile.style.setProperty('--tile-color', dial.color ?? '#4F8DF7');
   if (mode === 'boxed') {
     tile.style.background = `linear-gradient(155deg, ${dial.color ?? '#4F8DF7'}33, ${dial.color ?? '#4F8DF7'}14)`;
   }
-  tile.append(el('span', {
-    class: 'letter',
-    style: `color:${dial.color ?? '#fff'}`,
-    text: (dial.title || '?').trim().charAt(0).toUpperCase(),
-  }));
+  tile.append(
+    el('span', {
+      class: 'letter',
+      style: `color:${dial.color ?? '#fff'}`,
+      text: ch,
+    }),
+    buildLetterGlow(ch),
+  );
 }
 
 function letterTile(dial: Dial, mode: DialStyle): HTMLElement {
@@ -92,13 +116,16 @@ export function primeFaviconHints(hints: Record<string, string | null> | undefin
  */
 function upgradeThumbTile(img: HTMLImageElement, fullSrc: string): void {
   const thumbSrc = img.getAttribute('src');
+  const glowImg = img.parentElement?.querySelector<HTMLImageElement>('.dial-glow-img') ?? null;
   img.decoding = 'async';
   img.src = fullSrc;
+  if (glowImg) glowImg.src = fullSrc;
   delete img.dataset.iconThumb;
   if (!thumbSrc) return;
   img.addEventListener('error', () => {
     if (img.getAttribute('src') !== fullSrc) return;
     img.src = thumbSrc;
+    if (glowImg) glowImg.src = thumbSrc;
     img.dataset.iconThumb = '1';
   }, { once: true });
 }
@@ -118,7 +145,7 @@ export function refreshDialTiles(container: HTMLElement, doc: Doc): number {
     const tile = node.querySelector<HTMLElement>('.dial-tile');
     if (!dial || !tile) continue;
     const wantsIcon = dial.iconType === 'upload' && typeof dial.iconData === 'string' && dial.iconData.length > 0;
-    const img = tile.querySelector<HTMLImageElement>('img');
+    const img = tile.querySelector<HTMLImageElement>('img:not(.dial-glow-img)');
     const showingThumb = img?.dataset.iconThumb === '1';
     if (!wantsIcon || (img && !showingThumb)) continue;
     if (img) {
@@ -140,7 +167,7 @@ function swapInIcon(tile: HTMLElement, src: string, dial: Dial, mode: DialStyle)
     () => {
       if (!tile.isConnected) return;
       tile.classList.remove('tile-letter');
-      tile.replaceChildren(img);
+      tile.replaceChildren(img, buildImageGlow(src));
       markFirstIconRender();
     },
     { once: true },
@@ -152,7 +179,7 @@ function swapInIcon(tile: HTMLElement, src: string, dial: Dial, mode: DialStyle)
         faviconCache.set(dial.url, resolved);
         if (!tile.isConnected) return;
         if (resolved && resolved !== src) swapInIcon(tile, resolved, dial, mode);
-        else if (!tile.querySelector('img')) renderLetter(tile, dial, mode);
+        else if (!tile.querySelector('img:not(.dial-glow-img)')) renderLetter(tile, dial, mode);
       }),
     { once: true },
   );
@@ -188,13 +215,14 @@ function paintFavicon(tile: HTMLElement, dial: Dial, mode: DialStyle): void {
 
 export function dialTile(dial: Dial, mode: DialStyle = 'icon'): HTMLElement {
   if (dial.iconType === 'upload' && (dial.iconData || dial.iconThumb)) {
+    const src = dial.iconData ?? dial.iconThumb ?? '';
     const tile = el('div', { class: 'dial-tile', 'aria-hidden': 'true' });
-    const img = el('img', { src: dial.iconData ?? dial.iconThumb ?? '', alt: '', draggable: 'false', decoding: 'async' });
+    const img = el('img', { src, alt: '', draggable: 'false', decoding: 'async' });
     // The snapshot drops the largest full icons but keeps their thumbnails, so a
     // tile can paint the small copy until the authoritative icon arrives.
     if (!dial.iconData) img.dataset.iconThumb = '1';
     img.addEventListener('load', () => markFirstIconRender(), { once: true });
-    tile.append(img);
+    tile.append(img, buildImageGlow(src));
     markFirstIconRender();
     return tile;
   }

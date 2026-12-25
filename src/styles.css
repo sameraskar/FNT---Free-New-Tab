@@ -335,6 +335,8 @@ main { flex: 1; }
 .dial.dragging { opacity: 0.35; }
 .dial.drop-target { background: var(--accent-soft); }
 .dial-tile {
+  position: relative;
+  isolation: isolate;
   width: var(--icon-size, 64px);
   height: var(--icon-size, 64px);
   border-radius: var(--icon-radius, 18px);
@@ -366,20 +368,23 @@ main { flex: 1; }
   box-shadow: none;
   backdrop-filter: none;
   overflow: visible;
-  transition: background 160ms var(--ease);
 }
 .dial:not(.dial-folder):not(.dial-add):hover .dial-tile {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
 }
-.dial:not(.dial-folder):not(.dial-add) .dial-tile img {
+.dial:not(.dial-folder):not(.dial-add) .dial-tile > img {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   object-fit: contain;
   border-radius: var(--icon-radius, 18px);
 }
-.dial:not(.dial-folder):not(.dial-add) .dial-tile .letter {
+.dial:not(.dial-folder):not(.dial-add) .dial-tile > .letter {
+  position: relative;
+  z-index: 1;
   display: grid;
   place-items: center;
   width: 100%;
@@ -1697,22 +1702,62 @@ body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
 body.is-reordering { cursor: grabbing; user-select: none; }
 
 /* ---------- hover glow ---------- */
-.dial:not(.dial-folder):not(.dial-add) .dial-tile img { transition: filter 140ms var(--ease); }
-.dial:not(.dial-folder):not(.dial-add) .dial-tile .letter { transition: filter 140ms var(--ease); }
-.grid[data-hover-glow="on"][data-dial-style="icon"] .dial:not(.dial-folder):not(.dial-add):hover .dial-tile img,
-.grid[data-hover-glow="on"][data-dial-style="icon"] .dial:not(.dial-folder):not(.dial-add):focus-visible .dial-tile img,
-.grid[data-hover-glow="on"][data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add):hover .dial-tile img,
-.grid[data-hover-glow="on"][data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add):focus-visible .dial-tile img {
+/* Dedicated pre-promoted under-layer: the foreground icon never changes filter,
+   opacity, transform or animation on hover, eliminating compositor layer blink. */
+.dial-glow {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  opacity: 0;
+  will-change: opacity;
+  transform: translateZ(0);
+  transition: opacity 480ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+.dial-glow-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: var(--icon-radius, 18px);
   filter:
     drop-shadow(0 0 6px color-mix(in srgb, var(--glow-color, #468cff) 85%, transparent))
     drop-shadow(0 0 20px color-mix(in srgb, var(--glow-color, #468cff) 45%, transparent));
 }
-.grid[data-hover-glow="on"][data-dial-style="icon"] .dial:not(.dial-folder):not(.dial-add):hover .dial-tile .letter,
-.grid[data-hover-glow="on"][data-dial-style="icon"] .dial:not(.dial-folder):not(.dial-add):focus-visible .dial-tile .letter,
-.grid[data-hover-glow="on"][data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add):hover .dial-tile .letter,
-.grid[data-hover-glow="on"][data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add):focus-visible .dial-tile .letter {
-  filter:
-    drop-shadow(0 0 6px color-mix(in srgb, var(--glow-color, #468cff) 85%, transparent))
-    drop-shadow(0 0 20px color-mix(in srgb, var(--glow-color, #468cff) 45%, transparent));
+.grid[data-dial-style="boxed"] .dial-glow-img {
+  width: 58%;
+  height: 58%;
+}
+.dial-glow-letter {
+  font-size: calc(var(--icon-size, 64px) * 0.4);
+  font-weight: 600;
+  color: transparent;
+}
+.dial-glow-letter::before {
+  content: attr(data-letter);
+  color: transparent;
+  text-shadow:
+    0 0 8px color-mix(in srgb, var(--glow-color, #468cff) 85%, transparent),
+    0 0 22px color-mix(in srgb, var(--glow-color, #468cff) 45%, transparent);
+}
+.grid[data-hover-glow="off"] .dial-glow {
+  display: none;
+}
+.grid[data-hover-glow="on"][data-dial-style="icon"] .dial:not(.dial-folder):not(.dial-add):hover .dial-glow,
+.grid[data-hover-glow="on"][data-dial-style="icon"] .dial:not(.dial-folder):not(.dial-add):focus-visible .dial-glow,
+.grid[data-hover-glow="on"][data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add):hover .dial-glow,
+.grid[data-hover-glow="on"][data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add):focus-visible .dial-glow {
+  opacity: 1;
+  transition: opacity 420ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .dial-glow,
+  .grid[data-hover-glow="on"][data-dial-style="icon"] .dial:not(.dial-folder):not(.dial-add):hover .dial-glow,
+  .grid[data-hover-glow="on"][data-dial-style="icon"] .dial:not(.dial-folder):not(.dial-add):focus-visible .dial-glow,
+  .grid[data-hover-glow="on"][data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add):hover .dial-glow,
+  .grid[data-hover-glow="on"][data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add):focus-visible .dial-glow {
+    transition: none;
+  }
 }
 

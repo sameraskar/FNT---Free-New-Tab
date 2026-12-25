@@ -192,7 +192,7 @@ test('hover glow setting drives the grid state and never applies by default', ()
   assert.equal(c2.dataset.hoverGlow, 'on');
 
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
-  assert.match(css, /\.grid\[data-hover-glow="on"\]\[data-dial-style="icon"\] \.dial[^{]*hover[^{]*\.dial-tile img/);
+  assert.match(css, /\.grid\[data-hover-glow="on"\]\[data-dial-style="icon"\] \.dial[^{]*hover[^{]*\.dial-glow/);
   assert.ok(css.includes('drop-shadow(0 0 6px color-mix(in srgb, var(--glow-color, #468cff) 85%, transparent))'), 'tight rim shadow');
   assert.ok(css.includes('drop-shadow(0 0 20px color-mix(in srgb, var(--glow-color, #468cff) 45%, transparent))'), 'soft bloom shadow');
 });
