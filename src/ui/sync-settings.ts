@@ -247,9 +247,21 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
     // N5: never offer Create when a passphrase already exists in state.
     const st = await loadSyncState();
     if (st.lastGeneration > 0 && st.lastVaultSalt) {
-      const unlocked = await openUnlockPassphraseDialog({
-        note: 'A sync passphrase already exists on this browser. Enter it to unlock.',
-      });
+      // C-07: when rememberKey is off, storage.local keeps no verifier (K3).
+      // Require double-entry confirmation and offer optional verification against
+      // an existing sync file so single-keystroke typos cannot slip into exports.
+      const unlocked = await openUnlockPassphraseDialog(
+        st.lastKeyVerifier
+          ? { note: 'A sync passphrase already exists on this browser. Enter it to unlock.' }
+          : {
+              note: 'A sync passphrase already exists on this browser. Because Remember on this device is off, no saved verifier is stored; enter your passphrase twice to prevent typos, or select an existing sync file to verify it.',
+              requireConfirm: true,
+              onVerifyFile: async (text, passphrase) => {
+                const dec = await decryptSyncEnvelope(text, { passphrase });
+                return dec.ok ? { ok: true } : { ok: false, error: dec.error };
+              },
+            },
+      );
       if (!unlocked) return null;
       const derived = await deriveMasterKey(
         unlocked.passphrase,

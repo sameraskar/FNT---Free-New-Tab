@@ -157,3 +157,29 @@ test('the default budget stays under a safe share of the localStorage quota', ()
   assert.equal(snap.doc.dials.length, 12);
   assert.ok(snap.doc.dials.some((d) => !d.iconData), 'oversized icons were trimmed');
 }));
+
+test('C-10: oversized legacy snapshot exceeding SNAPSHOT_MAX_CHARS is purged on read and compacted on rewrite', () => withStorage(async () => {
+  memory.clear();
+  const doc = bigDoc(44, 42_000);
+  doc.revision = 5;
+  for (const d of doc.dials) d.iconThumb = `data:image/png;base64,${'T'.repeat(500)}`;
+  const oversizedRaw = JSON.stringify({
+    appVersion: APP_VERSION,
+    schemaVersion: SCHEMA_VERSION,
+    savedAt: Date.now(),
+    doc,
+    iconHints: {},
+  });
+  assert.ok(oversizedRaw.length > SNAPSHOT_MAX_CHARS, `fixture exceeds cap (${oversizedRaw.length})`);
+  memory.set(SNAPSHOT_KEY, oversizedRaw);
+
+  assert.equal(readBootSnapshot(), null, 'oversized snapshot rejected');
+  assert.equal(memory.has(SNAPSHOT_KEY), false, 'oversized snapshot purged from localStorage');
+
+  const rewritten = writeBootSnapshot(doc);
+  assert.equal(rewritten.written, true);
+  assert.ok(memory.get(SNAPSHOT_KEY).length <= SNAPSHOT_MAX_CHARS, 'rewritten snapshot fits budget');
+  const compact = readBootSnapshot();
+  assert.ok(compact, 'compact snapshot reads back cleanly');
+  assert.equal(compact.doc.dials.length, 44);
+}));

@@ -139,7 +139,11 @@ export interface UnlockPassphraseResult {
   rememberOnDevice: boolean;
 }
 
-export function openUnlockPassphraseDialog(opts: { note?: string } = {}): Promise<UnlockPassphraseResult | null> {
+export function openUnlockPassphraseDialog(opts: {
+  note?: string;
+  requireConfirm?: boolean;
+  onVerifyFile?: (text: string, passphrase: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+} = {}): Promise<UnlockPassphraseResult | null> {
   return new Promise((resolve) => {
     let settled = false;
     const done = (value: UnlockPassphraseResult | null) => {
@@ -159,31 +163,93 @@ export function openUnlockPassphraseDialog(opts: { note?: string } = {}): Promis
       autocomplete: 'current-password',
       'aria-label': 'Sync passphrase',
     }) as HTMLInputElement;
+    const confirmInput = opts.requireConfirm
+      ? (el('input', {
+          class: 'input',
+          type: 'password',
+          autocomplete: 'current-password',
+          'aria-label': 'Confirm sync passphrase',
+          'data-role': 'unlock-confirm',
+        }) as HTMLInputElement)
+      : null;
+
+    let verifyFileText: string | null = null;
+    const verifyStatus = el('div', { class: 'hint', style: 'margin-top:4px', text: '' });
+    const verifyInput = opts.onVerifyFile
+      ? (el('input', {
+          type: 'file',
+          accept: '.json,application/json',
+          'aria-label': 'Verify against existing sync file',
+          'data-role': 'unlock-verify-file',
+        }) as HTMLInputElement)
+      : null;
+    if (verifyInput) {
+      verifyInput.addEventListener('change', async () => {
+        const file = verifyInput.files?.[0];
+        if (!file) {
+          verifyFileText = null;
+          verifyStatus.textContent = '';
+          return;
+        }
+        try {
+          verifyFileText = await file.text();
+          verifyStatus.textContent = `Selected: ${file.name}`;
+        } catch {
+          verifyFileText = null;
+          verifyStatus.textContent = 'Could not read selected file.';
+        }
+      });
+    }
+
     const rememberCb = el('input', { type: 'checkbox', class: 'cbx' }) as HTMLInputElement;
     rememberCb.checked = false;
     const errorEl = el('div', { class: 'error', role: 'alert' });
 
+    const fields: HTMLElement[] = [
+      warning,
+      el('div', { class: 'field' }, el('label', { text: 'Passphrase' }), input),
+    ];
+    if (confirmInput) {
+      fields.push(el('div', { class: 'field' }, el('label', { text: 'Confirm passphrase' }), confirmInput));
+    }
+    if (verifyInput) {
+      fields.push(
+        el('div', { class: 'field' },
+          el('label', { text: 'Verify against existing sync file (optional)' }),
+          verifyInput,
+          verifyStatus),
+      );
+    }
+    fields.push(
+      el('label', { class: 'sync-check-row' },
+        rememberCb,
+        el('span', { text: 'Remember on this device (anyone with this browser profile can then sync)' })),
+      errorEl,
+    );
+
     openDialog({
       title: 'Unlock sync passphrase',
-      body: el(
-        'div',
-        {},
-        warning,
-        el('div', { class: 'field' }, el('label', { text: 'Passphrase' }), input),
-        el('label', { class: 'sync-check-row' },
-          rememberCb,
-          el('span', { text: 'Remember on this device (anyone with this browser profile can then sync)' })),
-        errorEl,
-      ),
+      body: el('div', {}, ...fields),
       actions: [
         { label: 'Cancel', kind: 'ghost', onClick: () => done(null) },
         {
           label: 'Unlock',
           kind: 'primary',
-          onClick: () => {
+          onClick: async () => {
             if (!input.value) {
               errorEl.textContent = 'Enter your passphrase.';
               return false;
+            }
+            if (confirmInput && confirmInput.value !== input.value) {
+              errorEl.textContent = 'Passphrases do not match. Check your spelling and try again.';
+              return false;
+            }
+            if (verifyFileText && opts.onVerifyFile) {
+              const checked = await opts.onVerifyFile(verifyFileText, input.value);
+              if (!checked.ok) {
+                errorEl.textContent = checked.error;
+                return false;
+              }
             }
             done({ passphrase: input.value, rememberOnDevice: rememberCb.checked });
             return true;

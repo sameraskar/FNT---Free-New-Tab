@@ -382,8 +382,14 @@ test('N7 (P8): Firefox manual export reconciles orderKeys and manual export/impo
   const e1 = await coordA.exportManualEnvelope(key);
   assert.equal(e1.ok, true);
 
-  // Reorder C to the front locally, then export again.
-  reorderRootDial(docA, c.id, a.id);
+  // Reorder C to the front locally, then export again (numeric index, plus check index 1).
+  reorderRootDial(docA, c.id, 1);
+  assert.deepEqual(
+    docA.dials.slice().sort((x, y) => x.position - y.position).map((d) => d.id),
+    [a.id, c.id, b.id],
+    'reorderRootDial honours non-zero numeric index',
+  );
+  reorderRootDial(docA, c.id, 0);
   const e2 = await coordA.exportManualEnvelope(key);
   assert.equal(e2.ok, true);
 

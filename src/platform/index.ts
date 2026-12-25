@@ -93,7 +93,7 @@ export function faviconUrl(url: string, size = 64): string | null {
 }
 
 export function openUrl(url: string): void {
-  if (api?.tabs?.create) void api.tabs.create({ url });
+  if (api?.tabs?.create) void Promise.resolve(api.tabs.create({ url })).catch(() => undefined);
   else window.open(url, '_blank', 'noopener');
 }
 
@@ -107,7 +107,8 @@ export function downloadText(filename: string, text: string, mime = 'application
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(href), 30_000);
+  const revokeTimer = setTimeout(() => URL.revokeObjectURL(href), 30_000);
+  (revokeTimer as unknown as { unref?: () => void }).unref?.();
 }
 
 export async function notifyBackground(type: string, payload?: unknown): Promise<void> {

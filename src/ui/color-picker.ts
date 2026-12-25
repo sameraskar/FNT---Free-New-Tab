@@ -18,13 +18,13 @@ function clamp(n: number, min: number, max: number): number {
 
 export function parseHex(raw: string): RgbColor | null {
   const clean = raw.trim().replace(/^#/, '');
-  if (/^[0-9a-f]{3}$/i.test(clean)) {
+  if (/^[0-9a-f]{3,4}$/i.test(clean)) {
     const r = parseInt(clean[0] + clean[0], 16);
     const g = parseInt(clean[1] + clean[1], 16);
     const b = parseInt(clean[2] + clean[2], 16);
     return { r, g, b };
   }
-  if (/^[0-9a-f]{6}$/i.test(clean)) {
+  if (/^[0-9a-f]{6}$/i.test(clean) || /^[0-9a-f]{8}$/i.test(clean)) {
     return {
       r: parseInt(clean.slice(0, 2), 16),
       g: parseInt(clean.slice(2, 4), 16),
@@ -405,6 +405,20 @@ export function createColorPickerControl(opts: ColorPickerOpts): HTMLElement {
       if (closed) return;
       const target = e.target;
       if (target instanceof Node && (popover.contains(target) || swatchBtn.contains(target))) return;
+      // C-11: swallow the trailing click on a dialog .scrim so closing the colour
+      // popover does not also dismiss the underlying Settings dialog.
+      if (target instanceof Element && target.classList.contains('scrim')) {
+        const swallowScrimClick = (clickEvt: Event) => {
+          document.removeEventListener('click', swallowScrimClick, true);
+          if (clickEvt.target === target) {
+            clickEvt.stopPropagation();
+            clickEvt.preventDefault();
+          }
+        };
+        document.addEventListener('click', swallowScrimClick, true);
+        const t = setTimeout(() => document.removeEventListener('click', swallowScrimClick, true), 0);
+        (t as unknown as { unref?: () => void }).unref?.();
+      }
       cancel(true);
     };
 

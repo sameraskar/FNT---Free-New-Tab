@@ -330,9 +330,44 @@ export function applyLegacyImport(
     doc.settings = { ...doc.settings, ...parsed.settingsPatch };
     doc.settings.dialStyle = 'icon';
   } else {
+    // C-08: merge folders by normalized title and remap child dial folderIds.
+    const existingFolderByTitle = new Map<string, string>();
+    const existingFolderIds = new Set<string>();
+    for (const f of doc.folders) {
+      existingFolderByTitle.set(f.title.trim().toLowerCase(), f.id);
+      existingFolderIds.add(f.id);
+    }
+    const folderIdMap = new Map<string, string>();
+    for (const pf of parsed.folders) {
+      const titleKey = pf.title.trim().toLowerCase();
+      const matched = existingFolderByTitle.get(titleKey);
+      if (matched) {
+        folderIdMap.set(pf.id, matched);
+        continue;
+      }
+      let nextId = pf.id;
+      let suffix = 1;
+      while (!nextId || existingFolderIds.has(nextId)) {
+        nextId = `${pf.id || 'folder'}-${suffix}`;
+        suffix += 1;
+      }
+      existingFolderIds.add(nextId);
+      existingFolderByTitle.set(titleKey, nextId);
+      folderIdMap.set(pf.id, nextId);
+      doc.folders.push({
+        ...pf,
+        id: nextId,
+        position: doc.folders.length,
+        updatedAt: pf.updatedAt ?? now,
+      });
+    }
+
     const existing = new Set(doc.dials.map((d) => d.url.replace(/\/$/, '').toLowerCase()));
-    const offset = doc.dials.length;
-    let added = 0;
+    const nextPosByFolder = new Map<string, number>();
+    for (const d of doc.dials) {
+      const key = d.folderId ?? '__root__';
+      nextPosByFolder.set(key, Math.max(nextPosByFolder.get(key) ?? 0, d.position + 1));
+    }
     for (const dial of parsed.dials) {
       const key = dial.url.replace(/\/$/, '').toLowerCase();
       if (existing.has(key)) {
@@ -340,8 +375,17 @@ export function applyLegacyImport(
         continue;
       }
       existing.add(key);
-      doc.dials.push({ ...dial, position: offset + added, createdAt: now });
-      added += 1;
+      const mappedFolderId = dial.folderId ? (folderIdMap.get(dial.folderId) ?? null) : null;
+      const groupKey = mappedFolderId ?? '__root__';
+      const pos = nextPosByFolder.get(groupKey) ?? 0;
+      nextPosByFolder.set(groupKey, pos + 1);
+      doc.dials.push({
+        ...dial,
+        folderId: mappedFolderId,
+        position: pos,
+        createdAt: now,
+        updatedAt: dial.updatedAt ?? now,
+      });
     }
     const noteTitles = new Set(doc.notes.map((n) => `${n.title}\u0000${n.body}`));
     for (const note of parsed.notes) {
@@ -362,13 +406,14 @@ export function applyLegacyImport(
   const checked = validateDoc(doc);
   const safeDoc = checked.ok ? checked.doc! : doc;
   const baseDials = mode === 'merge' ? base.dials.length : 0;
+  const baseFolders = mode === 'merge' ? base.folders.length : 0;
   const report: ImportReport = {
     source: 'legacy',
     mode,
     dialsFound: parsed.dials.length,
     foldersFound: parsed.folders.length,
     dials: Math.max(0, safeDoc.dials.length - baseDials),
-    folders: mode === 'replace' ? safeDoc.folders.length : parsed.folders.length,
+    folders: Math.max(0, safeDoc.folders.length - baseFolders),
     todos: parsed.todos.length,
     notes: parsed.notes.length,
     weatherCities: 0,

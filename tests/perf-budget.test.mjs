@@ -126,12 +126,25 @@ test('perf budget: eager boot module graph excludes sync, importers, recovery, r
   assert.ok(modules.length <= 26, `eager boot module count ${modules.length} <= 26`);
 });
 
-test('perf budget: dist/chromium unpacked and zipped sizes stay within budget without unreferenced webp files', () => {
-  if (!existsSync('dist/chromium') || !existsSync('dist/chromium.zip')) return;
-  const unpacked = dirSize('dist/chromium');
-  const zipped = statSync('dist/chromium.zip').size;
-  assert.ok(unpacked <= 750 * 1024, `dist/chromium unpacked ${(unpacked / 1024).toFixed(1)} KB <= 750 KB`);
-  assert.ok(zipped <= 260 * 1024, `dist/chromium.zip ${(zipped / 1024).toFixed(1)} KB <= 260 KB`);
-  const wpFiles = existsSync('dist/chromium/wallpapers') ? readdirSync('dist/chromium/wallpapers') : [];
-  assert.equal(wpFiles.some((f) => f.endsWith('.webp')), false, 'dist/chromium/wallpapers ships only bundled SVG presets');
+test('perf budget: dist/chromium and dist/firefox unpacked and zipped sizes stay within budget without unreferenced webp files', () => {
+  const targets = [
+    { dir: 'dist/chromium', zip: 'dist/chromium.zip' },
+    { dir: 'dist/firefox', zip: 'dist/firefox.zip' },
+  ];
+  const missing = targets.filter((t) => !existsSync(t.dir) || !existsSync(t.zip));
+  if (missing.length > 0) {
+    if (process.env.CI) {
+      assert.fail(`CI must build dist packages before running perf-budget tests; missing: ${missing.map((m) => m.zip).join(', ')}`);
+    }
+    return;
+  }
+  for (const target of targets) {
+    assert.ok(existsSync(`${target.dir}/manifest.json`), `${target.dir}/manifest.json exists`);
+    const unpacked = dirSize(target.dir);
+    const zipped = statSync(target.zip).size;
+    assert.ok(unpacked <= 750 * 1024, `${target.dir} unpacked ${(unpacked / 1024).toFixed(1)} KB <= 750 KB`);
+    assert.ok(zipped <= 260 * 1024, `${target.zip} ${(zipped / 1024).toFixed(1)} KB <= 260 KB`);
+    const wpFiles = existsSync(`${target.dir}/wallpapers`) ? readdirSync(`${target.dir}/wallpapers`) : [];
+    assert.equal(wpFiles.some((f) => f.endsWith('.webp')), false, `${target.dir}/wallpapers ships only bundled SVG presets`);
+  }
 });

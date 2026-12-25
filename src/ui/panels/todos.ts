@@ -1,5 +1,5 @@
 import type { Doc, Todo, TodoSortMode } from '../../types';
-import { addTodo, captureTodoUndo, deleteTodo, openTodoCount, restoreTodoUndo } from '../../data/ops';
+import { addTodo, captureTodoUndo, clearCompletedTodos, deleteTodo, openTodoCount, restoreTodoUndo } from '../../data/ops';
 import { formatDueDateLabel, partitionTodos, reorderTodo } from '../../data/todos';
 import { el, icon, showUndoToast } from '../dom';
 import type { PanelRendererCtx } from './shared';
@@ -111,7 +111,7 @@ export function renderTodosPanel(ctx: PanelRendererCtx): void {
         type: 'button',
         text: 'Clear completed',
         disabled: doc.todos.every((t) => !t.done),
-        onclick: () => void commit((d) => { d.todos = d.todos.filter((t) => !t.done); }, 'Completed to-dos cleared'),
+        onclick: () => void commit((d) => { clearCompletedTodos(d); }, 'Completed to-dos cleared'),
       }),
     );
   };

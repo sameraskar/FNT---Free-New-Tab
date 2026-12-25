@@ -125,6 +125,7 @@ export function moveDial(doc: Doc, dialId: string, targetFolderId: string | null
 
 /** Move a root-level dial to a zero-based slot, then resequence every root dial. */
 export function reorderRootDial(doc: Doc, dialId: string, index: number): void {
+  if (!Number.isFinite(index)) return;
   const dial = doc.dials.find((d) => d.id === dialId);
   if (!dial) return;
   const now = Date.now();
@@ -141,6 +142,7 @@ export function reorderRootDial(doc: Doc, dialId: string, index: number): void {
 
 /** Move a folder to a zero-based slot and resequence the folders. */
 export function reorderFolder(doc: Doc, folderId: string, index: number): void {
+  if (!Number.isFinite(index)) return;
   const folder = doc.folders.find((f) => f.id === folderId);
   if (!folder) return;
   const now = Date.now();
@@ -209,6 +211,20 @@ export function deleteTodo(doc: Doc, todoId: string, now = Date.now()): void {
     t.position = i;
   });
   recordTombstone(doc, 'todo', todoId, now);
+}
+
+/** Remove all completed to-dos, recording deletion tombstones for sync propagation. */
+export function clearCompletedTodos(doc: Doc, now = Date.now()): number {
+  const done = doc.todos.filter((t) => t.done);
+  if (done.length === 0) return 0;
+  for (const t of done) {
+    recordTombstone(doc, 'todo', t.id, now);
+  }
+  doc.todos = doc.todos.filter((t) => !t.done);
+  doc.todos.forEach((t, i) => {
+    t.position = i;
+  });
+  return done.length;
 }
 
 export function addNote(doc: Doc): Note {

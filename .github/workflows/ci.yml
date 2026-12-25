@@ -22,6 +22,8 @@ jobs:
         run: npm ci
       - name: Typecheck
         run: npm run typecheck
+      - name: Build both packages
+        run: npm run build
       - name: Test
         run: npm test
       - name: Test (reversed order)

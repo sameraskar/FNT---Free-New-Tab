@@ -22,12 +22,12 @@ jobs:
           cache: npm
       - name: Install
         run: npm ci
+      - name: Build both packages
+        run: npm run build
       - name: Test
         run: npm test
       - name: Test (reversed order)
         run: npm run test:reversed
-      - name: Build both packages
-        run: npm run build
       - name: Read version
         id: version
         run: node -e "console.log('value=' + require('./package.json').version)" >> "$GITHUB_OUTPUT"

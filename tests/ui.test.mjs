@@ -1804,7 +1804,9 @@ test('U6: restoring a backup while saves are paused succeeds and saves resume', 
     const settings = await waitFor(() => domDoc.querySelector('.dialog.wide'), 2000, 'settings dialog');
     const restored = createDefaultDoc();
     restored.dials.push({ ...restored.dials[0], id: 'd-restored', title: 'Restored', url: 'https://restored.example/' });
-    const backing = exportDoc(restored);
+    const backing = await exportDoc(restored);
+    assert.equal(typeof backing, 'string');
+    assert.ok(backing.length > 0);
     const input = settings.querySelector('input[aria-label="Restore backup file"]')
       ?? domDoc.querySelector('input[aria-label="Restore backup file"]');
     assert.ok(input, 'restore file input present');
@@ -1880,5 +1882,160 @@ test('F-28 remainder: folder overlay traps context menu keyboard focus and heade
   pressKey('Escape');
   await waitFor(() => !domDoc.querySelector('.folder-panel'), 2000, 'folder overlay closed');
   void openFolderOverlay;
+});
+
+test('C-11 and C-16: outside click on .scrim closes only .color-popover, and 4/8-digit hex parses cleanly', async () => {
+  bindAppGlobals();
+  const domDoc = dom.window.document;
+  const { boot } = await import('../.test-build/app.js');
+  const { parseHex, createColorPickerControl } = await import('../.test-build/ui/color-picker.js');
+
+  assert.deepEqual(parseHex('#ff5500ff'), { r: 255, g: 85, b: 0 });
+  assert.deepEqual(parseHex('#f50f'), { r: 255, g: 85, b: 0 });
+
+  for (const k of Object.keys(store)) delete store[k];
+  dom.window.localStorage.clear();
+  await boot();
+  const settings = await openSettingsDialog();
+  const bgSwatch = settings.querySelector('button[aria-label="Solid background colour"]');
+  bgSwatch.click();
+  await waitFor(() => domDoc.querySelector('.color-popover'), 1000, 'color popover opens');
+
+  const scrim = domDoc.querySelector('.scrim');
+  assert.ok(scrim, 'settings scrim exists');
+  scrim.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+  scrim.dispatchEvent(new dom.window.MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+  scrim.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+
+  assert.equal(domDoc.querySelector('.color-popover'), null, 'color popover closed on scrim click');
+  assert.ok(domDoc.querySelector('.dialog[aria-label="Settings"]'), 'Settings dialog stayed open on scrim click');
+  pressKey('Escape');
+
+  const host = domDoc.createElement('div');
+  domDoc.body.append(host);
+  const ctrl = createColorPickerControl({
+    label: 'Test eight digit',
+    initialColor: '#ff5500ff',
+    onPreview: () => undefined,
+    onCommit: () => undefined,
+    onRevert: () => undefined,
+  });
+  host.append(ctrl);
+  ctrl.querySelector('button').click();
+  const pop = await waitFor(() => domDoc.querySelector('.color-popover'), 1000, 'eight digit popover');
+  assert.equal(pop.querySelector('[data-role="color-hex"]').value, '#ff5500');
+  pop.querySelector('[data-role="color-cancel"]').click();
+  host.remove();
+});
+
+test('C-15: openUrl swallows rejected tabs.create promises and downloadText does not keep Node alive', async () => {
+  const { openUrl } = await import('../.test-build/platform/index.js');
+  const prevTabs = globalThis.chrome?.tabs;
+  let unhandled = 0;
+  const onUnhandled = () => { unhandled += 1; };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    if (globalThis.chrome) {
+      globalThis.chrome.tabs = { create: () => Promise.reject(new Error('Illegal URL')) };
+    }
+    openUrl('about:config');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(unhandled, 0, 'openUrl must catch rejected tabs.create');
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    if (globalThis.chrome) globalThis.chrome.tabs = prevTabs;
+  }
+
+  const { spawnSync } = await import('node:child_process');
+  const start = Date.now();
+  const res = spawnSync(process.execPath, [
+    '--input-type=module',
+    '-e',
+    `
+    import { JSDOM } from 'jsdom';
+    const d = new JSDOM('<!doctype html><html><body></body></html>');
+    globalThis.window = d.window;
+    globalThis.document = d.window.document;
+    globalThis.Blob = d.window.Blob;
+    globalThis.URL.createObjectURL = () => 'blob:test';
+    globalThis.URL.revokeObjectURL = () => {};
+    d.window.HTMLAnchorElement.prototype.click = () => {};
+    const { downloadText } = await import('./.test-build/platform/index.js');
+    downloadText('a.json', '{}');
+    `,
+  ], { timeout: 5000 });
+  const elapsed = Date.now() - start;
+  assert.equal(res.status, 0, `downloadText child exited cleanly: ${res.stderr?.toString()}`);
+  assert.ok(elapsed < 4000, `downloadText timer must be unref'd (exited in ${elapsed}ms)`);
+});
+
+test('C-09: early mutation before afterPaint completes still triggers auto-sync once coordinator warms', async () => {
+  bindAppGlobals();
+  const domDoc = dom.window.document;
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { SYNC_KEY_STORAGE_KEY, SYNC_STATE_KEY } = await import('../.test-build/sync/state.js');
+  const { WEBDAV_CONFIG_KEY } = await import('../.test-build/sync/webdav.js');
+
+  const key = await deriveMasterKey('c09-early-mutation-passphrase!');
+  for (const k of Object.keys(store)) delete store[k];
+  dom.window.localStorage.clear();
+  store['doc.v1'] = createDefaultDoc();
+  store[SYNC_STATE_KEY] = {
+    ...createEmptySyncState(),
+    webdavEnabled: true,
+    primaryRoute: 'webdav',
+    rememberKey: true,
+    lastVaultSalt: key.vaultSalt,
+    lastKdfIterations: key.iterations,
+  };
+  store[SYNC_KEY_STORAGE_KEY] = key;
+  store[WEBDAV_CONFIG_KEY] = {
+    url: 'https://dav.example.com/free-new-tab-sync.json',
+    username: 'user',
+    appPassword: 'app-password',
+  };
+
+  let putCalls = 0;
+  const prevFetch = globalThis.fetch;
+  const prevRic = globalThis.requestIdleCallback;
+  const prevWinRic = dom.window.requestIdleCallback;
+  const prevPerm = uiChrome.permissions.contains;
+  const delayedRic = (cb) => {
+    const t = setTimeout(() => cb({ didTimeout: false, timeRemaining: () => 50 }), 150);
+    t.unref?.();
+    return t;
+  };
+  globalThis.requestIdleCallback = delayedRic;
+  dom.window.requestIdleCallback = delayedRic;
+  uiChrome.permissions.contains = async () => true;
+  globalThis.fetch = async (_url, init = {}) => {
+    const m = (init.method ?? 'GET').toUpperCase();
+    if (m === 'GET') return new Response('', { status: 404 });
+    if (m === 'PUT') {
+      putCalls += 1;
+      return new Response('', { status: 201, headers: { ETag: '"e1"' } });
+    }
+    return new Response('', { status: 200 });
+  };
+
+  try {
+    // Load a fresh module instance so syncCoordinator starts strictly null.
+    const freshApp = await import(`../.test-build/app.js?c09=${Date.now()}`);
+    await freshApp.boot();
+    await new Promise((r) => setTimeout(r, 20));
+    const toggle = domDoc.querySelector('[data-role="focus-toggle"]');
+    assert.ok(toggle, 'focus toggle rendered');
+    toggle.click();
+    await waitFor(() => putCalls >= 1, 4500, 'early mutation triggers outbound WebDAV PUT');
+    assert.equal(putCalls, 1, 'exactly one outbound WebDAV PUT fired');
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.requestIdleCallback = prevRic;
+    dom.window.requestIdleCallback = prevWinRic;
+    uiChrome.permissions.contains = prevPerm;
+    for (const k of Object.keys(store)) delete store[k];
+  }
 });
 });

@@ -229,3 +229,19 @@ test('Light theme regression guard fails if light chrome foreground returns to a
   const withoutPrimary = lightBlock.replace(/:root\[data-theme="light"\]\s+\.btn-primary[\s\S]*?\}/, '');
   assert.doesNotMatch(withoutPrimary, /(^|[;{\s])color:\s*(#f[0-9a-f]{2,5}|rgba\(\s*242\s*,\s*244\s*,\s*246)/im);
 });
+
+test('C-12: .rail-item .badge meets WCAG AA 4.5:1 contrast in both dark and light themes', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const badgeRule = css.match(/\.rail-item\s+\.badge\s*\{([^}]*)\}/)?.[1] ?? '';
+  const bgMatch = badgeRule.match(/background:\s*var\((--[a-z-]+)\)/i)?.[1];
+  assert.equal(bgMatch, '--accent-btn', '.rail-item .badge uses --accent-btn');
+
+  const darkVars = css.slice(css.indexOf(':root'), css.indexOf('}', css.indexOf(':root')) + 1);
+  const darkBg = readCustomProp(darkVars, bgMatch);
+  assert.ok(contrastRatio('#ffffff', darkBg) >= 4.5, `dark badge contrast ${contrastRatio('#ffffff', darkBg).toFixed(2)} >= 4.5`);
+
+  const lightStart = css.indexOf(':root[data-theme="light"]');
+  const lightVars = css.slice(lightStart, css.indexOf('}', lightStart) + 1);
+  const lightBg = readCustomProp(lightVars, bgMatch);
+  assert.ok(contrastRatio('#ffffff', lightBg) >= 4.5, `light badge contrast ${contrastRatio('#ffffff', lightBg).toFixed(2)} >= 4.5`);
+});

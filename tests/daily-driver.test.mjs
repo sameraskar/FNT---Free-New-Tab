@@ -19,6 +19,7 @@ import {
   importCollectionAsFolder,
   parseCollectionFile,
 } from '../.test-build/data/collections.js';
+import { clearCompletedTodos } from '../.test-build/data/ops.js';
 import { MAX_ICON_DATA_URL_CHARS } from '../.test-build/data/icon-cap.js';
 import { cycleEngine, matchEnginePrefix } from '../.test-build/data/engines.js';
 import { resolveTheme } from '../.test-build/data/theme.js';
@@ -180,6 +181,19 @@ test('backupAgeNudge warns when missing or stale and stays quiet when recent', (
   assert.match(backupAgeNudge(null, now), /not exported/i);
   assert.equal(backupAgeNudge('2026-12-20T00:00:00.000Z', now), null);
   assert.match(backupAgeNudge('2026-10-01T00:00:00.000Z', now), /days ago/i);
+});
+
+test('C-06: clearCompletedTodos records tombstones and resequences remaining todos', () => {
+  const doc = createDefaultDoc(false);
+  doc.todos = [
+    { id: 't1', text: 'Done item', done: true, position: 0, createdAt: 100, updatedAt: 100 },
+    { id: 't2', text: 'Open item', done: false, position: 1, createdAt: 100, updatedAt: 100 },
+  ];
+  const cleared = clearCompletedTodos(doc, 5000);
+  assert.equal(cleared, 1);
+  assert.deepEqual(doc.todos.map((t) => t.id), ['t2']);
+  assert.equal(doc.todos[0].position, 0);
+  assert.ok(doc.tombstones.some((t) => t.kind === 'todo' && t.id === 't1' && t.deletedAt === 5000));
 });
 
 test('focus mode hides Add dial tile, restores it when off, and keeps search bar pinned in its column', async () => {

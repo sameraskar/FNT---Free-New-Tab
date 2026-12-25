@@ -146,3 +146,49 @@ test('malformed and wrong files fail without producing data', () => {
   assert.match(wrongShape.error, /data\.site\.sites/);
   assert.equal(wrongShape.data, undefined);
 });
+
+test('C-08: applyLegacyImport in merge mode preserves folders, remaps child dials, and reports accurate counts', () => {
+  const synthetic = {
+    version: 'v2',
+    data: {
+      site: {
+        sites: [
+          [
+            {
+              type: 'folder',
+              name: 'Work Tools',
+              children: [
+                { name: 'Jira', target: 'https://jira.example/', bgColor: '#4F8DF7' },
+                { name: 'Confluence', target: 'https://confluence.example/', bgColor: '#3FBF9B' },
+              ],
+            },
+          ],
+        ],
+      },
+      note: { list: [] },
+      todo: { list: [] },
+      weather: { list: [] },
+      setting: { setting: {} },
+      wallpaper: { type: 'color', color: 'rgba(20,20,20,1)', opacity: 0, blur: 0 },
+      searcher: { searchEngine: { current: { name: 'Google' } } },
+    },
+  };
+  const parsed = parseLegacyBackup(JSON.stringify(synthetic));
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.data.folders.length, 1);
+
+  const first = applyLegacyImport(parsed.data, createDefaultDoc(), 'merge');
+  const work = first.doc.folders.find((f) => f.title === 'Work Tools');
+  assert.ok(work, 'folder Work Tools preserved in merge mode');
+  assert.equal(first.report.folders, 1, 'report.folders reflects actual added folder');
+  const jira = first.doc.dials.find((d) => d.title === 'Jira');
+  const conf = first.doc.dials.find((d) => d.title === 'Confluence');
+  assert.equal(jira.folderId, work.id);
+  assert.equal(conf.folderId, work.id);
+  assert.deepEqual([jira.position, conf.position], [0, 1]);
+
+  // Merging again does not duplicate the folder and reports 0 added folders.
+  const second = applyLegacyImport(parsed.data, first.doc, 'merge');
+  assert.equal(second.doc.folders.filter((f) => f.title === 'Work Tools').length, 1);
+  assert.equal(second.report.folders, 0);
+});

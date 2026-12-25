@@ -40,12 +40,6 @@ export async function hasLocalChangesSinceBase(
   );
 }
 
-function hashMapFor<T extends { id: string }>(items: ReadonlyArray<T>, syncFn: (e: T) => string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const item of items) out[item.id] = syncFn(item);
-  return out;
-}
-
 const SYNCED_SETTING_KEYS: ReadonlyArray<keyof Settings> = [
   'columns',
   'rows',
@@ -705,20 +699,7 @@ export async function mergeDocuments(
     todos: mergedTodos.orderKeys,
   };
 
-  const localCmpHash = await hashObj({
-    d: hashMapFor(local.dials, (d) => `${d.id}:${d.position}:${d.folderId ?? ''}:${localDialHashes[d.id]}`),
-    f: hashMapFor(local.folders, (f) => `${f.id}:${f.position}:${localFolderHashes[f.id]}`),
-    t: hashMapFor(local.todos, (t) => `${t.id}:${t.position}:${localTodoHashes[t.id]}`),
-    n: hashMapFor(local.notes, (n) => `${n.id}:${localNoteHashes[n.id]}`),
-    s: localSettingsHash,
-  });
-  const afterCmpHash = await hashObj({
-    d: hashMapFor(safeDoc.dials, (d) => `${d.id}:${d.position}:${d.folderId ?? ''}`),
-    f: hashMapFor(safeDoc.folders, (f) => `${f.id}:${f.position}`),
-    t: hashMapFor(safeDoc.todos, (t) => `${t.id}:${t.position}`),
-    n: hashMapFor(safeDoc.notes, (n) => `${n.id}:${n.updatedAt}`),
-    s: await hashObj(syncSettingsShape(safeDoc.settings)),
-  });
+  // C-15: remove dead mismatched hash comparison; rely on exact structural/report checks.
   const afterCitiesHash = await hashObj(safeDoc.weatherCities);
   const changed =
     report.added > 0 ||
@@ -726,13 +707,11 @@ export async function mergeDocuments(
     report.deleted > 0 ||
     localCitiesHash !== afterCitiesHash ||
     canonicalStringify(localOrderKeys) !== canonicalStringify(ensureOrderKeys(safeDoc, finalOrderKeys)) ||
-    localCmpHash !== afterCmpHash && (
-      local.dials.length !== safeDoc.dials.length ||
-      local.folders.length !== safeDoc.folders.length ||
-      local.todos.length !== safeDoc.todos.length ||
-      local.notes.length !== safeDoc.notes.length ||
-      localSettingsHash !== await hashObj(syncSettingsShape(safeDoc.settings))
-    );
+    local.dials.length !== safeDoc.dials.length ||
+    local.folders.length !== safeDoc.folders.length ||
+    local.todos.length !== safeDoc.todos.length ||
+    local.notes.length !== safeDoc.notes.length ||
+    localSettingsHash !== await hashObj(syncSettingsShape(safeDoc.settings));
 
   return {
     doc: safeDoc,

@@ -52,7 +52,7 @@ function ensureSyncCoordinator(): Promise<SyncCoordinator> {
   syncCoordinatorPromise = Promise.all([
     import('./sync/coordinator'),
     import('./sync/state'),
-  ]).then(([{ createSyncCoordinator }, { loadSyncState }]) => {
+  ]).then(async ([{ createSyncCoordinator }, { loadSyncState }]) => {
     const coord = createSyncCoordinator({
       getDoc: () => store.get(),
       replaceDoc: async (doc) => {
@@ -81,8 +81,9 @@ function ensureSyncCoordinator(): Promise<SyncCoordinator> {
         });
       },
     });
+    // C-09: warm cachedSyncEnabled before resolving so early mutations trigger auto-sync.
+    await loadSyncState().catch(() => undefined);
     syncCoordinator = coord;
-    void loadSyncState().catch(() => undefined);
     return coord;
   }).catch((err) => {
     syncCoordinatorPromise = null;
@@ -150,9 +151,19 @@ function mutate(fn: (doc: Doc) => void, message?: string, options?: SaveOptions)
   return bootGate
     .then(() => store.save(fn, options))
     .then(() => {
-      syncCoordinator?.clearPendingUndo();
       rerender();
-      syncCoordinator?.scheduleAutoSync();
+      // C-09: do not drop auto-sync for mutations occurring before afterPaint finishes.
+      if (syncCoordinator) {
+        syncCoordinator.clearPendingUndo();
+        syncCoordinator.scheduleAutoSync();
+      } else {
+        void ensureSyncCoordinator()
+          .then((c) => {
+            c.clearPendingUndo();
+            c.scheduleAutoSync();
+          })
+          .catch(() => undefined);
+      }
       if (message) void import('./ui/dom').then(({ toast }) => toast(message));
     })
     .catch((err) => {
@@ -826,8 +837,12 @@ function scheduleBootSnapshot(): void {
     const doc = store.get();
     const hints = faviconHints();
     const existing = bootSnapshot;
+    const hasRedundantThumb = Boolean(
+      existing?.doc.dials.some((d) => typeof d.iconData === 'string' && d.iconData.length > 0 && typeof d.iconThumb === 'string' && d.iconThumb.length > 0),
+    );
     if (
       existing &&
+      !hasRedundantThumb &&
       existing.doc.revision === doc.revision &&
       JSON.stringify(existing.iconHints ?? {}) === JSON.stringify(hints)
     ) {

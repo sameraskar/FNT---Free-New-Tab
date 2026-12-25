@@ -631,7 +631,7 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
   height: 15px;
   padding: 0 4px;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--accent-btn);
   color: #fff;
   font-size: 9px;
   font-weight: 700;

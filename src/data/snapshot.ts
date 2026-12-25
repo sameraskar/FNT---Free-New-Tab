@@ -82,6 +82,11 @@ export function isSnapshotValid(raw: unknown): raw is BootSnapshot {
   return true;
 }
 
+/** Returns true when a raw snapshot string is present and fits the boot size cap. */
+export function isSnapshotCompact(rawText: string | null): boolean {
+  return rawText !== null && rawText.length <= SNAPSHOT_MAX_CHARS;
+}
+
 export function readBootSnapshot(): { doc: Doc; iconHints: Record<string, string | null> } | null {
   const s = storage();
   if (!s) return null;
@@ -89,6 +94,11 @@ export function readBootSnapshot(): { doc: Doc; iconHints: Record<string, string
   try {
     const text = s.getItem(SNAPSHOT_KEY);
     if (!text) return null;
+    // C-10: purge oversized pre-cap snapshots immediately so boot stops parsing them synchronously.
+    if (!isSnapshotCompact(text)) {
+      s.removeItem(SNAPSHOT_KEY);
+      return null;
+    }
     parsed = JSON.parse(text);
   } catch {
     return null;

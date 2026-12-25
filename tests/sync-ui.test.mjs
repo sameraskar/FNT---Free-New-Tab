@@ -1188,3 +1188,92 @@ test('K3: lastKeyVerifier never persists when rememberKey is false and Forget ke
     assert.equal(got[SYNC_STATE_KEY].lastKeyVerifier, null, 'Forget key clears lastKeyVerifier');
   });
 });
+
+test('C-07: offline Firefox manual export with rememberKey false requires double-entry confirmation and optional file verification', async () => {
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { SYNC_KEY_STORAGE_KEY, SYNC_STATE_KEY, saveSyncState } = await import('../.test-build/sync/state.js');
+  const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
+
+  const realPass = 'c07-real-firefox-passphrase!';
+  const typoPass = 'c07-real-firefox-passphrasX!';
+  const key = await deriveMasterKey(realPass);
+  const existingEnv = await packSyncEnvelope(createDefaultDoc(false), createEmptySyncState(), key);
+
+  await withSyncUiEnv({ isFirefox: true, grantOrigin: false }, null, async () => {
+    // Remember off: lastKeyVerifier must remain null (K3), session key cleared (restart simulation).
+    await saveSyncState({
+      ...createEmptySyncState(),
+      lastGeneration: 1,
+      lastVaultSalt: key.vaultSalt,
+      lastKdfIterations: key.iterations,
+      rememberKey: false,
+      lastKeyVerifier: null,
+    });
+    const rawState = (await globalThis.chrome.storage.local.get(SYNC_STATE_KEY))[SYNC_STATE_KEY];
+    assert.equal(rawState.lastKeyVerifier, null, 'K3: no verifier stored when rememberKey is false');
+    await globalThis.chrome.storage.local.remove(SYNC_KEY_STORAGE_KEY);
+    await globalThis.chrome.storage.session?.remove?.(SYNC_KEY_STORAGE_KEY);
+
+    let downloads = 0;
+    const origClick = window.HTMLAnchorElement.prototype.click;
+    window.HTMLAnchorElement.prototype.click = function clickSpy() { downloads += 1; };
+    try {
+      let doc = createDefaultDoc(false);
+      const section = buildSyncSection({
+        getDoc: () => doc,
+        replaceDoc: async (next) => { doc = next; return true; },
+        rerenderAll: () => undefined,
+      });
+      document.body.append(section);
+
+      const exportBtn = await waitFor(
+        () => [...section.querySelectorAll('button')].find((b) => /Export sync file/i.test(b.textContent ?? '')),
+        2000,
+        'manual export button',
+      );
+      exportBtn.click();
+
+      const confirmInput = await waitFor(
+        () => document.querySelector('[data-role="unlock-confirm"]'),
+        2000,
+        'repeat passphrase confirm field',
+      );
+      const passInput = document.querySelector('input[aria-label="Sync passphrase"]');
+      const unlockBtn = [...document.querySelectorAll('.dialog button')].find((b) => b.textContent === 'Unlock');
+      passInput.value = realPass;
+      confirmInput.value = typoPass;
+      unlockBtn.click();
+
+      await waitFor(
+        () => /do not match/i.test(document.querySelector('.dialog .error')?.textContent ?? ''),
+        2000,
+        'mismatch error',
+      );
+      assert.equal(downloads, 0, 'typo export blocked');
+
+      // Optional file verification rejects a wrong passphrase even when typed identically twice.
+      const verifyInput = document.querySelector('[data-role="unlock-verify-file"]');
+      assert.ok(verifyInput, 'optional sync file verifier input rendered');
+      Object.defineProperty(verifyInput, 'files', {
+        configurable: true,
+        value: [{ name: 'sync.json', text: async () => existingEnv.envelopeText }],
+      });
+      verifyInput.dispatchEvent(new window.Event('change', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 20));
+      passInput.value = typoPass;
+      confirmInput.value = typoPass;
+      unlockBtn.click();
+
+      await waitFor(
+        () => /wrong passphrase/i.test(document.querySelector('.dialog .error')?.textContent ?? ''),
+        3000,
+        'file verify wrong passphrase error',
+      );
+      assert.equal(downloads, 0, 'wrong passphrase export blocked by file verification');
+      document.querySelector('.dialog button')?.click();
+    } finally {
+      window.HTMLAnchorElement.prototype.click = origClick;
+    }
+  });
+});
