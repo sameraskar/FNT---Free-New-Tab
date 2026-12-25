@@ -644,3 +644,47 @@ test('M5: WebDAV mirror clears stale lastEtag when PUT returns 204 No Content wi
   await coord.runFileSync(key, 'file');
   assert.equal(status412Count, 0, 'follow-up mirror syncs avoid spurious 412 errors');
 });
+
+test('C-04: failed outbound WebDAV PUT (412) leaves local doc, state.base and pendingUndo untouched with zero undo callbacks', async () => {
+  const key = await deriveMasterKey('c04-webdav-412-passphrase!');
+  const baseDoc = createDefaultDoc(false);
+  baseDoc.dials = [];
+  addDial(baseDoc, 'https://base.example/', 'Base');
+
+  const remoteDoc = structuredClone(baseDoc);
+  addDial(remoteDoc, 'https://remote.example/', 'RemoteNew');
+  const remotePacked = await packSyncEnvelope(remoteDoc, createEmptySyncState(), key);
+
+  let doc = structuredClone(baseDoc);
+  addDial(doc, 'https://local.example/', 'LocalNew');
+  const preSyncDoc = structuredClone(doc);
+
+  let state = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav' };
+  let replaceCalls = 0;
+  let undoCalls = 0;
+  const fetchImpl = async (_u, init = {}) => {
+    const m = (init.method ?? 'GET').toUpperCase();
+    if (m === 'GET') {
+      return new Response(remotePacked.envelopeText, { status: 200, headers: { ETag: '"etag-1"' } });
+    }
+    return new Response('', { status: 412 });
+  };
+  const coord = createSyncCoordinator({
+    getDoc: () => doc,
+    replaceDoc: async (next) => { replaceCalls += 1; doc = next; return true; },
+    onUndoAvailable: () => { undoCalls += 1; },
+    loadState: async () => state,
+    saveState: async (next) => { state = next; },
+    getKeyMaterial: async () => key,
+    getWebDavConfig: async () => ({ url: 'https://dav.example.com/s.json', username: 'u', appPassword: 'p' }),
+    fetchImpl,
+  });
+
+  const res = await coord.runWebDavSync(key);
+  assert.equal(res.ok, false);
+  assert.equal(replaceCalls, 0, 'replaceDoc must not run when PUT fails with 412');
+  assert.equal(undoCalls, 0, 'onUndoAvailable must not fire when PUT fails with 412');
+  assert.equal(coord.canUndo(), false, 'pendingUndo must stay empty on failed PUT');
+  assert.deepEqual(doc.dials, preSyncDoc.dials, 'local doc dials remain untouched');
+  assert.equal(state.base, null, 'state.base remains unchanged');
+});

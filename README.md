@@ -113,11 +113,11 @@ When both routes are enabled, one route is designated primary and performs the m
 
 ## Network calls the extension can make
 
-This is the complete list. Nothing else is contacted, ever.
+This is the complete list. A fresh install makes zero network requests on first open (starter dials use local letter tiles). Nothing else is contacted, ever.
 
 1. **Open-Meteo, weather only, and only after you add a city.** `geocoding-api.open-meteo.com` for city search and `api.open-meteo.com` for the forecast. Results are cached for 30 minutes. There is no geolocation, no weather request before you add a city, and no API key.
-2. **Favicon and apple-touch-icon probing.** For a dial you added, the page tries `/favicon.ico`, `/apple-touch-icon.png` and `/apple-touch-icon-precomposed.png` on that dial's own origin, loaded as images. In Chromium-based browsers it then falls back to the browser's own favicon cache; Firefox has no such endpoint and skips that step. If nothing resolves, the dial shows a letter tile. A dial's HTML is never fetched, so there are no CORS errors.
-3. **Icon downloads during a backup import.** If you choose a legacy backup and leave the icon option ticked, the icon images whose links are written inside that file you selected are downloaded once and stored locally. Nothing is fetched in the background or on a schedule, and imported backups are never used to contact a vendor service.
+2. **Favicon and apple-touch-icon probing.** For a dial you added in site icon mode, the page tries `/favicon.ico`, `/apple-touch-icon.png` and `/apple-touch-icon-precomposed.png` on that dial's own origin, loaded as images. In Chromium-based browsers it then falls back to the browser's own favicon cache; Firefox has no such endpoint and skips that step. If nothing resolves, the dial shows a letter tile. A dial's HTML is never fetched, so there are no CORS errors.
+3. **Icon downloads during a backup import or Refresh icons.** If you choose a legacy backup and leave the icon option ticked, or click Refresh icons, icon images linked in that file or from your dials are downloaded and stored locally. Nothing is fetched on a fresh install or in the background, and no vendor icon service is contacted.
 4. **Optional WebDAV sync (Route 2 only).** If you explicitly enable Route 2 and grant permission for that origin, Free New Tab sends GET and PUT requests carrying only the encrypted sync envelope to the single WebDAV URL you entered.
 
 No analytics, no telemetry, no remote code, no CDN, no web fonts.

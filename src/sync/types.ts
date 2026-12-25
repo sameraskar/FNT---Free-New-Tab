@@ -79,6 +79,8 @@ export interface SyncBaseSnapshot {
   notes: Record<string, string>;
   orderKeys: SyncOrderKeys;
   settingsHash: string;
+  settingsFields?: Record<string, string>;
+  customEngines?: Record<string, string>;
   weatherCitiesHash?: string;
   weatherCities?: Record<string, string>;
 }

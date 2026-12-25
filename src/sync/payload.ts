@@ -261,6 +261,7 @@ export async function buildSyncPayload(
   clone.settings.wallpaper.storedKeys = [];
   clone.settings.wallpaper.storedAvgColors = {};
   clone.settings.wallpaper.lastRotatedAt = null;
+  delete clone.settings.wallpaper.avgColor;
   clone.settings.lastExportAt = null;
 
   const orderKeys = ensureOrderKeys(doc, existingOrderKeys);

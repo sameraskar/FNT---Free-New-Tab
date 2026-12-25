@@ -46,15 +46,35 @@ function hashMapFor<T extends { id: string }>(items: ReadonlyArray<T>, syncFn: (
   return out;
 }
 
+const SYNCED_SETTING_KEYS: ReadonlyArray<keyof Settings> = [
+  'columns',
+  'rows',
+  'iconSize',
+  'spacing',
+  'dialStyle',
+  'showLabels',
+  'roundedIcons',
+  'hoverGlow',
+  'hoverGlowColor',
+  'sidebarMode',
+  'showSearch',
+  'searchEngineId',
+  'temperatureUnit',
+  'theme',
+  'focusMode',
+  'weekStart',
+  'todoSort',
+  'todoCompletedCollapsed',
+];
+
 function syncSettingsShape(settings: Settings): Record<string, unknown> {
   const copy = structuredClone(settings) as unknown as Record<string, unknown>;
-  const wp = (copy.wallpaper ?? {}) as Record<string, unknown>;
-  delete wp.imageKey;
-  delete wp.storedKeys;
-  delete wp.storedAvgColors;
-  delete wp.lastRotatedAt;
-  if (wp.mode === 'image') wp.mode = 'preset';
+  // C-03: keep all wallpaper settings strictly device-local (matching PRIVACY.md and UI copy).
+  delete copy.wallpaper;
+  delete copy.dailyWallpaper;
+  delete copy.randomWallpaper;
   delete copy.lastExportAt;
+  delete copy.onboardingCompleted;
   return copy;
 }
 
@@ -74,6 +94,14 @@ export async function computeBaseSnapshot(
   for (const n of doc.notes) notes[n.id] = await hashObj(n);
   const weatherCities: Record<string, string> = {};
   for (const c of doc.weatherCities) weatherCities[c.id] = await hashObj(c);
+  const settingsFields: Record<string, string> = {};
+  for (const key of SYNCED_SETTING_KEYS) {
+    settingsFields[key] = await hashObj(doc.settings[key] ?? null);
+  }
+  const customEngines: Record<string, string> = {};
+  for (const eng of doc.settings.customEngines ?? []) {
+    customEngines[eng.id] = await hashObj(eng);
+  }
   return {
     generation,
     dials,
@@ -82,6 +110,8 @@ export async function computeBaseSnapshot(
     notes,
     orderKeys: ensureOrderKeys(doc, orderKeys),
     settingsHash: await hashObj(syncSettingsShape(doc.settings)),
+    settingsFields,
+    customEngines,
     weatherCitiesHash: await hashObj(doc.weatherCities),
     weatherCities,
   };
@@ -457,39 +487,148 @@ export async function mergeDocuments(
   );
   mergedNotes.items.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
 
-  // Merge settings while preserving device-local wallpaper blobs and lastExportAt.
+  // C-03: per-setting 3-way merge while keeping wallpaper and device-local fields untouched.
   const localSettingsHash = await hashObj(syncSettingsShape(local.settings));
   const remoteSettingsHash = await hashObj(syncSettingsShape(remote.settings));
   const localDocTs = Date.parse(local.updatedAt) || 0;
   const remoteDocTs = Date.parse(remote.updatedAt) || 0;
 
-  let mergedSettings: Settings = structuredClone(local.settings);
-  const settingsChangedLocal = base ? localSettingsHash !== base.settingsHash : true;
-  const settingsChangedRemote = base ? remoteSettingsHash !== base.settingsHash : true;
+  const mergedSettings: Settings = structuredClone(local.settings);
+  let settingsChanged = false;
+  const baseFields = base?.settingsFields;
+  const wholeBlobFallback = base !== null && !baseFields;
+  const blobLocalChanged = base ? localSettingsHash !== base.settingsHash : true;
+  const blobRemoteChanged = base ? remoteSettingsHash !== base.settingsHash : true;
 
-  if (localSettingsHash !== remoteSettingsHash) {
-    const takeRemote =
-      (settingsChangedRemote && !settingsChangedLocal) ||
-      (settingsChangedRemote && settingsChangedLocal && remoteDocTs > localDocTs);
+  for (const key of SYNCED_SETTING_KEYS) {
+    const lVal = local.settings[key] ?? null;
+    const rVal = remote.settings[key] ?? null;
+    const lHash = await hashObj(lVal);
+    const rHash = await hashObj(rVal);
+    if (lHash === rHash) continue;
+
+    let takeRemote: boolean;
+    let isConflict = false;
+    if (baseFields && key in baseFields) {
+      const bHash = baseFields[key];
+      const lChanged = lHash !== bHash;
+      const rChanged = rHash !== bHash;
+      if (rChanged && !lChanged) {
+        takeRemote = true;
+      } else if (lChanged && !rChanged) {
+        takeRemote = false;
+      } else {
+        isConflict = true;
+        takeRemote = remoteDocTs > localDocTs;
+      }
+    } else if (wholeBlobFallback) {
+      if (blobRemoteChanged && !blobLocalChanged) {
+        takeRemote = true;
+      } else if (blobLocalChanged && !blobRemoteChanged) {
+        takeRemote = false;
+      } else {
+        isConflict = true;
+        takeRemote = remoteDocTs > localDocTs;
+      }
+    } else {
+      isConflict = true;
+      takeRemote = remoteDocTs > localDocTs;
+    }
+
     if (takeRemote) {
-      mergedSettings = {
-        ...structuredClone(remote.settings),
-        lastExportAt: local.settings.lastExportAt,
-        wallpaper: {
-          ...structuredClone(remote.settings.wallpaper),
-          mode: local.settings.wallpaper.mode === 'image' ? 'image' : remote.settings.wallpaper.mode,
-          imageKey: local.settings.wallpaper.imageKey,
-          storedKeys: local.settings.wallpaper.storedKeys ?? [],
-          storedAvgColors: local.settings.wallpaper.storedAvgColors ?? {},
-          lastRotatedAt: local.settings.wallpaper.lastRotatedAt ?? null,
-          avgColor: local.settings.wallpaper.mode === 'image'
-            ? local.settings.wallpaper.avgColor
-            : remote.settings.wallpaper.avgColor,
-        },
-      };
-      report.updated += 1;
+      (mergedSettings as unknown as Record<string, unknown>)[key] = structuredClone(remote.settings[key]);
+      settingsChanged = true;
+    }
+    if (isConflict) {
+      if (takeRemote) report.conflictsKeptRemote += 1;
+      else report.conflictsKeptLocal += 1;
+      report.conflicts.push({
+        kind: 'settings',
+        id: key,
+        label: key,
+        kept: takeRemote ? 'remote' : 'local',
+        localUpdatedAt: localDocTs,
+        remoteUpdatedAt: remoteDocTs,
+        reason: takeRemote
+          ? 'Setting edited on both devices; kept newer remote value.'
+          : 'Setting edited on both devices; kept local value.',
+      });
     }
   }
+
+  // Merge customEngines per engine id so concurrent additions on two browsers both survive.
+  const baseEngines = base?.customEngines;
+  const localEngineById = new Map((local.settings.customEngines ?? []).map((e) => [e.id, e]));
+  const remoteEngineById = new Map((remote.settings.customEngines ?? []).map((e) => [e.id, e]));
+  const engineIds = new Set<string>([...localEngineById.keys(), ...remoteEngineById.keys()]);
+  const mergedEngines: Settings['customEngines'] = [];
+  for (const id of engineIds) {
+    const l = localEngineById.get(id);
+    const r = remoteEngineById.get(id);
+    if (l && r) {
+      const lHash = await hashObj(l);
+      const rHash = await hashObj(r);
+      if (lHash === rHash) {
+        mergedEngines.push(structuredClone(l));
+        continue;
+      }
+      const bHash = baseEngines?.[id];
+      let takeRemote: boolean;
+      let isConflict = false;
+      if (bHash !== undefined) {
+        const lChanged = lHash !== bHash;
+        const rChanged = rHash !== bHash;
+        if (rChanged && !lChanged) takeRemote = true;
+        else if (lChanged && !rChanged) takeRemote = false;
+        else {
+          isConflict = true;
+          takeRemote = remoteDocTs > localDocTs;
+        }
+      } else {
+        isConflict = true;
+        takeRemote = remoteDocTs > localDocTs;
+      }
+      mergedEngines.push(structuredClone(takeRemote ? r : l));
+      if (takeRemote) settingsChanged = true;
+      if (isConflict) {
+        if (takeRemote) report.conflictsKeptRemote += 1;
+        else report.conflictsKeptLocal += 1;
+        report.conflicts.push({
+          kind: 'settings',
+          id: `customEngine:${id}`,
+          label: (takeRemote ? r : l).name || id,
+          kept: takeRemote ? 'remote' : 'local',
+          localUpdatedAt: localDocTs,
+          remoteUpdatedAt: remoteDocTs,
+          reason: takeRemote
+            ? 'Custom search engine edited on both devices; kept newer remote version.'
+            : 'Custom search engine edited on both devices; kept local version.',
+        });
+      }
+      continue;
+    }
+    if (l && !r) {
+      if (baseEngines && id in baseEngines) {
+        const lHash = await hashObj(l);
+        if (lHash === baseEngines[id]) {
+          settingsChanged = true;
+          continue;
+        }
+      }
+      mergedEngines.push(structuredClone(l));
+      continue;
+    }
+    if (!l && r) {
+      if (baseEngines && id in baseEngines) {
+        const rHash = await hashObj(r);
+        if (rHash === baseEngines[id]) continue;
+      }
+      mergedEngines.push(structuredClone(r));
+      settingsChanged = true;
+    }
+  }
+  mergedSettings.customEngines = mergedEngines;
+  if (settingsChanged) report.updated += 1;
 
   // Base-aware 3-way merge of weather cities so deletions sync and do not resurrect.
   const localCitiesHash = await hashObj(local.weatherCities);

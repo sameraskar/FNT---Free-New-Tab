@@ -238,4 +238,16 @@ test('P6: a thumbnail that failed once is skipped on later boots until its icon 
   const retried = await missingThumbs(doc.dials, async () => data('fresh-thumb'), new Set([failedKey]));
   assert.ok(retried.thumbs.has(failedId), 'the changed icon is retried despite the old skip key');
 });
+
+test('C-05: fresh install starter dials use local letter tiles and emit zero external image requests', async () => {
+  useThisDom();
+  const doc = createDefaultDoc();
+  assert.ok(doc.dials.length > 0);
+  assert.ok(doc.dials.every((d) => d.iconType === 'letter'), 'every starter dial uses letter iconType');
+  const grid = document.getElementById('grid');
+  renderGrid(grid, ctx({ doc }));
+  await new Promise((r) => setTimeout(r, 20));
+  const externalImgs = [...grid.querySelectorAll('img')].filter((img) => /^https?:/i.test(img.getAttribute('src') ?? ''));
+  assert.equal(externalImgs.length, 0, 'zero external http(s) image requests on fresh install render');
+});
 });

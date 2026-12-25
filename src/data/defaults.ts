@@ -64,7 +64,7 @@ export function makeStarterDials(): Dial[] {
     url: s.url,
     folderId: null,
     position: i,
-    iconType: 'favicon' as const,
+    iconType: 'letter' as const,
     color: letterColor(s.title),
     createdAt: now,
     updatedAt: now,

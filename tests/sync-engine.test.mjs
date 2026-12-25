@@ -1038,3 +1038,64 @@ test('C-02: 44-dial oversized 1.0.8 icons preserve iconData across sync out, rem
   await runCase(true);
   await runCase(false);
 });
+
+test('C-03: per-setting merge preserves concurrent edits, merges custom engines, reports same-key conflicts, and keeps wallpaper device-local', async () => {
+  const { computeBaseSnapshot, mergeDocuments } = await import('../.test-build/sync/merge.js');
+
+  const baseDoc = createDefaultDoc(false);
+  baseDoc.settings.theme = 'dark';
+  baseDoc.settings.columns = 6;
+  baseDoc.settings.customEngines = [];
+  baseDoc.settings.wallpaper.mode = 'color';
+  baseDoc.settings.wallpaper.color = '#102030';
+  baseDoc.updatedAt = '2026-01-01T00:00:00.000Z';
+  const base = await computeBaseSnapshot(baseDoc, 1);
+
+  // Concurrent disjoint settings edits + disjoint custom engine additions.
+  const docA = structuredClone(baseDoc);
+  docA.settings.theme = 'light';
+  docA.settings.customEngines = [{ id: 'eng-kagi', name: 'Kagi', urlTemplate: 'https://kagi.com/search?q=%s' }];
+  docA.updatedAt = '2026-01-02T00:00:00.000Z';
+
+  const docB = structuredClone(baseDoc);
+  docB.settings.columns = 8;
+  docB.settings.customEngines = [{ id: 'eng-sp', name: 'Startpage', urlTemplate: 'https://startpage.com/sp/search?q=%s' }];
+  docB.updatedAt = '2026-01-03T00:00:00.000Z';
+
+  const mergedDisjoint = await mergeDocuments(docA, docB, base);
+  assert.equal(mergedDisjoint.doc.settings.theme, 'light', 'A theme edit preserved');
+  assert.equal(mergedDisjoint.doc.settings.columns, 8, 'B columns edit merged');
+  assert.equal(mergedDisjoint.doc.settings.customEngines.length, 2, 'both custom engines survive');
+  assert.ok(mergedDisjoint.doc.settings.customEngines.some((e) => e.id === 'eng-kagi'));
+  assert.ok(mergedDisjoint.doc.settings.customEngines.some((e) => e.id === 'eng-sp'));
+  assert.equal(mergedDisjoint.report.conflicts.length, 0, 'disjoint setting edits have zero conflicts');
+
+  // Same-key concurrent edit reports an explicit kind:'settings' conflict.
+  const docC = structuredClone(baseDoc);
+  docC.settings.theme = 'light';
+  docC.updatedAt = '2026-02-01T00:00:00.000Z';
+  const docD = structuredClone(baseDoc);
+  docD.settings.theme = 'system';
+  docD.updatedAt = '2026-02-02T00:00:00.000Z';
+  const mergedConflict = await mergeDocuments(docC, docD, base);
+  assert.equal(mergedConflict.doc.settings.theme, 'system', 'newer remote wins same-key edit');
+  assert.equal(mergedConflict.report.conflictsKeptRemote, 1);
+  assert.ok(
+    mergedConflict.report.conflicts.some((c) => c.kind === 'settings' && c.id === 'theme' && c.kept === 'remote'),
+    'settings conflict reported for theme',
+  );
+
+  // Local photo wallpaper on device A must never alter device B's solid wallpaper.
+  const photoA = structuredClone(baseDoc);
+  photoA.settings.wallpaper.mode = 'image';
+  photoA.settings.wallpaper.imageKey = 'photo-1';
+  photoA.settings.wallpaper.avgColor = '#224466';
+  photoA.updatedAt = '2026-03-01T00:00:00.000Z';
+  const solidB = structuredClone(baseDoc);
+  solidB.settings.wallpaper.mode = 'color';
+  solidB.settings.wallpaper.color = '#102030';
+  solidB.updatedAt = '2026-01-01T00:00:00.000Z';
+  const mergedWp = await mergeDocuments(solidB, photoA, base);
+  assert.equal(mergedWp.doc.settings.wallpaper.mode, 'color', 'wallpaper mode stays device-local');
+  assert.equal(mergedWp.doc.settings.wallpaper.color, '#102030', 'wallpaper color stays device-local');
+});

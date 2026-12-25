@@ -30,7 +30,7 @@ Features:
 - Backup export and import in the extension's own format, with optional passphrase encryption.
 - Import of your dials, notes and icons from Netscape HTML, Bonjourr JSON, CSV, JSON dial lists, or a legacy backup.
 
-Privacy in one line: with sync off, the only network requests are a weather lookup after you add a city, favicon image loads from sites you added, and icon downloads from a backup you chose to import. With sync on, only encrypted bytes leave your browser to your own folder or WebDAV server.
+Privacy in one line: a fresh install makes zero network requests on first open (starter dials use local letter tiles). With sync off, requests happen only after you act: weather lookups after you add a city, favicon loads from sites you add in site icon mode, and icon downloads from a backup you import or when you click Refresh icons. With sync on, only encrypted bytes leave your browser to your own folder or WebDAV server.
 
 Your data is yours. Export it at any time from Settings.
 

@@ -541,3 +541,46 @@ test('C-01: Firefox manual import does not poison ancestor base with unexported 
   assert.equal(ffC.getDoc().dials.some((d) => d.id === edgeC.e1.id), false, 'control: genuine remote delete propagated');
   assert.ok(ffC.getDoc().dials.some((d) => d.id === ffC.ids.ffDial), 'control: ffDial still survives');
 });
+
+test('C-04: failed outbound file write leaves local doc, state.base and pendingUndo untouched with zero undo callbacks', async () => {
+  const key = await getKey();
+  const baseDoc = createDefaultDoc(false);
+  baseDoc.dials = [];
+  addDial(baseDoc, 'https://base.example/', 'Base');
+
+  const remoteDoc = structuredClone(baseDoc);
+  addDial(remoteDoc, 'https://remote.example/', 'RemoteNew');
+  const remotePacked = await packSyncEnvelope(remoteDoc, createEmptySyncState(), key);
+
+  let doc = structuredClone(baseDoc);
+  addDial(doc, 'https://local.example/', 'LocalNew');
+  const preSyncDoc = structuredClone(doc);
+
+  let state = { ...createEmptySyncState(), fileEnabled: true, primaryRoute: 'file' };
+  let replaceCalls = 0;
+  let undoCalls = 0;
+  const failingHandle = {
+    name: 'free-new-tab-sync.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return new File([remotePacked.envelopeText], 'free-new-tab-sync.json', { type: 'application/json' }); },
+    async createWritable() { throw new Error('Disk full'); },
+  };
+  const coord = createSyncCoordinator({
+    getDoc: () => doc,
+    replaceDoc: async (next) => { replaceCalls += 1; doc = next; return true; },
+    onUndoAvailable: () => { undoCalls += 1; },
+    getHandle: async () => failingHandle,
+    loadState: async () => state,
+    saveState: async (next) => { state = next; },
+    getKeyMaterial: async () => key,
+  });
+
+  const res = await coord.runFileSync(key, 'file');
+  assert.equal(res.ok, false);
+  assert.equal(replaceCalls, 0, 'replaceDoc must not run when file write fails');
+  assert.equal(undoCalls, 0, 'onUndoAvailable must not fire when file write fails');
+  assert.equal(coord.canUndo(), false, 'pendingUndo must stay empty on failed file write');
+  assert.deepEqual(doc.dials, preSyncDoc.dials, 'local doc dials remain untouched');
+  assert.equal(state.base, null, 'state.base remains unchanged');
+});

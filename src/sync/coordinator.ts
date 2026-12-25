@@ -426,30 +426,32 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           mergedRemoteAncestors = mergeAncestorHashes([applied.envelopeHash], applied.remoteAncestors);
           nextDoc = applied.doc;
           nextState = structuredClone(applied.nextState);
-          if (changed) {
-            const preMerge = structuredClone(localDoc);
-            const saved = await deps.replaceDoc(nextDoc);
-            if (!saved) {
-              const msg = 'Could not save the merged document locally.';
-              await updateStatus(state, {
-                route: routeLabel,
-                needsReconnect: false,
-                backupState: backupStateWhenPrimaryFailed(state, 'file'),
-                result: msg,
-              });
-              return { ok: false, code: 'error', message: msg };
-            }
-            const afterDoc = deps.getDoc();
-            pendingUndo = {
-              preMergeDoc: structuredClone(preMerge),
-              postMergeRevision: afterDoc.revision,
-              postMergeHash: docUndoFingerprint(afterDoc),
-              at: new Date(now).toISOString(),
-            };
-            deps.onUndoAvailable?.(preMerge, report);
-          }
-          // Fast-forward only when local had no edits AND the remote envelope is a proven descendant.
+          // C-04: fast-forward (no outbound write) may commit locally right away.
+          // Outbound write branches defer replaceDoc, pendingUndo and onUndoAvailable
+          // until after writeSyncFileAtomic succeeds.
           if (!localDirty && !check.divergedSameGeneration && !appliedDiverged) {
+            if (changed) {
+              const preMerge = structuredClone(localDoc);
+              const saved = await deps.replaceDoc(nextDoc);
+              if (!saved) {
+                const msg = 'Could not save the merged document locally.';
+                await updateStatus(state, {
+                  route: routeLabel,
+                  needsReconnect: false,
+                  backupState: backupStateWhenPrimaryFailed(state, 'file'),
+                  result: msg,
+                });
+                return { ok: false, code: 'error', message: msg };
+              }
+              const afterDoc = deps.getDoc();
+              pendingUndo = {
+                preMergeDoc: structuredClone(preMerge),
+                postMergeRevision: afterDoc.revision,
+                postMergeHash: docUndoFingerprint(afterDoc),
+                at: new Date(now).toISOString(),
+              };
+              deps.onUndoAvailable?.(preMerge, report);
+            }
             nextState.previousBase = state.base;
             nextState.lastVaultSalt = key.vaultSalt;
             nextState.lastKdfIterations = key.iterations;
@@ -485,6 +487,29 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       );
       await writeSyncFileAtomic(handle, packed.envelopeText);
       const envHash = await sha256Hex(packed.envelopeText);
+      // C-04: commit merged doc and offer Undo only after outbound write succeeds.
+      if (changed && report) {
+        const preMerge = structuredClone(localDoc);
+        const saved = await deps.replaceDoc(nextDoc);
+        if (!saved) {
+          const msg = 'Synced file was updated, but could not save the merged document locally.';
+          await updateStatus(state, {
+            route: routeLabel,
+            needsReconnect: false,
+            backupState: backupStateWhenPrimaryFailed(state, 'file'),
+            result: msg,
+          });
+          return { ok: false, code: 'error', message: msg };
+        }
+        const afterDoc = deps.getDoc();
+        pendingUndo = {
+          preMergeDoc: structuredClone(preMerge),
+          postMergeRevision: afterDoc.revision,
+          postMergeHash: docUndoFingerprint(afterDoc),
+          at: new Date(now).toISOString(),
+        };
+        deps.onUndoAvailable?.(preMerge, report);
+      }
       nextState.previousBase = nextPreviousBase(state, packed.generation);
       nextState.lastGeneration = packed.generation;
       nextState.lastEnvelopeHash = envHash;
@@ -738,28 +763,31 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           mergedRemoteAncestors = mergeAncestorHashes([applied.envelopeHash], applied.remoteAncestors);
           nextDoc = applied.doc;
           nextState = structuredClone(applied.nextState);
-          if (changed) {
-            const preMerge = structuredClone(localDoc);
-            const saved = await deps.replaceDoc(nextDoc);
-            if (!saved) {
-              const msg = 'Could not save the merged document locally.';
-              await updateStatus(state, {
-                route: 'webdav',
-                backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
-                result: msg,
-              });
-              return { ok: false, code: 'error', message: msg };
-            }
-            const afterDoc = deps.getDoc();
-            pendingUndo = {
-              preMergeDoc: structuredClone(preMerge),
-              postMergeRevision: afterDoc.revision,
-              postMergeHash: docUndoFingerprint(afterDoc),
-              at: new Date(now).toISOString(),
-            };
-            deps.onUndoAvailable?.(preMerge, report);
-          }
+          // C-04: fast-forward (no outbound write) may commit locally right away.
+          // Outbound write branches defer replaceDoc, pendingUndo and onUndoAvailable
+          // until after webdavPut succeeds.
           if (!localDirty && !divergedSameGen && !appliedDiverged) {
+            if (changed) {
+              const preMerge = structuredClone(localDoc);
+              const saved = await deps.replaceDoc(nextDoc);
+              if (!saved) {
+                const msg = 'Could not save the merged document locally.';
+                await updateStatus(state, {
+                  route: 'webdav',
+                  backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
+                  result: msg,
+                });
+                return { ok: false, code: 'error', message: msg };
+              }
+              const afterDoc = deps.getDoc();
+              pendingUndo = {
+                preMergeDoc: structuredClone(preMerge),
+                postMergeRevision: afterDoc.revision,
+                postMergeHash: docUndoFingerprint(afterDoc),
+                at: new Date(now).toISOString(),
+              };
+              deps.onUndoAvailable?.(preMerge, report);
+            }
             nextState.previousBase = state.base;
             nextState.lastVaultSalt = key.vaultSalt;
             nextState.lastKdfIterations = key.iterations;
@@ -805,6 +833,29 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           result: put.error,
         });
         return { ok: false, code: 'error', message: put.error };
+      }
+
+      // C-04: commit merged doc and offer Undo only after outbound PUT succeeds.
+      if (changed && report) {
+        const preMerge = structuredClone(localDoc);
+        const saved = await deps.replaceDoc(nextDoc);
+        if (!saved) {
+          const msg = 'Remote sync succeeded, but could not save the merged document locally.';
+          await updateStatus(state, {
+            route: 'webdav',
+            backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
+            result: msg,
+          });
+          return { ok: false, code: 'error', message: msg };
+        }
+        const afterDoc = deps.getDoc();
+        pendingUndo = {
+          preMergeDoc: structuredClone(preMerge),
+          postMergeRevision: afterDoc.revision,
+          postMergeHash: docUndoFingerprint(afterDoc),
+          at: new Date(now).toISOString(),
+        };
+        deps.onUndoAvailable?.(preMerge, report);
       }
 
       const envHash = await sha256Hex(packed.envelopeText);
