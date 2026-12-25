@@ -1022,39 +1022,223 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
 :root[data-theme="light"] {
   color-scheme: light;
   --bg: #f4f5f7;
-  --fg: #181c22;
-  --muted: rgba(24, 28, 34, 0.72);
-  --faint: rgba(24, 28, 34, 0.6);
-  --accent: #1d5fd1;
-  --accent-btn: #1d5fd1;
-  --accent-soft: rgba(29, 95, 209, 0.14);
-  --line: rgba(24, 28, 34, 0.14);
-  --line-strong: rgba(24, 28, 34, 0.26);
-  --surface: rgba(255, 255, 255, 0.86);
+  --fg: #111418;
+  --muted: #2c333d;
+  --faint: #4a5360;
+  --accent: #1a56c4;
+  --accent-btn: #1a56c4;
+  --accent-soft: rgba(26, 86, 196, 0.14);
+  --line: rgba(17, 20, 24, 0.16);
+  --line-strong: rgba(17, 20, 24, 0.3);
+  --surface: rgba(255, 255, 255, 0.9);
   --surface-solid: #ffffff;
+  --chrome-scrim: rgba(255, 255, 255, 0.8);
+  --chrome-scrim-hover: rgba(255, 255, 255, 0.94);
+  --chrome-border: rgba(17, 20, 24, 0.16);
   --shadow: 0 20px 50px rgba(15, 23, 42, 0.14);
 }
 :root[data-theme="light"] #wallpaper .wp-dim { background: #ffffff; }
-:root[data-theme="light"] .dial-label {
-  color: #181c22;
-  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.85);
+:root[data-theme="light"] .brand {
+  justify-self: start;
+  max-width: 100%;
+  padding: 5px 10px 5px 7px;
+  border-radius: 999px;
+  color: var(--fg);
+  background: var(--chrome-scrim);
+  border: 1px solid var(--chrome-border);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
 }
 :root[data-theme="light"] .brand-name {
-  color: var(--muted);
+  color: var(--fg);
   text-shadow: 0 1px 2px rgba(255, 255, 255, 0.85);
 }
-:root[data-theme="light"] .rail,
-:root[data-theme="light"] .panel {
-  background: rgba(255, 255, 255, 0.92);
+:root[data-theme="light"] .brand-name::before {
+  color: var(--muted);
 }
+:root[data-theme="light"] .topbar-actions .icon-btn,
+:root[data-theme="light"] .topbar-actions .btn-compact {
+  color: var(--fg);
+  background: var(--chrome-scrim);
+  border: 1px solid var(--chrome-border);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+}
+:root[data-theme="light"] .topbar-actions .icon-btn:hover,
+:root[data-theme="light"] .topbar-actions .btn-compact:hover {
+  color: var(--fg);
+  background: var(--chrome-scrim-hover);
+  border-color: var(--line-strong);
+}
+:root[data-theme="light"] .icon-btn { color: var(--fg); }
+:root[data-theme="light"] .icon-btn:hover {
+  color: var(--fg);
+  border-color: var(--line-strong);
+  background: rgba(17, 20, 24, 0.07);
+}
+:root[data-theme="light"] .btn {
+  color: var(--fg);
+  border-color: var(--line-strong);
+}
+:root[data-theme="light"] .btn:hover {
+  color: var(--fg);
+  background: rgba(17, 20, 24, 0.05);
+  border-color: rgba(17, 20, 24, 0.42);
+}
+:root[data-theme="light"] .btn-primary,
+:root[data-theme="light"] .btn-primary:hover {
+  color: #ffffff;
+  background: var(--accent-btn);
+  border-color: var(--accent-btn);
+}
+:root[data-theme="light"] .search {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--fg);
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.1);
+}
+:root[data-theme="light"] .search input { color: var(--fg); }
+:root[data-theme="light"] .search input::placeholder { color: var(--faint); }
+:root[data-theme="light"] .engine-btn { color: var(--fg); }
+:root[data-theme="light"] .engine-btn:hover {
+  background: rgba(17, 20, 24, 0.07);
+  color: var(--fg);
+}
+:root[data-theme="light"] .engine-menu button { color: var(--muted); }
+:root[data-theme="light"] .engine-menu button:hover,
+:root[data-theme="light"] .engine-menu button[aria-selected="true"] {
+  background: rgba(17, 20, 24, 0.07);
+  color: var(--fg);
+}
+:root[data-theme="light"] .dial:hover { background: rgba(17, 20, 24, 0.06); }
+:root[data-theme="light"] .dial:not(.dial-folder):not(.dial-add):hover { background: transparent; }
+:root[data-theme="light"] .dial-label {
+  color: var(--fg);
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.76);
+  text-shadow: 0 0 6px rgba(255, 255, 255, 0.95), 0 1px 2px rgba(255, 255, 255, 0.95);
+}
+:root[data-theme="light"] .folder-sheet .dial-label {
+  background: transparent;
+  text-shadow: none;
+}
+:root[data-theme="light"] .dial-tile,
+:root[data-theme="light"] .grid[data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add) .dial-tile,
+:root[data-theme="light"] .grid[data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add):hover .dial-tile {
+  background: var(--chrome-scrim);
+  border: 1px solid var(--chrome-border);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.08);
+}
+:root[data-theme="light"] .dial:not(.dial-folder):not(.dial-add) .dial-tile .letter {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--tile-color, #1a56c4) 18%, rgba(255, 255, 255, 0.88));
+  border: 1px solid color-mix(in srgb, var(--tile-color, #1a56c4) 38%, rgba(17, 20, 24, 0.16));
+}
+:root[data-theme="light"] .dial-folder .mini { background: rgba(17, 20, 24, 0.08); }
+:root[data-theme="light"] .dial-skeleton .dial-tile { background: rgba(17, 20, 24, 0.1); }
+:root[data-theme="light"] .dial-add { color: var(--fg); }
+:root[data-theme="light"] .dial-add .dial-tile {
+  background: var(--chrome-scrim);
+  border: 1.5px dashed var(--line-strong);
+  color: var(--fg);
+  backdrop-filter: blur(8px);
+}
+:root[data-theme="light"] .dial-add:hover .dial-tile {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--chrome-scrim-hover);
+}
+:root[data-theme="light"] .page-dot::before {
+  background: rgba(17, 20, 24, 0.5);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.8);
+}
+:root[data-theme="light"] .page-dot:hover::before { background: rgba(17, 20, 24, 0.8); }
+:root[data-theme="light"] .page-dot.is-active::before {
+  background: var(--fg);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.94);
+}
+:root[data-theme="light"] .rail {
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: -12px 0 32px rgba(15, 23, 42, 0.1);
+}
+:root[data-theme="light"] .panel {
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--fg);
+}
+:root[data-theme="light"] .rail-item { color: var(--fg); }
+:root[data-theme="light"] .rail-item:hover {
+  color: var(--fg);
+  background: rgba(17, 20, 24, 0.08);
+}
+:root[data-theme="light"] .rail-item[aria-current="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+:root[data-theme="light"] .rail-summon {
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid var(--line-strong);
+  color: var(--fg);
+  opacity: 0.88;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.14);
+}
+:root[data-theme="light"] .rail-summon:hover,
+:root[data-theme="light"] .rail-summon:focus-visible {
+  opacity: 1;
+  background: #ffffff;
+}
+:root[data-theme="light"] .rail-tip { color: var(--fg); }
 :root[data-theme="light"] .input,
 :root[data-theme="light"] .select,
 :root[data-theme="light"] .textarea {
-  background: rgba(24, 28, 34, 0.04);
+  background: rgba(17, 20, 24, 0.04);
+  color: var(--fg);
 }
+:root[data-theme="light"] .list-row,
+:root[data-theme="light"] .bm-folder,
 :root[data-theme="light"] .todo-row {
-  border-bottom-color: rgba(24, 28, 34, 0.08);
+  border-bottom-color: rgba(17, 20, 24, 0.08);
 }
+:root[data-theme="light"] .list-row:hover,
+:root[data-theme="light"] .bm-folder > summary:hover,
+:root[data-theme="light"] .mini-btn:hover,
+:root[data-theme="light"] .ctx-menu button:hover,
+:root[data-theme="light"] .todo-completed-toggle:hover {
+  background: rgba(17, 20, 24, 0.06);
+  color: var(--fg);
+}
+:root[data-theme="light"] .list-row span.row-icon {
+  background: rgba(17, 20, 24, 0.1) !important;
+}
+:root[data-theme="light"] .mini-btn { color: var(--muted); }
+:root[data-theme="light"] .toggle { background: rgba(17, 20, 24, 0.28); }
+:root[data-theme="light"] .toggle::after { box-shadow: 0 1px 2px rgba(17, 20, 24, 0.25); }
+:root[data-theme="light"] .style-option {
+  background: rgba(17, 20, 24, 0.03);
+  color: var(--fg);
+}
+:root[data-theme="light"] .style-swatch.style-boxed { background: rgba(17, 20, 24, 0.1); }
+:root[data-theme="light"] .settings-nudge,
+:root[data-theme="light"] .sync-status-line {
+  background: rgba(17, 20, 24, 0.03);
+  color: var(--muted);
+}
+:root[data-theme="light"] .sync-reconnect-bar {
+  border-color: rgba(168, 104, 0, 0.45);
+  background: rgba(245, 179, 66, 0.14);
+  color: var(--fg);
+}
+:root[data-theme="light"] .onboarding-card {
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--fg);
+}
+:root[data-theme="light"] .toast {
+  background: var(--surface-solid);
+  color: var(--fg);
+  border-color: var(--line-strong);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+}
+:root[data-theme="light"] .report-warn { color: #8a4b00; }
 :root[data-theme="light"] .todo-due-overdue {
   color: #9e1c1c;
   background: rgba(190, 35, 35, 0.12);

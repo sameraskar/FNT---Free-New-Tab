@@ -86,3 +86,146 @@ test('F-28: folder overlay traps context menu focus and confirms delete with kee
   assert.match(appSrc, /Move dials out/);
   assert.match(appSrc, /Delete dials too/);
 });
+
+function parseCssColor(value) {
+  const trimmed = value.trim();
+  if (trimmed.startsWith('#')) {
+    const [r, g, b] = hexToRgb(trimmed);
+    return { r, g, b, a: 1 };
+  }
+  const rgba = trimmed.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$/i);
+  if (!rgba) throw new Error(`Unsupported CSS color: ${value}`);
+  return {
+    r: Number(rgba[1]),
+    g: Number(rgba[2]),
+    b: Number(rgba[3]),
+    a: rgba[4] === undefined ? 1 : Number(rgba[4]),
+  };
+}
+
+function blendOver(fg, bg) {
+  const a = fg.a;
+  return {
+    r: Math.round(fg.r * a + bg.r * (1 - a)),
+    g: Math.round(fg.g * a + bg.g * (1 - a)),
+    b: Math.round(fg.b * a + bg.b * (1 - a)),
+    a: 1,
+  };
+}
+
+function contrastRgb(colorA, colorB) {
+  const l1 = relLum([colorA.r, colorA.g, colorA.b]);
+  const l2 = relLum([colorB.r, colorB.g, colorB.b]);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function isDarkForeground(cssColor) {
+  const c = parseCssColor(cssColor);
+  return c.a >= 0.85 && relLum([c.r, c.g, c.b]) < 0.15;
+}
+
+function readCustomProp(block, name) {
+  const match = block.match(new RegExp(`${name}:\\s*([^;]+);`));
+  return match ? match[1].trim() : null;
+}
+
+test('Light theme chrome surfaces and icons meet WCAG AA 4.5:1 on light and dark wallpapers, and dark theme tokens remain unchanged', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const darkRoot = css.slice(css.indexOf(':root {'), css.indexOf('}', css.indexOf(':root {')) + 1);
+  assert.equal(readCustomProp(darkRoot, '--bg'), '#121417', 'dark --bg unchanged');
+  assert.equal(readCustomProp(darkRoot, '--fg'), '#f2f4f6', 'dark --fg unchanged');
+  assert.equal(readCustomProp(darkRoot, '--muted'), 'rgba(242, 244, 246, 0.62)', 'dark --muted unchanged');
+  assert.equal(readCustomProp(darkRoot, '--faint'), 'rgba(242, 244, 246, 0.54)', 'dark --faint unchanged');
+  assert.equal(readCustomProp(darkRoot, '--accent'), '#4f8df7', 'dark --accent unchanged');
+  assert.equal(readCustomProp(darkRoot, '--accent-btn'), '#2563eb', 'dark --accent-btn unchanged');
+  assert.equal(readCustomProp(darkRoot, '--surface-solid'), '#181b1f', 'dark --surface-solid unchanged');
+
+  const lightStart = css.indexOf(':root[data-theme="light"]');
+  const lightBlock = css.slice(lightStart, css.indexOf('/* ---------- focus mode ---------- */'));
+  const lightVars = lightBlock.slice(0, lightBlock.indexOf('}') + 1);
+
+  const bg = parseCssColor(readCustomProp(lightVars, '--bg'));
+  const fg = parseCssColor(readCustomProp(lightVars, '--fg'));
+  const muted = parseCssColor(readCustomProp(lightVars, '--muted'));
+  const faint = parseCssColor(readCustomProp(lightVars, '--faint'));
+  const accent = parseCssColor(readCustomProp(lightVars, '--accent'));
+  const surface = parseCssColor(readCustomProp(lightVars, '--surface'));
+  const surfaceSolid = parseCssColor(readCustomProp(lightVars, '--surface-solid'));
+  const chromeScrim = parseCssColor(readCustomProp(lightVars, '--chrome-scrim'));
+  const dialLabelBg = parseCssColor(lightBlock.match(/\.dial-label\s*\{[^}]*background:\s*([^;]+);/)?.[1]);
+  const railBg = parseCssColor(lightBlock.match(/\.rail\s*\{[^}]*background:\s*([^;]+);/)?.[1]);
+  const panelBg = parseCssColor(lightBlock.match(/\.panel\s*\{[^}]*background:\s*([^;]+);/)?.[1]);
+  const reportWarn = parseCssColor(lightBlock.match(/\.report-warn\s*\{[^}]*color:\s*([^;]+);/)?.[1]);
+  const danger = parseCssColor(lightBlock.match(/\.btn-danger\s*\{[^}]*color:\s*([^;]+);/)?.[1]);
+  const error = parseCssColor(lightBlock.match(/\.dialog\s+\.error[\s\S]*?color:\s*([^;]+);/)?.[1]);
+
+  const white = parseCssColor('#ffffff');
+  const black = parseCssColor('#000000');
+
+  for (const [label, col] of [
+    ['--fg', fg],
+    ['--muted', muted],
+    ['--faint', faint],
+    ['--accent', accent],
+    ['.report-warn', reportWarn],
+    ['.btn-danger', danger],
+    ['.dialog .error', error],
+  ]) {
+    assert.ok(relLum([col.r, col.g, col.b]) < 0.15, `light ${label} is dark (lum < 0.15)`);
+    assert.ok(contrastRgb(col, white) >= 4.5, `light ${label} on #ffffff >= 4.5 (${contrastRgb(col, white).toFixed(2)})`);
+    assert.ok(contrastRgb(col, bg) >= 4.5, `light ${label} on --bg >= 4.5 (${contrastRgb(col, bg).toFixed(2)})`);
+    assert.ok(contrastRgb(col, surfaceSolid) >= 4.5, `light ${label} on --surface-solid >= 4.5`);
+  }
+
+  for (const [label, bgLayer, text] of [
+    ['topbar/brand/icon-btn/dial-add scrim over white', blendOver(chromeScrim, white), fg],
+    ['topbar/brand/icon-btn/dial-add scrim over black wallpaper', blendOver(chromeScrim, black), fg],
+    ['dial label scrim over white', blendOver(dialLabelBg, white), fg],
+    ['dial label scrim over black wallpaper', blendOver(dialLabelBg, black), fg],
+    ['search input over white', blendOver(surface, white), fg],
+    ['search input over black wallpaper', blendOver(surface, black), fg],
+    ['search placeholder over black wallpaper', blendOver(surface, black), faint],
+    ['rail over black wallpaper', blendOver(railBg, black), fg],
+    ['panel text over black wallpaper', blendOver(panelBg, black), fg],
+    ['panel muted over black wallpaper', blendOver(panelBg, black), muted],
+    ['panel faint over black wallpaper', blendOver(panelBg, black), faint],
+  ]) {
+    const ratio = contrastRgb(text, bgLayer);
+    assert.ok(ratio >= 4.5, `${label} contrast ${ratio.toFixed(2)} >= 4.5`);
+  }
+
+  for (const re of [
+    /\.brand\s*\{[^}]*background:\s*var\(--chrome-scrim\)/,
+    /\.topbar-actions\s+\.icon-btn[\s\S]*?\.topbar-actions\s+\.btn-compact\s*\{[^}]*color:\s*var\(--fg\)/,
+    /\.rail-item\s*\{\s*color:\s*var\(--fg\)/,
+    /\.rail-summon\s*\{[^}]*color:\s*var\(--fg\)/,
+    /\.page-dot::before\s*\{[^}]*background:\s*rgba\(17,\s*20,\s*24/,
+    /\.toggle\s*\{\s*background:\s*rgba\(17,\s*20,\s*24/,
+    /\.dial-label\s*\{[^}]*text-shadow:/,
+    /\.dial-add\s+\.dial-tile\s*\{[^}]*color:\s*var\(--fg\)/,
+    /\.onboarding-card\s*\{[^}]*color:\s*var\(--fg\)/,
+    /\.toast\s*\{[^}]*color:\s*var\(--fg\)/,
+    /\.report-warn\s*\{\s*color:\s*#8a4b00/,
+  ]) {
+    assert.match(lightBlock, re, `expected light theme override matching ${re}`);
+  }
+});
+
+test('Light theme regression guard fails if light chrome foreground returns to a light colour', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const lightStart = css.indexOf(':root[data-theme="light"]');
+  const lightBlock = css.slice(lightStart, css.indexOf('/* ---------- focus mode ---------- */'));
+  const lightVars = lightBlock.slice(0, lightBlock.indexOf('}') + 1);
+
+  assert.equal(isDarkForeground(readCustomProp(lightVars, '--fg')), true, 'actual --fg is dark');
+  assert.equal(isDarkForeground(readCustomProp(lightVars, '--muted')), true, 'actual --muted is dark');
+  assert.equal(isDarkForeground(readCustomProp(lightVars, '--faint')), true, 'actual --faint is dark');
+  assert.equal(isDarkForeground('#f2f4f6'), false, 'guard rejects dark-mode off-white');
+  assert.equal(isDarkForeground('rgba(242, 244, 246, 0.82)'), false, 'guard rejects pale translucent white');
+  assert.equal(isDarkForeground('#d0d5dd'), false, 'guard rejects light grey');
+
+  // Ensure no chrome rule inside the light block sets a pale #f... or rgba(242, 244, 246, ...)
+  // foreground colour (excluding white text on solid accent .btn-primary).
+  const withoutPrimary = lightBlock.replace(/:root\[data-theme="light"\]\s+\.btn-primary[\s\S]*?\}/, '');
+  assert.doesNotMatch(withoutPrimary, /(^|[;{\s])color:\s*(#f[0-9a-f]{2,5}|rgba\(\s*242\s*,\s*244\s*,\s*246)/im);
+});
