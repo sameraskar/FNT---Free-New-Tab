@@ -1,5 +1,5 @@
 import type { Dial, Doc, Folder, Note, Settings, Todo, Tombstone, TombstoneKind } from '../types';
-import { makeStarterDials } from '../data/defaults';
+import { DEFAULT_SETTINGS, makeStarterDials } from '../data/defaults';
 import { TOMBSTONE_MAX_AGE_MS, TOMBSTONE_MAX_COUNT, pruneTombstones } from '../data/ops';
 import { validateDoc } from '../data/doc';
 import { MAX_ICON_DATA_URL_CHARS } from '../data/icon-cap';
@@ -118,16 +118,20 @@ const SYNCED_SETTING_KEYS: ReadonlyArray<keyof Settings> = [
   'todoCompletedCollapsed',
 ];
 
+function normalizedSettingValue(settings: Settings, key: keyof Settings): unknown {
+  return settings[key] ?? DEFAULT_SETTINGS[key] ?? null;
+}
+
 function syncSettingsShape(settings: Settings): Record<string, unknown> {
-  const copy = structuredClone(settings) as unknown as Record<string, unknown>;
-  // Wallpaper fields are hashed separately via syncedWallpaperShape so 1.2.0
-  // envelopes and oversized (> 1.5 MB) local images degrade cleanly.
-  delete copy.wallpaper;
-  delete copy.dailyWallpaper;
-  delete copy.randomWallpaper;
-  delete copy.lastExportAt;
-  delete copy.onboardingCompleted;
-  return copy;
+  // Hash only canonical synced setting keys (normalized against defaults) plus
+  // customEngines so device-local fields (wallpaper, lastExportAt,
+  // onboardingCompleted) and omitted default keys never cause false diffs.
+  const out: Record<string, unknown> = {};
+  for (const key of SYNCED_SETTING_KEYS) {
+    out[key as string] = normalizedSettingValue(settings, key);
+  }
+  out.customEngines = settings.customEngines ?? [];
+  return out;
 }
 
 export async function computeBaseSnapshot(
@@ -149,7 +153,7 @@ export async function computeBaseSnapshot(
   for (const c of doc.weatherCities) weatherCities[c.id] = await hashObj(c);
   const settingsFields: Record<string, string> = {};
   for (const key of SYNCED_SETTING_KEYS) {
-    settingsFields[key] = await hashObj(doc.settings[key] ?? null);
+    settingsFields[key] = await hashObj(normalizedSettingValue(doc.settings, key));
   }
   const customEngines: Record<string, string> = {};
   for (const eng of doc.settings.customEngines ?? []) {
@@ -565,12 +569,16 @@ export async function mergeDocuments(
   const blobRemoteChanged = base ? remoteSettingsHash !== base.settingsHash : true;
 
   for (const key of SYNCED_SETTING_KEYS) {
-    const lVal = local.settings[key] ?? null;
-    const rVal = remote.settings[key] ?? null;
+    const lVal = normalizedSettingValue(local.settings, key);
+    const rVal = normalizedSettingValue(remote.settings, key);
     const lHash = await hashObj(lVal);
     const rHash = await hashObj(rVal);
     if (lHash === rHash) continue;
 
+    // A setting counts as edited on both devices only when both values differ
+    // from the last synced base value (or from the default value when no base
+    // exists yet, e.g. first sync).
+    const defHash = await hashObj(DEFAULT_SETTINGS[key] ?? null);
     let takeRemote: boolean;
     let isConflict = false;
     if (baseFields && key in baseFields) {
@@ -590,17 +598,25 @@ export async function mergeDocuments(
         takeRemote = true;
       } else if (blobLocalChanged && !blobRemoteChanged) {
         takeRemote = false;
+      } else if (lHash === defHash && rHash !== defHash) {
+        takeRemote = true;
+      } else if (rHash === defHash && lHash !== defHash) {
+        takeRemote = false;
       } else {
         isConflict = true;
         takeRemote = remoteDocTs > localDocTs;
       }
+    } else if (lHash === defHash && rHash !== defHash) {
+      takeRemote = true;
+    } else if (rHash === defHash && lHash !== defHash) {
+      takeRemote = false;
     } else {
       isConflict = true;
       takeRemote = remoteDocTs > localDocTs;
     }
 
     if (takeRemote) {
-      (mergedSettings as unknown as Record<string, unknown>)[key] = structuredClone(remote.settings[key]);
+      (mergedSettings as unknown as Record<string, unknown>)[key] = structuredClone(rVal);
       settingsChanged = true;
     }
     if (isConflict) {
@@ -718,6 +734,8 @@ export async function mergeDocuments(
           isWpConflict = true;
           takeRemoteWp = remoteDocTs > localDocTs;
         }
+      } else if (isDefaultWallpaper(local.settings) && isDefaultWallpaper(remote.settings)) {
+        takeRemoteWp = false;
       } else if (isDefaultWallpaper(local.settings) && !isDefaultWallpaper(remote.settings)) {
         takeRemoteWp = true;
       } else if (!isDefaultWallpaper(local.settings) && isDefaultWallpaper(remote.settings)) {

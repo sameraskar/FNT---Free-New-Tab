@@ -1423,3 +1423,220 @@ test('Group B: solid colour, preset, and <= 1.5 MB uploaded wallpaper sync with 
   assert.equal(docB.settings.wallpaper.mode, 'image', '1.2.0 envelope did not clobber 1.3.0 wallpaper');
   assert.equal(docB.settings.wallpaper.imageKey, bImageKeyBefore);
 });
+
+test('Fix 2: false settings conflicts never appear for identical settings, first-run defaults, timestamp-only changes, or single-side edits; real conflicts still report accurately', async (t) => {
+  const { computeBaseSnapshot, mergeDocuments } = await import('../.test-build/sync/merge.js');
+
+  await t.test('2a: two profiles with identical settings (even with different timestamps, onboardingCompleted, lastExportAt, or omitted defaults) produce zero settings conflicts', async () => {
+    const docA = createDefaultDoc(false);
+    docA.settings.columns = 8;
+    docA.settings.rows = 5;
+    docA.settings.iconSize = 72;
+    docA.settings.spacing = 20;
+    docA.settings.hoverGlowColor = '#ff5500';
+    docA.settings.sidebarMode = 'always';
+    docA.settings.searchEngineId = 'duckduckgo';
+    docA.settings.theme = 'light';
+    docA.settings.onboardingCompleted = true;
+    docA.settings.lastExportAt = '2026-12-20T10:00:00.000Z';
+    docA.updatedAt = '2026-12-26T10:00:00.000Z';
+
+    const docB = structuredClone(docA);
+    docB.deviceId = 'device-b';
+    docB.settings.onboardingCompleted = false;
+    docB.settings.lastExportAt = null;
+    // Simulate older profile omitting optional default fields.
+    delete docB.settings.focusMode;
+    delete docB.settings.weekStart;
+    delete docB.settings.todoSort;
+    delete docB.settings.todoCompletedCollapsed;
+    docB.updatedAt = '2026-12-26T12:00:00.000Z';
+
+    const mergedNoBase = await mergeDocuments(docB, docA, null);
+    assert.deepEqual(
+      mergedNoBase.report.conflicts.filter((c) => c.kind === 'settings'),
+      [],
+      'identical settings with different timestamps and omitted defaults produce zero conflicts without base',
+    );
+
+    const base = await computeBaseSnapshot(docA, 1);
+    const mergedWithBase = await mergeDocuments(docB, docA, base);
+    assert.deepEqual(
+      mergedWithBase.report.conflicts.filter((c) => c.kind === 'settings'),
+      [],
+      'identical settings with different timestamps produce zero conflicts with base',
+    );
+  });
+
+  await t.test('2b: first sync (base null) between untouched default browser and customized browser adopts remote settings with ZERO settings conflicts', async () => {
+    const thorium = createDefaultDoc(false);
+    thorium.settings.columns = 8;
+    thorium.settings.rows = 5;
+    thorium.settings.iconSize = 72;
+    thorium.settings.spacing = 20;
+    thorium.settings.hoverGlowColor = '#ff5500';
+    thorium.settings.sidebarMode = 'always';
+    thorium.settings.searchEngineId = 'duckduckgo';
+    thorium.settings.theme = 'light';
+    thorium.updatedAt = '2026-12-26T11:00:00.000Z';
+
+    const edge = createDefaultDoc(false);
+    edge.updatedAt = '2026-12-26T10:00:00.000Z';
+
+    const res = await mergeDocuments(edge, thorium, null);
+    assert.deepEqual(
+      res.report.conflicts.filter((c) => c.kind === 'settings'),
+      [],
+      'first sync against untouched defaults must report zero settings conflicts',
+    );
+    assert.equal(res.doc.settings.columns, 8);
+    assert.equal(res.doc.settings.rows, 5);
+    assert.equal(res.doc.settings.iconSize, 72);
+    assert.equal(res.doc.settings.spacing, 20);
+    assert.equal(res.doc.settings.hoverGlowColor, '#ff5500');
+    assert.equal(res.doc.settings.sidebarMode, 'always');
+    assert.equal(res.doc.settings.searchEngineId, 'duckduckgo');
+    assert.equal(res.doc.settings.theme, 'light');
+  });
+
+  await t.test('2c: one side edit from base (even if other side bumped timestamp or touched sync-local fields) has zero conflicts and keeps edit', async () => {
+    const baseDoc = createDefaultDoc(false);
+    baseDoc.settings.columns = 7;
+    baseDoc.settings.theme = 'dark';
+    baseDoc.updatedAt = '2026-12-26T09:00:00.000Z';
+    const base = await computeBaseSnapshot(baseDoc, 1);
+
+    const local = structuredClone(baseDoc);
+    // Local only touched timestamp + device-local onboardingCompleted/lastExportAt.
+    local.settings.onboardingCompleted = true;
+    local.settings.lastExportAt = '2026-12-26T12:30:00.000Z';
+    local.updatedAt = '2026-12-26T12:30:00.000Z';
+
+    const remote = structuredClone(baseDoc);
+    remote.settings.columns = 9;
+    remote.settings.hoverGlowColor = '#00aa88';
+    remote.updatedAt = '2026-12-26T11:00:00.000Z'; // Even older doc timestamp!
+
+    const res = await mergeDocuments(local, remote, base);
+    assert.equal(res.doc.settings.columns, 9, 'remote single-side edit kept');
+    assert.equal(res.doc.settings.hoverGlowColor, '#00aa88', 'remote single-side glow edit kept');
+    assert.equal(res.doc.settings.theme, 'dark');
+    assert.deepEqual(
+      res.report.conflicts.filter((c) => c.kind === 'settings'),
+      [],
+      'one-side setting edits report zero conflicts',
+    );
+  });
+
+  await t.test('2d: both sides edit the same setting differently -> exactly 1 real conflict kept newer; untouched and single-side settings omitted from conflicts', async () => {
+    const baseDoc = createDefaultDoc(false);
+    baseDoc.settings.columns = 6;
+    baseDoc.settings.rows = 3;
+    baseDoc.settings.theme = 'system';
+    baseDoc.updatedAt = '2026-12-26T09:00:00.000Z';
+    const base = await computeBaseSnapshot(baseDoc, 1);
+
+    const local = structuredClone(baseDoc);
+    local.settings.columns = 5; // edited on both -> older
+    local.settings.rows = 4;    // edited only locally -> not a conflict
+    local.updatedAt = '2026-12-26T10:00:00.000Z';
+
+    const remote = structuredClone(baseDoc);
+    remote.settings.columns = 9;  // edited on both -> newer wins
+    remote.settings.theme = 'light'; // edited only remotely -> not a conflict
+    remote.updatedAt = '2026-12-26T11:00:00.000Z';
+
+    const res = await mergeDocuments(local, remote, base);
+    assert.equal(res.doc.settings.columns, 9, 'newer remote edit wins true conflict');
+    assert.equal(res.doc.settings.rows, 4, 'local-only edit preserved');
+    assert.equal(res.doc.settings.theme, 'light', 'remote-only edit adopted');
+    const settingsConflicts = res.report.conflicts.filter((c) => c.kind === 'settings');
+    assert.equal(settingsConflicts.length, 1, 'report lists ONLY the single real conflict');
+    assert.equal(settingsConflicts[0].id, 'columns');
+    assert.equal(settingsConflicts[0].kept, 'remote');
+    assert.equal(res.report.conflictsKeptRemote, 1);
+    assert.equal(res.report.conflictsKeptLocal, 0);
+
+    // Also verify first-sync (base null) when BOTH sides customized columns to different non-default values,
+    // while only one side customized theme (from default): ONLY columns conflicts!
+    const customA = createDefaultDoc(false);
+    customA.settings.columns = 5; // non-default
+    customA.updatedAt = '2026-12-26T10:00:00.000Z';
+    const customB = createDefaultDoc(false);
+    customB.settings.columns = 9; // different non-default
+    customB.settings.theme = 'light'; // single-side non-default
+    customB.updatedAt = '2026-12-26T11:00:00.000Z';
+
+    const firstRes = await mergeDocuments(customA, customB, null);
+    assert.equal(firstRes.doc.settings.columns, 9);
+    assert.equal(firstRes.doc.settings.theme, 'light');
+    const firstConflicts = firstRes.report.conflicts.filter((c) => c.kind === 'settings');
+    assert.equal(firstConflicts.length, 1, 'base-null conflict lists only the setting customized on both sides');
+    assert.equal(firstConflicts[0].id, 'columns');
+    assert.equal(firstConflicts[0].kept, 'remote');
+  });
+
+  await t.test('2e: end-to-end two-browser coordinator sync (identical profiles and default vs custom) reports zero settings conflicts', async () => {
+    const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+    const key = await getKeyMaterial();
+    const fileBox = { text: '' };
+    const makeHandle = () => ({
+      name: 'sync.json',
+      async queryPermission() { return 'granted'; },
+      async requestPermission() { return 'granted'; },
+      async getFile() { return new File([fileBox.text], 'sync.json', { type: 'application/json' }); },
+      async createWritable() {
+        let buf = '';
+        return { async write(d) { buf = String(d); }, async close() { fileBox.text = buf; } };
+      },
+    });
+
+    let docThorium = createDefaultDoc(false);
+    docThorium.settings.columns = 8;
+    docThorium.settings.rows = 5;
+    docThorium.settings.iconSize = 72;
+    docThorium.settings.spacing = 20;
+    docThorium.settings.hoverGlowColor = '#ff5500';
+    docThorium.settings.sidebarMode = 'always';
+    docThorium.settings.searchEngineId = 'duckduckgo';
+    docThorium.settings.theme = 'light';
+    docThorium.updatedAt = new Date(Date.now() + 2000).toISOString();
+
+    let docEdge = createDefaultDoc(false);
+    let stT = { ...createEmptySyncState(), fileEnabled: true };
+    let stE = { ...createEmptySyncState(), fileEnabled: true };
+
+    const cT = createSyncCoordinator({
+      getDoc: () => docThorium,
+      replaceDoc: async (d) => { docThorium = d; return true; },
+      getHandle: async () => makeHandle(),
+      loadState: async () => stT,
+      saveState: async (s) => { stT = s; },
+      getKeyMaterial: async () => key,
+    });
+    const cE = createSyncCoordinator({
+      getDoc: () => docEdge,
+      replaceDoc: async (d) => { docEdge = d; return true; },
+      getHandle: async () => makeHandle(),
+      loadState: async () => stE,
+      saveState: async (s) => { stE = s; },
+      getKeyMaterial: async () => key,
+    });
+
+    assert.equal((await cT.runFileSync(key, 'file')).ok, true);
+    const edgeFirst = await cE.runFileSync(key, 'file', { firstSyncMode: 'merge' });
+    assert.equal(edgeFirst.ok, true);
+    assert.deepEqual(
+      edgeFirst.report?.conflicts.filter((c) => c.kind === 'settings') ?? [],
+      [],
+      'Edge first-sync merge report shows zero settings conflicts',
+    );
+    assert.equal(docEdge.settings.columns, 8);
+    assert.equal(docEdge.settings.theme, 'light');
+
+    // Follow-up sync with identical settings also shows zero settings conflicts.
+    const tSecond = await cT.runFileSync(key, 'file');
+    assert.equal(tSecond.ok, true);
+    assert.deepEqual(tSecond.report?.conflicts.filter((c) => c.kind === 'settings') ?? [], []);
+  });
+});
