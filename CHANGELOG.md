@@ -4,6 +4,15 @@ All notable changes to Free New Tab are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-26
+
+This release brings browsers fully in step when syncing: a first-sync Merge or Replace choice (defaulting to Replace on untouched starter installs), wallpaper sync up to 1.5 MB, and optional encrypted bookmarks sync.
+
+### Added
+
+- First-sync choice dialog on initial connection to an existing sync file or WebDAV envelope when both sides have content: Merge (default, keeps both) or Replace this browser with the synced copy (with a confirmation step naming local removal counts and an Undo toast that restores the pre-replace local copy). Fresh installs with only untouched starter dials default to Replace; subsequent syncs merge automatically with no dialog.
+- Wallpaper sync: solid colours, gradients, bundled presets, average colour, blur and dark mask sync as normal settings, and uploaded wallpaper images up to 1.5 MB sync inside the encrypted envelope and paint on the receiving browser. Uploaded images larger than 1.5 MB stay local with a plain note in Settings without failing sync. Old 1.2.0 envelopes without wallpaper sync still decrypt and merge cleanly.
+
 ## [1.2.0] - 2026-12-23
 
 This release adds optional end-to-end encrypted sync (sync file default route and optional WebDAV extra), a new extension icon, hover glow fixes with a live colour picker, and focus mode polish.

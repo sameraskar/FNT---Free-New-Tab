@@ -1,4 +1,5 @@
 import type { Doc } from '../types';
+import { decodeBase64 } from '../data/base64';
 import { parseEnvelopeShape } from './crypto';
 import { applyRemoteEnvelope, mergeAncestorHashes, packSyncEnvelope } from './engine';
 import {
@@ -9,10 +10,16 @@ import {
   writeSyncFileAtomic,
   type SyncFileHandleLike,
 } from './file-route';
-import { canonicalStringify, reconcileOrderKeys, sha256Hex } from './payload';
+import {
+  canonicalStringify,
+  prepareLocalWallpaperForSync,
+  reconcileOrderKeys,
+  sha256Hex,
+  type LocalWallpaperPrep,
+} from './payload';
 import { computeBaseSnapshot, hasLocalChangesSinceBase } from './merge';
 import { computeKeyVerifier, isSyncEnabledCached, loadRememberedSyncKey, loadSyncState, saveSyncState } from './state';
-import type { FirstSyncMode, MergeReport, SyncKeyMaterial, SyncState } from './types';
+import type { FirstSyncMode, MergeReport, SyncKeyMaterial, SyncState, SyncWallpaperBlob } from './types';
 import { loadWebDavConfig, webdavGet, webdavPut, type WebDavConfig } from './webdav';
 
 export interface SyncRunOptions {
@@ -22,6 +29,8 @@ export interface SyncRunOptions {
 export interface SyncCoordinatorDeps {
   getDoc: () => Doc;
   replaceDoc: (doc: Doc) => Promise<boolean>;
+  getBlob?: (key: string) => Promise<Blob | null>;
+  putBlob?: (key: string, blob: Blob) => Promise<void>;
   getHandle?: () => Promise<SyncFileHandleLike | null>;
   loadState?: () => Promise<SyncState>;
   saveState?: (state: SyncState) => Promise<void>;
@@ -42,9 +51,44 @@ export interface SyncRunOutcome {
   ok: boolean;
   code?: 'ok' | 'no-key' | 'no-file' | 'permission' | 'partial' | 'conflict-copy' | 'replay' | 'wrong-passphrase' | 'error';
   message: string;
+  wallpaperNote?: string | null;
   report?: MergeReport | null;
   changed?: boolean;
   envelopeText?: string;
+}
+
+async function installSyncedWallpaperBlob(
+  targetDoc: Doc,
+  fallbackLocalDoc: Doc,
+  blob: SyncWallpaperBlob,
+  putBlob: ((key: string, b: Blob) => Promise<void>) | undefined,
+  now: number,
+): Promise<{ installed: boolean; note?: string }> {
+  if (!putBlob) {
+    targetDoc.settings.wallpaper = structuredClone(fallbackLocalDoc.settings.wallpaper);
+    return { installed: false };
+  }
+  try {
+    const bytes = decodeBase64(blob.dataB64);
+    const blobObj = new Blob([bytes as BlobPart], { type: blob.mime });
+    const suffix = `-sync-${blob.hash.slice(0, 16)}`;
+    const existingPool = targetDoc.settings.wallpaper.storedKeys ?? [];
+    const reused = existingPool.find((k) => k.endsWith(suffix));
+    const key = reused ?? `wallpaper-${now}${suffix}`;
+    await putBlob(key, blobObj);
+    const wp = targetDoc.settings.wallpaper;
+    const avgColor = blob.avgColor ?? wp.avgColor ?? '#121417';
+    wp.mode = 'image';
+    wp.imageKey = key;
+    wp.avgColor = avgColor;
+    wp.storedKeys = [...new Set([...existingPool, key])].slice(-12);
+    wp.storedAvgColors = { ...(wp.storedAvgColors ?? {}), [key]: avgColor };
+    targetDoc.wallpaperMeta = { updatedAt: new Date(now).toISOString() };
+    return { installed: true };
+  } catch {
+    targetDoc.settings.wallpaper = structuredClone(fallbackLocalDoc.settings.wallpaper);
+    return { installed: false, note: 'Could not store synced wallpaper image locally; other changes synced.' };
+  }
 }
 
 const DEFAULT_DEBOUNCE_MS = 2500;
@@ -407,12 +451,19 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
 
       const localDoc = deps.getDoc();
       const now = Date.now();
+      const localWpPrep = await prepareLocalWallpaperForSync(localDoc, deps.getBlob);
+      let wallpaperNote: string | null = localWpPrep.note;
+      let outboundWpPrep: LocalWallpaperPrep = localWpPrep;
       let nextDoc = localDoc;
       let nextState = structuredClone(state);
       let report: MergeReport | null = null;
       let changed = false;
+      let adoptedWallpaperBlob: SyncWallpaperBlob | undefined;
       const currentLocalKeys = reconcileOrderKeys(localDoc, state.base?.orderKeys);
-      const localDirty = await hasLocalChangesSinceBase(localDoc, state.base, currentLocalKeys);
+      const localDirty = await hasLocalChangesSinceBase(localDoc, state.base, currentLocalKeys, {
+        blobHash: localWpPrep.blobHash,
+        oversized: localWpPrep.oversized,
+      });
       let appliedDiverged = false;
       let mergedRemoteAncestors: string[] = [];
 
@@ -425,9 +476,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             route: routeLabel,
             needsReconnect: false,
             backupState: backupStateWhenPrimaryFailed(state, 'file'),
+            wallpaperNote,
             result: keyCheck.message,
           });
-          return { ok: false, code: 'wrong-passphrase', message: keyCheck.message };
+          return { ok: false, code: 'wrong-passphrase', message: keyCheck.message, wallpaperNote };
         }
         const isSameAsLast = state.lastEnvelopeHash !== null && check.hash === state.lastEnvelopeHash;
         if (isSameAsLast && !localDirty) {
@@ -437,11 +489,12 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             lastSyncedAt: new Date(now).toISOString(),
             route: routeLabel,
             result: summary,
+            wallpaperNote,
             needsReconnect: false,
           };
           await saveState(nextState);
           deps.onStatusChange?.(nextState);
-          return { ok: true, code: 'ok', message: summary, report: null, changed: false };
+          return { ok: true, code: 'ok', message: summary, wallpaperNote, report: null, changed: false };
         }
         if (!isSameAsLast) {
           const applied = await applyRemoteEnvelope(
@@ -449,27 +502,43 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             localDoc,
             state,
             { keyMaterial: key },
-            { now, allowSameGeneration: true, mode: runOpts?.firstSyncMode },
+            { now, allowSameGeneration: true, mode: runOpts?.firstSyncMode, localWallpaperPrep: localWpPrep },
           );
           if (!applied.ok) {
             await updateStatus(state, {
               route: routeLabel,
               needsReconnect: false,
               backupState: backupStateWhenPrimaryFailed(state, 'file'),
+              wallpaperNote,
               result: applied.error,
             });
             return {
               ok: false,
               code: applied.code === 'replay' ? 'replay' : applied.code === 'wrong-passphrase' ? 'wrong-passphrase' : 'error',
               message: applied.error,
+              wallpaperNote,
             };
           }
           report = applied.report;
           changed = applied.changed;
           appliedDiverged = applied.diverged;
+          adoptedWallpaperBlob = applied.adoptedWallpaperBlob;
           mergedRemoteAncestors = mergeAncestorHashes([applied.envelopeHash], applied.remoteAncestors);
           nextDoc = applied.doc;
           nextState = structuredClone(applied.nextState);
+          if (adoptedWallpaperBlob) {
+            outboundWpPrep = {
+              wallpaperSynced: true,
+              wallpaperBlob: adoptedWallpaperBlob,
+              blobHash: adoptedWallpaperBlob.hash,
+              oversized: false,
+              note: null,
+            };
+            wallpaperNote = null;
+          } else if (nextDoc.settings.wallpaper.mode !== 'image') {
+            outboundWpPrep = { wallpaperSynced: true, blobHash: null, oversized: false, note: null };
+            wallpaperNote = null;
+          }
           // C-04: fast-forward (no outbound write) or explicit first-sync Replace
           // may commit locally right away without writing back over the remote copy.
           // Outbound write branches defer replaceDoc, pendingUndo and onUndoAvailable
@@ -477,6 +546,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           if (applied.replaced || (!localDirty && !check.divergedSameGeneration && !appliedDiverged)) {
             if (changed) {
               const preMerge = structuredClone(localDoc);
+              if (adoptedWallpaperBlob) {
+                const inst = await installSyncedWallpaperBlob(nextDoc, localDoc, adoptedWallpaperBlob, deps.putBlob, now);
+                if (inst.note) wallpaperNote = inst.note;
+              }
               const saved = await deps.replaceDoc(nextDoc);
               if (!saved) {
                 const msg = 'Could not save the merged document locally.';
@@ -484,9 +557,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
                   route: routeLabel,
                   needsReconnect: false,
                   backupState: backupStateWhenPrimaryFailed(state, 'file'),
+                  wallpaperNote,
                   result: msg,
                 });
-                return { ok: false, code: 'error', message: msg };
+                return { ok: false, code: 'error', message: msg, wallpaperNote };
               }
               const afterDoc = deps.getDoc();
               pendingUndo = {
@@ -516,12 +590,13 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
               route: routeLabel,
               result: summary,
               backupState,
+              wallpaperNote,
               needsReconnect: false,
               lastReport: report,
             };
             await saveState(nextState);
             deps.onStatusChange?.(nextState);
-            return { ok: true, code: 'ok', message: summary, report, changed, envelopeText: read.text };
+            return { ok: true, code: 'ok', message: summary, wallpaperNote, report, changed, envelopeText: read.text };
           }
         }
       }
@@ -533,12 +608,17 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         key,
         nextKeys,
         mergeAncestorHashes([state.lastEnvelopeHash], state.knownAncestors, mergedRemoteAncestors),
+        outboundWpPrep,
       );
       await writeSyncFileAtomic(handle, packed.envelopeText);
       const envHash = await sha256Hex(packed.envelopeText);
       // C-04: commit merged doc and offer Undo only after outbound write succeeds.
       if (changed && report) {
         const preMerge = structuredClone(localDoc);
+        if (adoptedWallpaperBlob) {
+          const inst = await installSyncedWallpaperBlob(nextDoc, localDoc, adoptedWallpaperBlob, deps.putBlob, now);
+          if (inst.note) wallpaperNote = inst.note;
+        }
         const saved = await deps.replaceDoc(nextDoc);
         if (!saved) {
           const msg = 'Synced file was updated, but could not save the merged document locally.';
@@ -546,9 +626,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             route: routeLabel,
             needsReconnect: false,
             backupState: backupStateWhenPrimaryFailed(state, 'file'),
+            wallpaperNote,
             result: msg,
           });
-          return { ok: false, code: 'error', message: msg };
+          return { ok: false, code: 'error', message: msg, wallpaperNote };
         }
         const afterDoc = deps.getDoc();
         pendingUndo = {
@@ -568,7 +649,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       nextState.lastVaultSalt = key.vaultSalt;
       nextState.lastKdfIterations = key.iterations;
       nextState.lastKeyVerifier = nextState.rememberKey ? await computeKeyVerifier(key) : null;
-      nextState.base = { ...(await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys)), envelopeHash: envHash };
+      nextState.base = {
+        ...(await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys, outboundWpPrep.blobHash)),
+        envelopeHash: envHash,
+      };
 
       let backupState: string | null = null;
       if (nextState.webdavEnabled) {
@@ -585,12 +669,13 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         route: routeLabel,
         result: summary,
         backupState,
+        wallpaperNote,
         needsReconnect: false,
         lastReport: report ?? state.status.lastReport ?? null,
       };
       await saveState(nextState);
       deps.onStatusChange?.(nextState);
-      return { ok: true, code: 'ok', message: summary, report, changed, envelopeText: packed.envelopeText };
+      return { ok: true, code: 'ok', message: summary, wallpaperNote, report, changed, envelopeText: packed.envelopeText };
     } catch (err) {
       const msg = (err as Error).message || 'Sync failed.';
       const state = await loadState();
@@ -610,9 +695,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     if (!key) return { ok: false, code: 'no-key', message: 'Set up or unlock your sync passphrase first.' };
     const now = Date.now();
     const doc = deps.getDoc();
+    const wpPrep = await prepareLocalWallpaperForSync(doc, deps.getBlob);
     // N7: reconcile current local order keys before packing manual export.
     const currentKeys = reconcileOrderKeys(doc, state.base?.orderKeys);
-    const packed = await packSyncEnvelope(doc, state, key, currentKeys);
+    const packed = await packSyncEnvelope(doc, state, key, currentKeys, undefined, wpPrep);
     const envHash = await sha256Hex(packed.envelopeText);
     const nextState: SyncState = {
       ...state,
@@ -623,18 +709,25 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       lastVaultSalt: key.vaultSalt,
       lastKdfIterations: key.iterations,
       lastKeyVerifier: state.rememberKey ? await computeKeyVerifier(key) : null,
-      base: { ...(await computeBaseSnapshot(doc, packed.generation, packed.orderKeys)), envelopeHash: envHash },
+      base: { ...(await computeBaseSnapshot(doc, packed.generation, packed.orderKeys, wpPrep.blobHash)), envelopeHash: envHash },
       status: {
         ...state.status,
         lastSyncedAt: new Date(now).toISOString(),
         route: 'manual',
+        wallpaperNote: wpPrep.note,
         result: 'Exported encrypted sync file (manual).',
         needsReconnect: false,
       },
     };
     await saveState(nextState);
     deps.onStatusChange?.(nextState);
-    return { ok: true, code: 'ok', message: 'Exported encrypted sync file.', envelopeText: packed.envelopeText };
+    return {
+      ok: true,
+      code: 'ok',
+      message: 'Exported encrypted sync file.',
+      wallpaperNote: wpPrep.note,
+      envelopeText: packed.envelopeText,
+    };
   });
 
   const importManualEnvelope = async (
@@ -654,23 +747,35 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     }
     const localDoc = deps.getDoc();
     const now = Date.now();
+    const localWpPrep = await prepareLocalWallpaperForSync(localDoc, deps.getBlob);
+    let wallpaperNote: string | null = localWpPrep.note;
     const applied = await applyRemoteEnvelope(
       text,
       localDoc,
       state,
       { keyMaterial: key },
-      { now, mode: runOpts?.firstSyncMode },
+      { now, mode: runOpts?.firstSyncMode, localWallpaperPrep: localWpPrep },
     );
     if (!applied.ok) {
-      await updateStatus(state, { route: 'manual', result: applied.error });
+      await updateStatus(state, { route: 'manual', wallpaperNote, result: applied.error });
       return {
         ok: false,
         code: applied.code === 'replay' ? 'replay' : applied.code === 'wrong-passphrase' ? 'wrong-passphrase' : 'error',
         message: applied.error,
+        wallpaperNote,
       };
+    }
+    if (applied.adoptedWallpaperBlob) {
+      wallpaperNote = null;
+    } else if (applied.doc.settings.wallpaper.mode !== 'image') {
+      wallpaperNote = null;
     }
     if (applied.changed) {
       const preMerge = structuredClone(localDoc);
+      if (applied.adoptedWallpaperBlob) {
+        const inst = await installSyncedWallpaperBlob(applied.doc, localDoc, applied.adoptedWallpaperBlob, deps.putBlob, now);
+        if (inst.note) wallpaperNote = inst.note;
+      }
       const saved = await deps.replaceDoc(applied.doc);
       if (!saved) {
         return { ok: false, code: 'error', message: 'Could not save merged document locally.' };
@@ -701,6 +806,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       status: {
         lastSyncedAt: new Date(now).toISOString(),
         route: 'manual',
+        wallpaperNote,
         result: applied.replaced
           ? 'Replaced local copy from sync file (manual).'
           : `Merged (manual): +${applied.report.added} added, ${applied.report.updated} updated, ${applied.report.deleted} deleted${applied.report.conflicts.length ? `, ${applied.report.conflicts.length} conflict(s)` : ''}.`,
@@ -714,6 +820,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       ok: true,
       code: 'ok',
       message: nextState.status.result,
+      wallpaperNote,
       report: applied.report,
       changed: applied.changed,
     };
@@ -753,12 +860,19 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
 
       const localDoc = deps.getDoc();
       const now = Date.now();
+      const localWpPrep = await prepareLocalWallpaperForSync(localDoc, deps.getBlob);
+      let wallpaperNote: string | null = localWpPrep.note;
+      let outboundWpPrep: LocalWallpaperPrep = localWpPrep;
       let nextDoc = localDoc;
       let nextState = structuredClone(state);
       let report: MergeReport | null = null;
       let changed = false;
+      let adoptedWallpaperBlob: SyncWallpaperBlob | undefined;
       const currentLocalKeys = reconcileOrderKeys(localDoc, state.base?.orderKeys);
-      const localDirty = await hasLocalChangesSinceBase(localDoc, state.base, currentLocalKeys);
+      const localDirty = await hasLocalChangesSinceBase(localDoc, state.base, currentLocalKeys, {
+        blobHash: localWpPrep.blobHash,
+        oversized: localWpPrep.oversized,
+      });
       let divergedSameGen = false;
       let appliedDiverged = false;
       let mergedRemoteAncestors: string[] = [];
@@ -770,18 +884,20 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           await updateStatus(state, {
             route: 'webdav',
             backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
+            wallpaperNote,
             result: msg,
           });
-          return { ok: false, code: check.kind, message: msg };
+          return { ok: false, code: check.kind, message: msg, wallpaperNote };
         }
         const keyCheck = checkKeyMatchesEnvelope(key, got.text);
         if (!keyCheck.ok) {
           await updateStatus(state, {
             route: 'webdav',
             backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
+            wallpaperNote,
             result: keyCheck.message,
           });
-          return { ok: false, code: 'wrong-passphrase', message: keyCheck.message };
+          return { ok: false, code: 'wrong-passphrase', message: keyCheck.message, wallpaperNote };
         }
         divergedSameGen = Boolean(check.divergedSameGeneration);
         const isSameAsLast = state.lastEnvelopeHash !== null && check.hash === state.lastEnvelopeHash;
@@ -792,12 +908,13 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             ...state.status,
             lastSyncedAt: new Date(now).toISOString(),
             route: 'webdav',
+            wallpaperNote,
             result: summary,
             needsReconnect: false,
           };
           await saveState(nextState);
           deps.onStatusChange?.(nextState);
-          return { ok: true, code: 'ok', message: summary, report: null, changed: false };
+          return { ok: true, code: 'ok', message: summary, wallpaperNote, report: null, changed: false };
         }
         if (!isSameAsLast) {
           const applied = await applyRemoteEnvelope(
@@ -805,41 +922,62 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             localDoc,
             state,
             { keyMaterial: key },
-            { now, allowSameGeneration: true, mode: runOpts?.firstSyncMode },
+            { now, allowSameGeneration: true, mode: runOpts?.firstSyncMode, localWallpaperPrep: localWpPrep },
           );
           if (!applied.ok) {
             await updateStatus(state, {
               route: 'webdav',
               backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
+              wallpaperNote,
               result: applied.error,
             });
             return {
               ok: false,
               code: applied.code === 'replay' ? 'replay' : applied.code === 'wrong-passphrase' ? 'wrong-passphrase' : 'error',
               message: applied.error,
+              wallpaperNote,
             };
           }
           report = applied.report;
           changed = applied.changed;
           appliedDiverged = applied.diverged;
+          adoptedWallpaperBlob = applied.adoptedWallpaperBlob;
           mergedRemoteAncestors = mergeAncestorHashes([applied.envelopeHash], applied.remoteAncestors);
           nextDoc = applied.doc;
           nextState = structuredClone(applied.nextState);
+          if (adoptedWallpaperBlob) {
+            outboundWpPrep = {
+              wallpaperSynced: true,
+              wallpaperBlob: adoptedWallpaperBlob,
+              blobHash: adoptedWallpaperBlob.hash,
+              oversized: false,
+              note: null,
+            };
+            wallpaperNote = null;
+          } else if (nextDoc.settings.wallpaper.mode !== 'image') {
+            outboundWpPrep = { wallpaperSynced: true, blobHash: null, oversized: false, note: null };
+            wallpaperNote = null;
+          }
           // C-04: fast-forward (no outbound write) or explicit first-sync Replace
           // may commit locally right away. Outbound write branches defer replaceDoc,
           // pendingUndo and onUndoAvailable until after webdavPut succeeds.
           if (applied.replaced || (!localDirty && !divergedSameGen && !appliedDiverged)) {
             if (changed) {
               const preMerge = structuredClone(localDoc);
+              if (adoptedWallpaperBlob) {
+                const inst = await installSyncedWallpaperBlob(nextDoc, localDoc, adoptedWallpaperBlob, deps.putBlob, now);
+                if (inst.note) wallpaperNote = inst.note;
+              }
               const saved = await deps.replaceDoc(nextDoc);
               if (!saved) {
                 const msg = 'Could not save the merged document locally.';
                 await updateStatus(state, {
                   route: 'webdav',
                   backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
+                  wallpaperNote,
                   result: msg,
                 });
-                return { ok: false, code: 'error', message: msg };
+                return { ok: false, code: 'error', message: msg, wallpaperNote };
               }
               const afterDoc = deps.getDoc();
               pendingUndo = {
@@ -869,12 +1007,13 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
               route: 'webdav',
               result: summary,
               backupState,
+              wallpaperNote,
               needsReconnect: false,
               lastReport: report,
             };
             await saveState(nextState);
             deps.onStatusChange?.(nextState);
-            return { ok: true, code: 'ok', message: summary, report, changed, envelopeText: got.text };
+            return { ok: true, code: 'ok', message: summary, wallpaperNote, report, changed, envelopeText: got.text };
           }
         }
       }
@@ -886,6 +1025,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         key,
         nextKeys,
         mergeAncestorHashes([state.lastEnvelopeHash], state.knownAncestors, mergedRemoteAncestors),
+        outboundWpPrep,
       );
       const put = await webdavPut(cfg, packed.envelopeText, {
         etag: got.etag,
@@ -896,23 +1036,29 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         await updateStatus(state, {
           route: 'webdav',
           backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
+          wallpaperNote,
           result: put.error,
         });
-        return { ok: false, code: 'error', message: put.error };
+        return { ok: false, code: 'error', message: put.error, wallpaperNote };
       }
 
       // C-04: commit merged doc and offer Undo only after outbound PUT succeeds.
       if (changed && report) {
         const preMerge = structuredClone(localDoc);
+        if (adoptedWallpaperBlob) {
+          const inst = await installSyncedWallpaperBlob(nextDoc, localDoc, adoptedWallpaperBlob, deps.putBlob, now);
+          if (inst.note) wallpaperNote = inst.note;
+        }
         const saved = await deps.replaceDoc(nextDoc);
         if (!saved) {
           const msg = 'Remote sync succeeded, but could not save the merged document locally.';
           await updateStatus(state, {
             route: 'webdav',
             backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
+            wallpaperNote,
             result: msg,
           });
-          return { ok: false, code: 'error', message: msg };
+          return { ok: false, code: 'error', message: msg, wallpaperNote };
         }
         const afterDoc = deps.getDoc();
         pendingUndo = {
@@ -935,7 +1081,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       nextState.lastKdfIterations = key.iterations;
       nextState.lastKeyVerifier = nextState.rememberKey ? await computeKeyVerifier(key) : null;
       nextState.lastEtag = put.etag;
-      nextState.base = { ...(await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys)), envelopeHash: envHash };
+      nextState.base = {
+        ...(await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys, outboundWpPrep.blobHash)),
+        envelopeHash: envHash,
+      };
 
       let backupState: string | null = null;
       if (nextState.fileEnabled) {
@@ -951,12 +1100,13 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         route: 'webdav',
         result: summary,
         backupState,
+        wallpaperNote,
         needsReconnect: false,
         lastReport: report ?? state.status.lastReport ?? null,
       };
       await saveState(nextState);
       deps.onStatusChange?.(nextState);
-      return { ok: true, code: 'ok', message: summary, report, changed, envelopeText: packed.envelopeText };
+      return { ok: true, code: 'ok', message: summary, wallpaperNote, report, changed, envelopeText: packed.envelopeText };
     } catch (err) {
       const msg = (err as Error).message || 'WebDAV sync failed.';
       const state = await loadState();
@@ -989,8 +1139,9 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       const state = await loadState();
       const doc = deps.getDoc();
       const now = Date.now();
+      const wpPrep = await prepareLocalWallpaperForSync(doc, deps.getBlob);
       const currentKeys = reconcileOrderKeys(doc, state.base?.orderKeys);
-      const packed = await packSyncEnvelope(doc, state, newKey, currentKeys);
+      const packed = await packSyncEnvelope(doc, state, newKey, currentKeys, undefined, wpPrep);
       let wrotePrimary = false;
       let nextEtag = state.lastEtag;
       let backupState: string | null = state.status.backupState ?? null;
@@ -1064,11 +1215,12 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           lastKdfIterations: newKey.iterations,
           lastKeyVerifier: state.rememberKey ? await computeKeyVerifier(newKey) : null,
           lastEtag: nextEtag,
-          base: { ...(await computeBaseSnapshot(doc, packed.generation, packed.orderKeys)), envelopeHash: envHash },
+          base: { ...(await computeBaseSnapshot(doc, packed.generation, packed.orderKeys, wpPrep.blobHash)), envelopeHash: envHash },
           status: {
             ...state.status,
             lastSyncedAt: new Date(now).toISOString(),
             backupState,
+            wallpaperNote: wpPrep.note,
             result: message,
           },
         };

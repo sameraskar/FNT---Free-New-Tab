@@ -7,6 +7,7 @@ import {
   hydrateAndValidateSyncPayload,
   reconcileOrderKeys,
   sha256Hex,
+  type LocalWallpaperPrep,
 } from './payload';
 import { buildReplacedDoc, computeBaseSnapshot, countDocContent, mergeDocuments } from './merge';
 import { computeKeyVerifier } from './state';
@@ -18,6 +19,7 @@ import type {
   SyncKeyMaterial,
   SyncOrderKeys,
   SyncState,
+  SyncWallpaperBlob,
 } from './types';
 
 export function mergeAncestorHashes(
@@ -51,11 +53,12 @@ export async function packSyncEnvelope(
   keyMaterial: SyncKeyMaterial,
   orderKeys?: SyncOrderKeys,
   extraAncestors?: ReadonlyArray<string | null | undefined>,
+  wallpaperPrep?: LocalWallpaperPrep,
 ): Promise<PackSyncResult> {
   const generation = Math.max(0, state.lastGeneration) + 1;
   const resolvedOrderKeys = orderKeys ?? reconcileOrderKeys(doc, state.base?.orderKeys);
   const ancestorHashes = mergeAncestorHashes([state.lastEnvelopeHash], state.knownAncestors, extraAncestors);
-  const payload = await buildSyncPayload(doc, resolvedOrderKeys, ancestorHashes);
+  const payload = await buildSyncPayload(doc, resolvedOrderKeys, ancestorHashes, wallpaperPrep);
   const plaintext = canonicalStringify(payload);
   const envelope = await encryptSyncPayload(plaintext, keyMaterial, {
     generation,
@@ -63,7 +66,7 @@ export async function packSyncEnvelope(
   });
   const envelopeText = JSON.stringify(envelope, null, 2);
   if (utf8ByteLength(envelopeText) > SYNC_MAX_ENVELOPE_BYTES) {
-    throw new Error('Encrypted sync envelope exceeds the 16 MB limit. Reduce large custom icons and try again.');
+    throw new Error('Encrypted sync envelope exceeds the 16 MB limit. Reduce large custom icons or wallpaper and try again.');
   }
   const envelopeHash = await sha256Hex(envelopeText);
   return { envelopeText, envelopeHash, generation, orderKeys: payload.orderKeys, ancestorHashes };
@@ -127,6 +130,7 @@ export type ApplyRemoteResult =
       changed: boolean;
       diverged: boolean;
       replaced: boolean;
+      adoptedWallpaperBlob?: SyncWallpaperBlob;
       remoteAncestors: string[];
       keyMaterial: SyncKeyMaterial;
       envelopeHash: string;
@@ -149,6 +153,7 @@ export async function applyRemoteEnvelope(
     baseOverride?: SyncBaseSnapshot | null;
     diverged?: boolean;
     mode?: FirstSyncMode;
+    localWallpaperPrep?: LocalWallpaperPrep;
   } = {},
 ): Promise<ApplyRemoteResult> {
   const shape = parseEnvelopeShape(rawText);
@@ -233,18 +238,32 @@ export async function applyRemoteEnvelope(
 
   const replaceMode = options.mode === 'replace';
   const merged = replaceMode
-    ? await buildReplacedDoc(localDoc, hydrated.doc, hydrated.orderKeys, options.now)
+    ? await buildReplacedDoc(localDoc, hydrated.doc, hydrated.orderKeys, options.now, {
+        remoteWallpaperSynced: hydrated.wallpaperSynced,
+        remoteWallpaperBlob: hydrated.wallpaperBlob,
+        localWallpaperBlobHash: options.localWallpaperPrep?.blobHash ?? null,
+      })
     : await mergeDocuments(localDoc, hydrated.doc, effectiveBase, {
         localOrderKeys,
         remoteOrderKeys: hydrated.orderKeys,
         now: options.now,
+        remoteWallpaperSynced: hydrated.wallpaperSynced,
+        remoteWallpaperBlob: hydrated.wallpaperBlob,
+        localWallpaperBlobHash: options.localWallpaperPrep?.blobHash ?? null,
+        localWallpaperOversized: options.localWallpaperPrep?.oversized ?? false,
       });
 
   const remoteBase: SyncBaseSnapshot = {
-    ...(await computeBaseSnapshot(hydrated.doc, decrypted.envelope.generation, hydrated.orderKeys)),
+    ...(await computeBaseSnapshot(
+      hydrated.doc,
+      decrypted.envelope.generation,
+      hydrated.orderKeys,
+      hydrated.wallpaperBlob?.hash ?? null,
+    )),
     envelopeHash: incomingHash,
   };
-  const nextBase = await computeBaseSnapshot(merged.doc, decrypted.envelope.generation, merged.orderKeys);
+  const nextWallpaperHash = merged.adoptedWallpaperBlob?.hash ?? options.localWallpaperPrep?.blobHash ?? null;
+  const nextBase = await computeBaseSnapshot(merged.doc, decrypted.envelope.generation, merged.orderKeys, nextWallpaperHash);
   const nextState: SyncState = {
     ...state,
     lastGeneration: Math.max(state.lastGeneration, decrypted.envelope.generation),
@@ -269,6 +288,7 @@ export async function applyRemoteEnvelope(
     changed: merged.changed,
     diverged: replaceMode ? false : diverged,
     replaced: replaceMode,
+    ...(merged.adoptedWallpaperBlob ? { adoptedWallpaperBlob: merged.adoptedWallpaperBlob } : {}),
     remoteAncestors: hydrated.ancestorHashes,
     keyMaterial: decrypted.keyMaterial,
     envelopeHash: incomingHash,

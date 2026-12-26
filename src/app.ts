@@ -55,6 +55,8 @@ function ensureSyncCoordinator(): Promise<SyncCoordinator> {
   ]).then(async ([{ createSyncCoordinator }, { loadSyncState }]) => {
     const coord = createSyncCoordinator({
       getDoc: () => store.get(),
+      getBlob: (key) => adapter.getBlob(key),
+      putBlob: (key, blob) => adapter.putBlob(key, blob),
       replaceDoc: async (doc) => {
         try {
           await store.replace(doc);

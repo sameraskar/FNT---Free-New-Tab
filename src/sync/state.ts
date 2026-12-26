@@ -149,6 +149,7 @@ function normalizeState(raw: unknown): SyncState {
       route: statusRoute,
       result: typeof statusRaw.result === 'string' ? statusRaw.result : base.status.result,
       backupState: typeof statusRaw.backupState === 'string' ? statusRaw.backupState : null,
+      wallpaperNote: typeof statusRaw.wallpaperNote === 'string' ? statusRaw.wallpaperNote : null,
       needsReconnect: statusRaw.needsReconnect === true,
       lastReport: isObj(statusRaw.lastReport) ? (statusRaw.lastReport as unknown as SyncState['status']['lastReport']) : null,
     },

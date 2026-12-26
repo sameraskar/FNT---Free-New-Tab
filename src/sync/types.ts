@@ -3,6 +3,8 @@ import type { Doc, TombstoneKind } from '../types';
 export const SYNC_FORMAT_VERSION = 1 as const;
 export const SYNC_PBKDF2_ITERATIONS = 600_000;
 export const SYNC_MAX_ENVELOPE_BYTES = 16 * 1024 * 1024;
+export const SYNC_MAX_WALLPAPER_BYTES = 1_572_864; // 1.5 MB
+export const WALLPAPER_TOO_LARGE_NOTE = 'Wallpaper too large to sync, limit 1.5 MB. Kept on this device only.';
 export const SYNC_PASSPHRASE_MIN_LENGTH = 12;
 export const SYNC_MAX_ANCESTOR_HASHES = 64;
 
@@ -69,6 +71,14 @@ export interface StrippedSyncDial {
   updatedAt: number;
 }
 
+export interface SyncWallpaperBlob {
+  hash: string;
+  mime: string;
+  dataB64: string;
+  byteSize: number;
+  avgColor?: string;
+}
+
 export interface SyncPayload {
   formatVersion: 1;
   doc: Omit<Doc, 'dials' | 'wallpaperMeta'> & {
@@ -77,6 +87,10 @@ export interface SyncPayload {
   };
   icons: Record<string, string>;
   orderKeys: SyncOrderKeys;
+  /** True when wallpaper settings (and optional <= 1.5 MB image blob) are intentionally synced. */
+  wallpaperSynced?: boolean;
+  /** Uploaded wallpaper image bytes (<= 1.5 MB) when wallpaper mode is 'image'. */
+  wallpaperBlob?: SyncWallpaperBlob;
   /** Optional bounded list of ancestor envelope SHA-256 hashes (newest first). */
   ancestorHashes?: string[];
 }
@@ -90,6 +104,7 @@ export interface SyncBaseSnapshot {
   notes: Record<string, string>;
   orderKeys: SyncOrderKeys;
   settingsHash: string;
+  wallpaperHash?: string;
   settingsFields?: Record<string, string>;
   customEngines?: Record<string, string>;
   weatherCitiesHash?: string;
@@ -121,6 +136,7 @@ export interface SyncRouteStatus {
   route: SyncRouteKind | 'manual' | null;
   result: string;
   backupState?: string | null;
+  wallpaperNote?: string | null;
   needsReconnect?: boolean;
   lastReport?: MergeReport | null;
 }
@@ -168,6 +184,7 @@ export function createEmptySyncState(): SyncState {
       route: null,
       result: 'Not synced yet.',
       backupState: null,
+      wallpaperNote: null,
       needsReconnect: false,
       lastReport: null,
     },

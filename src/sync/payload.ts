@@ -1,15 +1,21 @@
 import type { Dial, Doc } from '../types';
-import { sanitizeIconData, validateDoc } from '../data/doc';
+import { decodeBase64, encodeBase64 } from '../data/base64';
+import { sanitizeColor, sanitizeIconData, validateDoc } from '../data/doc';
 import { MAX_ICON_DATA_URL_CHARS } from '../data/icon-cap';
 import { migrateRawDoc } from '../data/migrate';
 import {
   EMPTY_SYNC_ORDER_KEYS,
   SYNC_FORMAT_VERSION,
   SYNC_MAX_ANCESTOR_HASHES,
+  SYNC_MAX_WALLPAPER_BYTES,
+  WALLPAPER_TOO_LARGE_NOTE,
   type StrippedSyncDial,
   type SyncOrderKeys,
   type SyncPayload,
+  type SyncWallpaperBlob,
 } from './types';
+
+const ALLOWED_WALLPAPER_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -34,6 +40,78 @@ export async function sha256Hex(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function sha256BytesHex(bytes: Uint8Array): Promise<string> {
+  const view = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? bytes
+    : bytes.slice();
+  const digest = await crypto.subtle.digest('SHA-256', view as BufferSource);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export interface LocalWallpaperPrep {
+  wallpaperSynced: boolean;
+  wallpaperBlob?: SyncWallpaperBlob;
+  blobHash: string | null;
+  oversized: boolean;
+  note: string | null;
+}
+
+/**
+ * Prepares the current wallpaper for sync: solid colour, gradient and preset
+ * settings always sync; uploaded images sync up to 1.5 MB and stay local above
+ * the cap with a plain note (never failing the sync).
+ */
+export async function prepareLocalWallpaperForSync(
+  doc: Doc,
+  getBlob?: (key: string) => Promise<Blob | null>,
+): Promise<LocalWallpaperPrep> {
+  const wp = doc.settings.wallpaper;
+  if (wp.mode !== 'image') {
+    return { wallpaperSynced: true, blobHash: null, oversized: false, note: null };
+  }
+  if (!wp.imageKey || !getBlob) {
+    return { wallpaperSynced: false, blobHash: null, oversized: false, note: null };
+  }
+  let blob: Blob | null = null;
+  try {
+    blob = await getBlob(wp.imageKey);
+  } catch {
+    return { wallpaperSynced: false, blobHash: null, oversized: false, note: null };
+  }
+  if (!blob) {
+    return { wallpaperSynced: false, blobHash: null, oversized: false, note: null };
+  }
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (bytes.byteLength === 0) {
+    return { wallpaperSynced: false, blobHash: null, oversized: false, note: null };
+  }
+  if (bytes.byteLength > SYNC_MAX_WALLPAPER_BYTES) {
+    return {
+      wallpaperSynced: false,
+      blobHash: null,
+      oversized: true,
+      note: WALLPAPER_TOO_LARGE_NOTE,
+    };
+  }
+  const mime = ALLOWED_WALLPAPER_MIMES.has(blob.type) ? blob.type : 'image/jpeg';
+  const hash = await sha256BytesHex(bytes);
+  const dataB64 = encodeBase64(bytes);
+  const avgColor = sanitizeColor(wp.avgColor ?? wp.color, '#121417');
+  return {
+    wallpaperSynced: true,
+    wallpaperBlob: {
+      hash,
+      mime,
+      dataB64,
+      byteSize: bytes.byteLength,
+      avgColor,
+    },
+    blobHash: hash,
+    oversized: false,
+    note: null,
+  };
 }
 
 const RANK_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
@@ -224,6 +302,7 @@ export async function buildSyncPayload(
   doc: Doc,
   existingOrderKeys?: SyncOrderKeys,
   ancestorHashes?: ReadonlyArray<string>,
+  wallpaperPrep?: LocalWallpaperPrep,
 ): Promise<SyncPayload> {
   const clone = structuredClone(doc);
   const icons: Record<string, string> = {};
@@ -253,16 +332,31 @@ export async function buildSyncPayload(
     });
   }
 
-  // Wallpapers stay local and are excluded from sync payloads.
-  if (clone.settings.wallpaper.mode === 'image') {
-    clone.settings.wallpaper.mode = 'preset';
-  }
+  // Strip device-local IndexedDB blob references and rotation schedule from payloads.
+  // Solid colour, gradient, preset, and uploaded images up to 1.5 MB sync cleanly.
   clone.settings.wallpaper.imageKey = null;
   clone.settings.wallpaper.storedKeys = [];
   clone.settings.wallpaper.storedAvgColors = {};
+  clone.settings.wallpaper.rotateIntervalMinutes = 0;
   clone.settings.wallpaper.lastRotatedAt = null;
-  delete clone.settings.wallpaper.avgColor;
   clone.settings.lastExportAt = null;
+
+  let wallpaperSynced = false;
+  let wallpaperBlob: SyncWallpaperBlob | undefined;
+  if (clone.settings.wallpaper.mode === 'image') {
+    if (wallpaperPrep?.wallpaperSynced && wallpaperPrep.wallpaperBlob) {
+      wallpaperSynced = true;
+      wallpaperBlob = wallpaperPrep.wallpaperBlob;
+      clone.settings.wallpaper.avgColor = wallpaperBlob.avgColor ?? clone.settings.wallpaper.avgColor;
+    } else {
+      // Oversized (> 1.5 MB) or unavailable local image: keep safe fallback and mark unsynced.
+      clone.settings.wallpaper.mode = 'preset';
+      delete clone.settings.wallpaper.avgColor;
+      wallpaperSynced = false;
+    }
+  } else {
+    wallpaperSynced = wallpaperPrep ? wallpaperPrep.wallpaperSynced : true;
+  }
 
   const orderKeys = ensureOrderKeys(doc, existingOrderKeys);
   const cleanAncestors = ancestorHashes
@@ -278,13 +372,51 @@ export async function buildSyncPayload(
     },
     icons,
     orderKeys,
+    ...(wallpaperSynced ? { wallpaperSynced: true } : {}),
+    ...(wallpaperBlob ? { wallpaperBlob } : {}),
     ...(cleanAncestors.length > 0 ? { ancestorHashes: cleanAncestors } : {}),
+  };
+}
+
+async function validateInboundWallpaperBlob(rawBlob: unknown): Promise<SyncWallpaperBlob | undefined> {
+  if (!isObj(rawBlob)) return undefined;
+  if (typeof rawBlob.hash !== 'string' || !/^[0-9a-f]{64}$/i.test(rawBlob.hash)) return undefined;
+  if (typeof rawBlob.mime !== 'string' || !ALLOWED_WALLPAPER_MIMES.has(rawBlob.mime)) return undefined;
+  if (typeof rawBlob.dataB64 !== 'string' || rawBlob.dataB64.length === 0) return undefined;
+  const maxB64Len = Math.ceil(SYNC_MAX_WALLPAPER_BYTES * 4 / 3) + 16;
+  if (rawBlob.dataB64.length > maxB64Len) return undefined;
+  let bytes: Uint8Array;
+  try {
+    bytes = decodeBase64(rawBlob.dataB64);
+  } catch {
+    return undefined;
+  }
+  if (bytes.byteLength === 0 || bytes.byteLength > SYNC_MAX_WALLPAPER_BYTES) return undefined;
+  const actualHash = await sha256BytesHex(bytes);
+  if (actualHash !== rawBlob.hash.toLowerCase()) return undefined;
+  const avgColor = typeof rawBlob.avgColor === 'string' ? sanitizeColor(rawBlob.avgColor, '#121417') : undefined;
+  return {
+    hash: actualHash,
+    mime: rawBlob.mime,
+    dataB64: rawBlob.dataB64,
+    byteSize: bytes.byteLength,
+    ...(avgColor ? { avgColor } : {}),
   };
 }
 
 export async function hydrateAndValidateSyncPayload(
   raw: unknown,
-): Promise<{ ok: true; doc: Doc; orderKeys: SyncOrderKeys; ancestorHashes: string[] } | { ok: false; error: string }> {
+): Promise<
+  | {
+      ok: true;
+      doc: Doc;
+      orderKeys: SyncOrderKeys;
+      ancestorHashes: string[];
+      wallpaperSynced: boolean;
+      wallpaperBlob?: SyncWallpaperBlob;
+    }
+  | { ok: false; error: string }
+> {
   if (!isObj(raw)) return { ok: false, error: 'Sync payload is not a JSON object.' };
   if (raw.formatVersion !== SYNC_FORMAT_VERSION) {
     return { ok: false, error: `Unsupported sync payload version: ${String(raw.formatVersion)}.` };
@@ -344,5 +476,24 @@ export async function hydrateAndValidateSyncPayload(
     ? [...new Set(raw.ancestorHashes.filter((h): h is string => typeof h === 'string' && /^[0-9a-f]{16,128}$/i.test(h)))].slice(0, SYNC_MAX_ANCESTOR_HASHES)
     : [];
 
-  return { ok: true, doc: checked.doc, orderKeys: ensureOrderKeys(checked.doc, orderKeys), ancestorHashes };
+  let wallpaperSynced = raw.wallpaperSynced === true;
+  let wallpaperBlob: SyncWallpaperBlob | undefined;
+  if (wallpaperSynced && checked.doc.settings.wallpaper.mode === 'image') {
+    wallpaperBlob = await validateInboundWallpaperBlob(raw.wallpaperBlob);
+    if (!wallpaperBlob) {
+      // Missing or invalid wallpaper blob: skip wallpaper sync cleanly rather than failing sync.
+      wallpaperSynced = false;
+    } else if (wallpaperBlob.avgColor) {
+      checked.doc.settings.wallpaper.avgColor = wallpaperBlob.avgColor;
+    }
+  }
+
+  return {
+    ok: true,
+    doc: checked.doc,
+    orderKeys: ensureOrderKeys(checked.doc, orderKeys),
+    ancestorHashes,
+    wallpaperSynced,
+    ...(wallpaperBlob ? { wallpaperBlob } : {}),
+  };
 }

@@ -121,6 +121,8 @@ function buildProviderSteps(provider: WebDavProviderId): HTMLElement {
 export interface SyncSettingsCtx {
   getDoc: () => Doc;
   replaceDoc: (doc: Doc) => Promise<boolean>;
+  getBlob?: (key: string) => Promise<Blob | null>;
+  putBlob?: (key: string, blob: Blob) => Promise<void>;
   rerenderAll: () => void;
   coordinator?: ReturnType<typeof createSyncCoordinator>;
   scheduleAutoSync?: () => void;
@@ -174,6 +176,8 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
   const coordinator: ReturnType<typeof createSyncCoordinator> = ctx.coordinator ?? createSyncCoordinator({
     getDoc: ctx.getDoc,
     replaceDoc: ctx.replaceDoc,
+    getBlob: ctx.getBlob,
+    putBlob: ctx.putBlob,
     onUndoAvailable: (_prev, _report, kind) => showSyncUndoToast(ctx, coordinator, kind ?? 'merge'),
   });
 
@@ -396,7 +400,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
       }),
       el('p', {
         class: 'hint',
-        text: 'All sync data is end-to-end encrypted with AES-256-GCM before it leaves the browser. Wallpapers stay local on each device and are not synced.',
+        text: 'All sync data is end-to-end encrypted with AES-256-GCM before it leaves the browser. Wallpapers sync up to 1.5 MB; larger images stay local.',
       }),
     );
 
@@ -716,6 +720,9 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
         }),
         state.status.backupState
           ? el('div', { class: 'hint', text: state.status.backupState })
+          : null,
+        state.status.wallpaperNote
+          ? el('div', { class: 'hint', 'data-role': 'wallpaper-sync-note', text: state.status.wallpaperNote })
           : null,
         inlineSyncError
           ? el('div', { class: 'error', role: 'alert', text: inlineSyncError })

@@ -4,7 +4,15 @@ import { TOMBSTONE_MAX_AGE_MS, TOMBSTONE_MAX_COUNT, pruneTombstones } from '../d
 import { validateDoc } from '../data/doc';
 import { MAX_ICON_DATA_URL_CHARS } from '../data/icon-cap';
 import { canonicalStringify, ensureOrderKeys, sha256Hex, syncableIconForDial } from './payload';
-import type { MergeReport, SyncBaseSnapshot, SyncConflict, SyncContentCounts, SyncOrderKeys, SyncState } from './types';
+import type {
+  MergeReport,
+  SyncBaseSnapshot,
+  SyncConflict,
+  SyncContentCounts,
+  SyncOrderKeys,
+  SyncState,
+  SyncWallpaperBlob,
+} from './types';
 
 function entityCompareShape<T extends { position?: number; iconThumb?: string }>(entity: T): unknown {
   const copy = structuredClone(entity) as Record<string, unknown>;
@@ -23,13 +31,60 @@ function entityCompareShape<T extends { position?: number; iconThumb?: string }>
   return copy;
 }
 
+export function syncedWallpaperShape(settings: Settings, blobHash?: string | null): Record<string, unknown> {
+  const wp = settings.wallpaper;
+  return {
+    mode: wp.mode,
+    presetId: wp.presetId,
+    gradientId: wp.gradientId,
+    color: wp.color,
+    avgColor: wp.avgColor ?? null,
+    blur: wp.blur,
+    dim: wp.dim,
+    dailyWallpaper: settings.dailyWallpaper,
+    randomWallpaper: settings.randomWallpaper,
+    ...(wp.mode === 'image' && blobHash ? { blobHash } : {}),
+  };
+}
+
+function isDefaultWallpaper(settings: Settings): boolean {
+  const wp = settings.wallpaper;
+  return (
+    wp.mode === 'preset' &&
+    (wp.presetId === 'quiet-dusk' || wp.presetId === null) &&
+    wp.blur === 0 &&
+    wp.dim === 28 &&
+    !settings.dailyWallpaper &&
+    !settings.randomWallpaper
+  );
+}
+
+function applySyncedWallpaperFields(target: Settings, source: Settings, adoptedBlob?: SyncWallpaperBlob): void {
+  const srcWp = source.wallpaper;
+  target.wallpaper.mode = srcWp.mode;
+  target.wallpaper.presetId = srcWp.presetId;
+  target.wallpaper.gradientId = srcWp.gradientId;
+  target.wallpaper.color = srcWp.color;
+  target.wallpaper.blur = srcWp.blur;
+  target.wallpaper.dim = srcWp.dim;
+  target.wallpaper.avgColor = adoptedBlob?.avgColor ?? srcWp.avgColor ?? (srcWp.mode === 'color' ? srcWp.color : target.wallpaper.avgColor);
+  target.dailyWallpaper = source.dailyWallpaper;
+  target.randomWallpaper = source.randomWallpaper;
+}
+
 export async function hasLocalChangesSinceBase(
   doc: Doc,
   base: SyncBaseSnapshot | null,
   localOrderKeys?: SyncOrderKeys,
+  wallpaperOpts?: { blobHash?: string | null; oversized?: boolean },
 ): Promise<boolean> {
   if (!base) return true;
-  const current = await computeBaseSnapshot(doc, base.generation, localOrderKeys);
+  const current = await computeBaseSnapshot(doc, base.generation, localOrderKeys, wallpaperOpts?.blobHash);
+  const wallpaperChanged =
+    !wallpaperOpts?.oversized &&
+    !(doc.settings.wallpaper.mode === 'image' && !wallpaperOpts?.blobHash) &&
+    base.wallpaperHash !== undefined &&
+    current.wallpaperHash !== base.wallpaperHash;
   return (
     canonicalStringify(current.dials) !== canonicalStringify(base.dials) ||
     canonicalStringify(current.folders) !== canonicalStringify(base.folders) ||
@@ -37,6 +92,7 @@ export async function hasLocalChangesSinceBase(
     canonicalStringify(current.notes) !== canonicalStringify(base.notes) ||
     canonicalStringify(current.orderKeys) !== canonicalStringify(base.orderKeys) ||
     current.settingsHash !== base.settingsHash ||
+    wallpaperChanged ||
     (base.weatherCitiesHash !== undefined && current.weatherCitiesHash !== base.weatherCitiesHash)
   );
 }
@@ -64,7 +120,8 @@ const SYNCED_SETTING_KEYS: ReadonlyArray<keyof Settings> = [
 
 function syncSettingsShape(settings: Settings): Record<string, unknown> {
   const copy = structuredClone(settings) as unknown as Record<string, unknown>;
-  // C-03: keep all wallpaper settings strictly device-local (matching PRIVACY.md and UI copy).
+  // Wallpaper fields are hashed separately via syncedWallpaperShape so 1.2.0
+  // envelopes and oversized (> 1.5 MB) local images degrade cleanly.
   delete copy.wallpaper;
   delete copy.dailyWallpaper;
   delete copy.randomWallpaper;
@@ -77,6 +134,7 @@ export async function computeBaseSnapshot(
   doc: Doc,
   generation: number,
   orderKeys?: SyncOrderKeys,
+  wallpaperBlobHash?: string | null,
 ): Promise<SyncBaseSnapshot> {
   const hashObj = async (v: unknown) => sha256Hex(canonicalStringify(v));
   const dials: Record<string, string> = {};
@@ -97,6 +155,7 @@ export async function computeBaseSnapshot(
   for (const eng of doc.settings.customEngines ?? []) {
     customEngines[eng.id] = await hashObj(eng);
   }
+  const wallpaperHash = await hashObj(syncedWallpaperShape(doc.settings, wallpaperBlobHash));
   return {
     generation,
     dials,
@@ -105,6 +164,7 @@ export async function computeBaseSnapshot(
     notes,
     orderKeys: ensureOrderKeys(doc, orderKeys),
     settingsHash: await hashObj(syncSettingsShape(doc.settings)),
+    wallpaperHash,
     settingsFields,
     customEngines,
     weatherCitiesHash: await hashObj(doc.weatherCities),
@@ -347,6 +407,7 @@ export interface MergeDocumentsResult {
   orderKeys: SyncOrderKeys;
   report: MergeReport;
   changed: boolean;
+  adoptedWallpaperBlob?: SyncWallpaperBlob;
 }
 
 export async function mergeDocuments(
@@ -357,6 +418,10 @@ export async function mergeDocuments(
     localOrderKeys?: SyncOrderKeys;
     remoteOrderKeys?: SyncOrderKeys;
     now?: number;
+    remoteWallpaperSynced?: boolean;
+    remoteWallpaperBlob?: SyncWallpaperBlob;
+    localWallpaperBlobHash?: string | null;
+    localWallpaperOversized?: boolean;
   } = {},
 ): Promise<MergeDocumentsResult> {
   const now = options.now ?? Date.now();
@@ -627,6 +692,66 @@ export async function mergeDocuments(
     }
   }
   mergedSettings.customEngines = mergedEngines;
+
+  // Group B: merge synced wallpaper settings (and <= 1.5 MB image blob) when remote
+  // intentionally synced wallpaper. 1.2.0 envelopes or skipped > 1.5 MB images leave
+  // local wallpaper completely untouched.
+  const localWpHash = await hashObj(syncedWallpaperShape(local.settings, options.localWallpaperBlobHash));
+  let adoptedWallpaperBlob: SyncWallpaperBlob | undefined;
+  let wallpaperChanged = false;
+  if (
+    options.remoteWallpaperSynced === true &&
+    !options.localWallpaperOversized &&
+    !(remote.settings.wallpaper.mode === 'image' && !options.remoteWallpaperBlob)
+  ) {
+    const remoteWpHash = await hashObj(syncedWallpaperShape(remote.settings, options.remoteWallpaperBlob?.hash ?? null));
+    if (localWpHash !== remoteWpHash) {
+      let takeRemoteWp: boolean;
+      let isWpConflict = false;
+      const baseWpHash = base?.wallpaperHash;
+      if (baseWpHash !== undefined) {
+        const lChanged = localWpHash !== baseWpHash;
+        const rChanged = remoteWpHash !== baseWpHash;
+        if (rChanged && !lChanged) takeRemoteWp = true;
+        else if (lChanged && !rChanged) takeRemoteWp = false;
+        else {
+          isWpConflict = true;
+          takeRemoteWp = remoteDocTs > localDocTs;
+        }
+      } else if (isDefaultWallpaper(local.settings) && !isDefaultWallpaper(remote.settings)) {
+        takeRemoteWp = true;
+      } else if (!isDefaultWallpaper(local.settings) && isDefaultWallpaper(remote.settings)) {
+        takeRemoteWp = false;
+      } else {
+        isWpConflict = true;
+        takeRemoteWp = remoteDocTs > localDocTs;
+      }
+      if (takeRemoteWp) {
+        applySyncedWallpaperFields(mergedSettings, remote.settings, options.remoteWallpaperBlob);
+        if (remote.settings.wallpaper.mode === 'image' && options.remoteWallpaperBlob) {
+          adoptedWallpaperBlob = options.remoteWallpaperBlob;
+        }
+        wallpaperChanged = true;
+        settingsChanged = true;
+      }
+      if (isWpConflict) {
+        if (takeRemoteWp) report.conflictsKeptRemote += 1;
+        else report.conflictsKeptLocal += 1;
+        report.conflicts.push({
+          kind: 'settings',
+          id: 'wallpaper',
+          label: 'Wallpaper',
+          kept: takeRemoteWp ? 'remote' : 'local',
+          localUpdatedAt: localDocTs,
+          remoteUpdatedAt: remoteDocTs,
+          reason: takeRemoteWp
+            ? 'Wallpaper changed on both devices; kept newer remote wallpaper.'
+            : 'Wallpaper changed on both devices; kept local wallpaper.',
+        });
+      }
+    }
+  }
+
   if (settingsChanged) report.updated += 1;
 
   // Base-aware 3-way merge of weather cities so deletions sync and do not resurrect.
@@ -706,10 +831,15 @@ export async function mergeDocuments(
 
   // C-15: remove dead mismatched hash comparison; rely on exact structural/report checks.
   const afterCitiesHash = await hashObj(safeDoc.weatherCities);
+  const afterWpHash = await hashObj(
+    syncedWallpaperShape(safeDoc.settings, adoptedWallpaperBlob?.hash ?? options.localWallpaperBlobHash),
+  );
   const changed =
     report.added > 0 ||
     report.updated > 0 ||
     report.deleted > 0 ||
+    wallpaperChanged ||
+    localWpHash !== afterWpHash ||
     localCitiesHash !== afterCitiesHash ||
     canonicalStringify(localOrderKeys) !== canonicalStringify(ensureOrderKeys(safeDoc, finalOrderKeys)) ||
     local.dials.length !== safeDoc.dials.length ||
@@ -723,6 +853,7 @@ export async function mergeDocuments(
     orderKeys: ensureOrderKeys(safeDoc, finalOrderKeys),
     report,
     changed,
+    ...(adoptedWallpaperBlob ? { adoptedWallpaperBlob } : {}),
   };
 }
 
@@ -799,6 +930,11 @@ export async function buildReplacedDoc(
   remote: Doc,
   remoteOrderKeys?: SyncOrderKeys,
   now = Date.now(),
+  wallpaperOpts?: {
+    remoteWallpaperSynced?: boolean;
+    remoteWallpaperBlob?: SyncWallpaperBlob;
+    localWallpaperBlobHash?: string | null;
+  },
 ): Promise<MergeDocumentsResult> {
   const hashObj = async (v: unknown) => sha256Hex(canonicalStringify(v));
 
@@ -808,6 +944,17 @@ export async function buildReplacedDoc(
   }
   nextSettings.customEngines = structuredClone(remote.settings.customEngines ?? []);
   nextSettings.onboardingCompleted = true;
+
+  let adoptedWallpaperBlob: SyncWallpaperBlob | undefined;
+  if (
+    wallpaperOpts?.remoteWallpaperSynced === true &&
+    !(remote.settings.wallpaper.mode === 'image' && !wallpaperOpts.remoteWallpaperBlob)
+  ) {
+    applySyncedWallpaperFields(nextSettings, remote.settings, wallpaperOpts.remoteWallpaperBlob);
+    if (remote.settings.wallpaper.mode === 'image' && wallpaperOpts.remoteWallpaperBlob) {
+      adoptedWallpaperBlob = wallpaperOpts.remoteWallpaperBlob;
+    }
+  }
 
   const nextDoc: Doc = {
     schemaVersion: local.schemaVersion,
@@ -852,6 +999,7 @@ export async function buildReplacedDoc(
     notes: local.notes,
     weatherCities: local.weatherCities,
     settings: syncSettingsShape(local.settings),
+    wallpaper: syncedWallpaperShape(local.settings, wallpaperOpts?.localWallpaperBlobHash),
   });
   const nextShapeHash = await hashObj({
     dials: safeDoc.dials.map((d) => entityCompareShape(d)),
@@ -860,6 +1008,7 @@ export async function buildReplacedDoc(
     notes: safeDoc.notes,
     weatherCities: safeDoc.weatherCities,
     settings: syncSettingsShape(safeDoc.settings),
+    wallpaper: syncedWallpaperShape(safeDoc.settings, adoptedWallpaperBlob?.hash ?? wallpaperOpts?.localWallpaperBlobHash),
   });
 
   const report: MergeReport = {
@@ -877,5 +1026,6 @@ export async function buildReplacedDoc(
     orderKeys: finalOrderKeys,
     report,
     changed: localShapeHash !== nextShapeHash,
+    ...(adoptedWallpaperBlob ? { adoptedWallpaperBlob } : {}),
   };
 }

@@ -331,7 +331,7 @@ export function openMergeReportDialog(report: MergeReport): void {
 
   openDialog({
     title: 'Sync merge report',
-    lede: `Completed ${new Date(report.at).toLocaleString()}. Wallpapers stay local and are not synced.`,
+    lede: `Completed ${new Date(report.at).toLocaleString()}. Wallpapers sync up to 1.5 MB; larger images stay local.`,
     wide: true,
     body: el('div', {}, grid, el('h3', { style: 'font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);margin:14px 0 4px', text: 'Conflicts' }), list),
     actions: [{ label: 'Done', kind: 'primary', onClick: () => undefined }],

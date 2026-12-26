@@ -1618,3 +1618,129 @@ test('Group A UI: first connect shows Merge/Replace dialog, Merge keeps both, Re
     }
   });
 });
+
+test('Group B UI: small uploaded wallpaper syncs and paints via applyWallpaper, and oversized (> 1.5 MB) shows plain note in Settings', async () => {
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { createEmptySyncState, SYNC_MAX_WALLPAPER_BYTES } = await import('../.test-build/sync/types.js');
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const { persistSyncKeyPreference, saveSyncState } = await import('../.test-build/sync/state.js');
+  const { saveSyncFileHandle, clearSyncFileHandle } = await import('../.test-build/sync/file-route.js');
+  const { applyWallpaper } = await import('../.test-build/ui/wallpaper.js');
+
+  const key = await deriveMasterKey('group-b-wallpaper-ui-test!!');
+
+  await withSyncUiEnv({ grantOrigin: false }, null, async () => {
+    const prevCreateObjectUrl = URL.createObjectURL;
+    URL.createObjectURL = () => 'blob:synced-wallpaper-preview';
+    try {
+      const fileBox = { text: '' };
+      const handle = {
+        name: 'sync.json',
+        async queryPermission() { return 'granted'; },
+        async requestPermission() { return 'granted'; },
+        async getFile() { return new File([fileBox.text], 'sync.json', { type: 'application/json' }); },
+        async createWritable() {
+          let buf = '';
+          return { async write(d) { buf = String(d); }, async close() { fileBox.text = buf; } };
+        },
+      };
+
+      const blobsA = new Map();
+      const blobsB = new Map();
+      const imgBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+      blobsA.set('wallpaper-a-1', new Blob([imgBytes], { type: 'image/jpeg' }));
+
+      let docA = createDefaultDoc(false);
+      docA.settings.wallpaper.mode = 'image';
+      docA.settings.wallpaper.imageKey = 'wallpaper-a-1';
+      docA.settings.wallpaper.storedKeys = ['wallpaper-a-1'];
+      docA.settings.wallpaper.avgColor = '#2b4c6f';
+      let stateA = { ...createEmptySyncState(), fileEnabled: true };
+      const coordA = createSyncCoordinator({
+        getDoc: () => docA,
+        replaceDoc: async (next) => { docA = next; return true; },
+        getBlob: async (k) => blobsA.get(k) ?? null,
+        putBlob: async (k, b) => { blobsA.set(k, b); },
+        getHandle: async () => handle,
+        loadState: async () => stateA,
+        saveState: async (next) => { stateA = next; },
+        getKeyMaterial: async () => key,
+      });
+      assert.equal((await coordA.runFileSync(key, 'file')).ok, true);
+
+      // Device B receives wallpaper and paints it on #wallpaper.
+      let docB = createDefaultDoc(false);
+      let stateB = { ...createEmptySyncState(), fileEnabled: true };
+      const coordB = createSyncCoordinator({
+        getDoc: () => docB,
+        replaceDoc: async (next) => { docB = next; return true; },
+        getBlob: async (k) => blobsB.get(k) ?? null,
+        putBlob: async (k, b) => { blobsB.set(k, b); },
+        getHandle: async () => handle,
+        loadState: async () => stateB,
+        saveState: async (next) => { stateB = next; },
+        getKeyMaterial: async () => key,
+      });
+      assert.equal((await coordB.runFileSync(key, 'file')).ok, true);
+
+      const wpRoot = document.createElement('div');
+      wpRoot.id = 'wallpaper';
+      const wpLayer = document.createElement('div');
+      wpLayer.className = 'wp-layer';
+      const wpDim = document.createElement('div');
+      wpDim.className = 'wp-dim';
+      wpRoot.append(wpLayer, wpDim);
+      document.body.append(wpRoot);
+
+      await applyWallpaper(docB.settings, { getBlob: async (k) => blobsB.get(k) ?? null });
+      assert.match(wpLayer.style.backgroundImage, /blob:synced-wallpaper-preview/, 'synced uploaded image painted on receiving browser');
+      assert.equal(wpRoot.dataset.wallpaperMode, 'image');
+
+      // Oversized wallpaper (> 1.5 MB) displays plain note in Settings Sync section.
+      blobsA.set('wallpaper-oversized', new Blob([new Uint8Array(SYNC_MAX_WALLPAPER_BYTES + 2048)], { type: 'image/jpeg' }));
+      docA.settings.wallpaper.imageKey = 'wallpaper-oversized';
+      await persistSyncKeyPreference(key, false);
+      await saveSyncFileHandle(handle);
+      await saveSyncState({ ...createEmptySyncState(), fileEnabled: true, primaryRoute: 'file' });
+
+      const g = globalThis;
+      const savedOpen = g.showOpenFilePicker;
+      const savedSave = g.showSaveFilePicker;
+      g.showOpenFilePicker = async () => [handle];
+      g.showSaveFilePicker = async () => handle;
+      try {
+        const section = buildSyncSection({
+          getDoc: () => docA,
+          replaceDoc: async (next) => { docA = next; return true; },
+          getBlob: async (k) => blobsA.get(k) ?? null,
+          putBlob: async (k, b) => { blobsA.set(k, b); },
+          rerenderAll: () => undefined,
+        });
+        document.body.append(section);
+
+        const syncBtn = await waitFor(
+          () => [...section.querySelectorAll('button')].find((b) => b.textContent === 'Sync now'),
+          2000,
+          'Sync now button (wallpaper)',
+        );
+        assert.match(section.textContent, /1\.5 MB/, 'Settings help text mentions 1.5 MB wallpaper sync');
+        assert.equal(/stay local on each device and are not synced/i.test(section.textContent), false, 'old wording removed');
+        syncBtn.click();
+
+        const noteEl = await waitFor(
+          () => section.querySelector('[data-role="wallpaper-sync-note"]'),
+          3000,
+          'wallpaper too large note in Settings',
+        );
+        assert.match(noteEl.textContent, /too large to sync/i);
+        assert.match(noteEl.textContent, /1\.5 MB/i);
+      } finally {
+        await clearSyncFileHandle();
+        if (savedOpen === undefined) delete g.showOpenFilePicker; else g.showOpenFilePicker = savedOpen;
+        if (savedSave === undefined) delete g.showSaveFilePicker; else g.showSaveFilePicker = savedSave;
+      }
+    } finally {
+      URL.createObjectURL = prevCreateObjectUrl;
+    }
+  });
+});

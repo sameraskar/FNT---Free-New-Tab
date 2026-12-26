@@ -1284,3 +1284,142 @@ test('Group A: isUntouchedStarterDoc detects fresh starter installs vs user-edit
   assert.equal(state.lastGeneration, 0, 'undo replace resets tracking so remote is not wiped');
   assert.equal(state.lastEnvelopeHash, null);
 });
+
+test('Group B: solid colour, preset, and <= 1.5 MB uploaded wallpaper sync with avgColor; > 1.5 MB skips with note; 1.2.0 envelope still merges', async () => {
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const { SYNC_MAX_WALLPAPER_BYTES } = await import('../.test-build/sync/types.js');
+  const { encryptSyncPayload } = await import('../.test-build/sync/crypto.js');
+  const { canonicalStringify } = await import('../.test-build/sync/payload.js');
+  const key = await getKeyMaterial();
+
+  const fileBox = { text: '' };
+  const makeHandle = () => ({
+    name: 'sync.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return new File([fileBox.text], 'sync.json', { type: 'application/json' }); },
+    async createWritable() {
+      let buf = '';
+      return { async write(d) { buf = String(d); }, async close() { fileBox.text = buf; } };
+    },
+  });
+
+  const blobsA = new Map();
+  const blobsB = new Map();
+  let docA = createDefaultDoc(false);
+  let docB = createDefaultDoc(false);
+  addDial(docA, 'https://wp.example/', 'WP');
+  let stateA = { ...createEmptySyncState(), fileEnabled: true };
+  let stateB = { ...createEmptySyncState(), fileEnabled: true };
+
+  const coordA = createSyncCoordinator({
+    getDoc: () => docA,
+    replaceDoc: async (next) => { docA = next; return true; },
+    getBlob: async (k) => blobsA.get(k) ?? null,
+    putBlob: async (k, b) => { blobsA.set(k, b); },
+    getHandle: async () => makeHandle(),
+    loadState: async () => stateA,
+    saveState: async (next) => { stateA = next; },
+    getKeyMaterial: async () => key,
+  });
+  const coordB = createSyncCoordinator({
+    getDoc: () => docB,
+    replaceDoc: async (next) => { docB = next; return true; },
+    getBlob: async (k) => blobsB.get(k) ?? null,
+    putBlob: async (k, b) => { blobsB.set(k, b); },
+    getHandle: async () => makeHandle(),
+    loadState: async () => stateB,
+    saveState: async (next) => { stateB = next; },
+    getKeyMaterial: async () => key,
+  });
+
+  // 1) Solid colour syncs from A to B with matching avgColor.
+  docA.settings.wallpaper.mode = 'color';
+  docA.settings.wallpaper.color = '#245880';
+  docA.settings.wallpaper.avgColor = '#245880';
+  docA.updatedAt = new Date(Date.now() + 1000).toISOString();
+  assert.equal((await coordA.runFileSync(key, 'file')).ok, true);
+  const syncB1 = await coordB.runFileSync(key, 'file');
+  assert.equal(syncB1.ok, true);
+  assert.equal(docB.settings.wallpaper.mode, 'color', 'solid colour mode synced to B');
+  assert.equal(docB.settings.wallpaper.color, '#245880', 'solid colour value synced to B');
+  assert.equal(docB.settings.wallpaper.avgColor, '#245880', 'avgColor followed synced solid colour');
+
+  // 2) Preset wallpaper syncs from B back to A with matching avgColor.
+  docB.settings.wallpaper.mode = 'preset';
+  docB.settings.wallpaper.presetId = 'ember-ridge';
+  docB.settings.wallpaper.avgColor = '#231917';
+  docB.updatedAt = new Date(Date.now() + 2000).toISOString();
+  assert.equal((await coordB.runFileSync(key, 'file')).ok, true);
+  const syncA2 = await coordA.runFileSync(key, 'file');
+  assert.equal(syncA2.ok, true);
+  assert.equal(docA.settings.wallpaper.mode, 'preset', 'preset mode synced to A');
+  assert.equal(docA.settings.wallpaper.presetId, 'ember-ridge', 'presetId synced to A');
+  assert.equal(docA.settings.wallpaper.avgColor, '#231917', 'avgColor followed synced preset');
+
+  // 3) Small uploaded image (<= 1.5 MB) syncs from A to B, stores blob in B, and preserves avgColor.
+  const smallBytes = new Uint8Array(1024);
+  for (let i = 0; i < smallBytes.length; i += 1) smallBytes[i] = (i * 13) & 0xff;
+  blobsA.set('wallpaper-small-1', new Blob([smallBytes], { type: 'image/jpeg' }));
+  docA.settings.wallpaper.mode = 'image';
+  docA.settings.wallpaper.imageKey = 'wallpaper-small-1';
+  docA.settings.wallpaper.storedKeys = ['wallpaper-small-1'];
+  docA.settings.wallpaper.avgColor = '#336699';
+  docA.updatedAt = new Date(Date.now() + 3000).toISOString();
+
+  const syncA3 = await coordA.runFileSync(key, 'file');
+  assert.equal(syncA3.ok, true);
+  assert.equal(syncA3.wallpaperNote, null, 'no warning for image <= 1.5 MB');
+  const syncB3 = await coordB.runFileSync(key, 'file');
+  assert.equal(syncB3.ok, true);
+  assert.equal(docB.settings.wallpaper.mode, 'image', 'uploaded image mode synced to B');
+  assert.ok(docB.settings.wallpaper.imageKey, 'B stored synced image under local key');
+  assert.equal(docB.settings.wallpaper.avgColor, '#336699', 'avgColor followed synced uploaded image');
+  const receivedBlob = blobsB.get(docB.settings.wallpaper.imageKey);
+  assert.ok(receivedBlob, 'receiving browser wrote image blob to storage');
+  assert.equal(receivedBlob.size, smallBytes.byteLength, 'receiving blob byte length matches');
+  assert.deepEqual(new Uint8Array(await receivedBlob.arrayBuffer()), smallBytes, 'receiving blob bytes match exactly');
+
+  // 4) Oversized uploaded image (> 1.5 MB) is skipped with plain note; dial sync still succeeds and B's wallpaper stays untouched.
+  const hugeBytes = new Uint8Array(SYNC_MAX_WALLPAPER_BYTES + 1024);
+  blobsA.set('wallpaper-huge-1', new Blob([hugeBytes], { type: 'image/jpeg' }));
+  docA.settings.wallpaper.mode = 'image';
+  docA.settings.wallpaper.imageKey = 'wallpaper-huge-1';
+  docA.settings.wallpaper.storedKeys = ['wallpaper-small-1', 'wallpaper-huge-1'];
+  docA.settings.wallpaper.avgColor = '#991122';
+  addDial(docA, 'https://after-huge.example/', 'AfterHuge');
+  docA.updatedAt = new Date(Date.now() + 4000).toISOString();
+
+  const syncA4 = await coordA.runFileSync(key, 'file');
+  assert.equal(syncA4.ok, true, 'oversized wallpaper never fails sync');
+  assert.match(syncA4.wallpaperNote ?? '', /too large to sync/i);
+  assert.match(syncA4.wallpaperNote ?? '', /1\.5 MB/i);
+  assert.match(stateA.status.wallpaperNote ?? '', /1\.5 MB/i);
+
+  const bImageKeyBefore = docB.settings.wallpaper.imageKey;
+  const syncB4 = await coordB.runFileSync(key, 'file');
+  assert.equal(syncB4.ok, true);
+  assert.ok(docB.dials.some((d) => d.title === 'AfterHuge'), 'dials still synced when wallpaper was oversized');
+  assert.equal(docB.settings.wallpaper.imageKey, bImageKeyBefore, 'B kept its existing wallpaper untouched');
+  assert.equal(docB.settings.wallpaper.avgColor, '#336699');
+
+  // 5) Old 1.2.0 envelope without wallpaperSynced/wallpaperBlob still decrypts and merges without wiping receiver wallpaper.
+  const legacyDoc = createDefaultDoc(false);
+  addDial(legacyDoc, 'https://from-120.example/', 'From120');
+  legacyDoc.settings.wallpaper.mode = 'preset';
+  legacyDoc.settings.wallpaper.presetId = 'quiet-dusk';
+  const legacyPayload = await buildSyncPayload(legacyDoc);
+  delete legacyPayload.wallpaperSynced;
+  delete legacyPayload.wallpaperBlob;
+  const legacyEnv = await encryptSyncPayload(canonicalStringify(legacyPayload), key, {
+    generation: stateB.lastGeneration + 1,
+    deviceId: 'old-120-dev',
+  });
+  fileBox.text = JSON.stringify(legacyEnv, null, 2);
+
+  const syncB5 = await coordB.runFileSync(key, 'file');
+  assert.equal(syncB5.ok, true, '1.2.0 envelope without wallpaper fields merges cleanly');
+  assert.ok(docB.dials.some((d) => d.title === 'From120'), '1.2.0 dial merged');
+  assert.equal(docB.settings.wallpaper.mode, 'image', '1.2.0 envelope did not clobber 1.3.0 wallpaper');
+  assert.equal(docB.settings.wallpaper.imageKey, bImageKeyBefore);
+});

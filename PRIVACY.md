@@ -13,7 +13,7 @@ With optional sync turned on, only AES-256-GCM end-to-end encrypted bytes leave 
 - **Route 1 (sync file, default):** written to a file inside a folder you already have (for example Google Drive, OneDrive or Dropbox). On Firefox, this is a manual export and import of the same encrypted file.
 - **Route 2 (WebDAV, optional extra):** uploaded to your own WebDAV server (for example Koofr or Nextcloud) after you grant site permission for that exact origin only. Your WebDAV app password is stored locally in your browser only and is never placed inside the encrypted sync file.
 
-Wallpapers always stay local on each device and are not synced.
+Wallpapers sync up to 1.5 MB (solid colours, gradients, presets and uploaded images up to 1.5 MB, encrypted inside the same sync envelope); larger uploaded images stay local on your device.
 
 The extension makes network requests only in these cases, each started by your own action (a fresh install makes zero network requests on first open because starter dials use local letter tiles):
 
