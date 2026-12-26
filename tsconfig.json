@@ -9,6 +9,7 @@
     "outDir": ".build",
     "rootDir": "src",
     "sourceMap": false,
+    "removeComments": true,
     "isolatedModules": true,
     "forceConsistentCasingInFileNames": true,
     "types": []

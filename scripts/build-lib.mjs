@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { zipSync } from 'fflate';
+import ts from 'typescript';
 
 const ROOT = process.cwd();
 const BUILD = join(ROOT, '.build');
@@ -59,6 +60,36 @@ function manifestFor(browser) {
   return base;
 }
 
+function compactEmittedJs(file, source) {
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.ES2022, false);
+  const templateSpans = [];
+  const visit = (node) => {
+    if (ts.isTemplateLiteral(node)) {
+      templateSpans.push([node.getStart(sf), node.getEnd()]);
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  const inTemplate = (offset) => templateSpans.some(([s, e]) => offset > s && offset < e);
+  const lines = source.split(/\r?\n/);
+  const out = [];
+  let offset = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i];
+    const lineLen = rawLine.length;
+    const sepLen = source[offset + lineLen] === '\r' ? 2 : 1;
+    if (inTemplate(offset)) {
+      out.push(rawLine);
+    } else {
+      const trimmed = rawLine.replace(/^[ \t]+/, '');
+      if (trimmed.length > 0) out.push(trimmed);
+    }
+    offset += lineLen + sepLen;
+  }
+  return `${out.join('\n')}\n`;
+}
+
 function fixSpecifiers(file) {
   let source = readFileSync(file, 'utf8');
   source = source.replace(/(from\s+['"])(\.{1,2}\/[^'"]+?)(['"])/g, (m, a, p, c) =>
@@ -70,6 +101,7 @@ function fixSpecifiers(file) {
   source = source.replace(/(import\(\s*['"])(\.{1,2}\/[^'"]+?)(['"]\s*\))/g, (m, a, p, c) =>
     /\.[a-z]+$/.test(p) ? m : `${a}${p}.js${c}`,
   );
+  source = compactEmittedJs(file, source);
   writeFileSync(file, source);
 }
 
