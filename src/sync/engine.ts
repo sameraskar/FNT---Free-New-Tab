@@ -163,6 +163,7 @@ export type ApplyRemoteResult =
       replaced: boolean;
       adoptedWallpaperBlob?: SyncWallpaperBlob;
       mergedBookmarks?: SyncBookmarksPayload;
+      adoptedBookmarkIds?: Record<string, string>;
       remoteBookmarks?: SyncBookmarksPayload;
       remoteAncestors: string[];
       keyMaterial: SyncKeyMaterial;
@@ -259,7 +260,7 @@ export async function applyRemoteEnvelope(
   } else if (!state.base || !state.lastEnvelopeHash) {
     effectiveBase = null;
     diverged = false;
-  } else if (hydrated.ancestorHashes.includes(state.lastEnvelopeHash)) {
+  } else if (incomingHash === state.lastEnvelopeHash || hydrated.ancestorHashes.includes(state.lastEnvelopeHash)) {
     effectiveBase = state.base;
     diverged = false;
   } else {
@@ -306,6 +307,7 @@ export async function applyRemoteEnvelope(
   };
 
   let mergedBookmarks: SyncBookmarksPayload | undefined;
+  let adoptedBookmarkIds: Record<string, string> | undefined;
   let bookmarksChanged = false;
   if (options.bookmarksEnabled && options.localBookmarks) {
     if (hydrated.bookmarks) {
@@ -317,6 +319,7 @@ export async function applyRemoteEnvelope(
           now: options.now,
         });
         mergedBookmarks = bmRes.payload;
+        adoptedBookmarkIds = bmRes.adoptedIdMap;
         bookmarksChanged = bmRes.changed;
         merged.report.added += bmRes.added;
         merged.report.updated += bmRes.updated;
@@ -373,6 +376,7 @@ export async function applyRemoteEnvelope(
     replaced: replaceMode,
     ...(merged.adoptedWallpaperBlob ? { adoptedWallpaperBlob: merged.adoptedWallpaperBlob } : {}),
     ...(mergedBookmarks ? { mergedBookmarks } : {}),
+    ...(adoptedBookmarkIds ? { adoptedBookmarkIds } : {}),
     ...(hydrated.bookmarks ? { remoteBookmarks: hydrated.bookmarks } : {}),
     remoteAncestors: hydrated.ancestorHashes,
     keyMaterial: decrypted.keyMaterial,

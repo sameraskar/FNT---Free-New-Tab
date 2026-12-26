@@ -513,3 +513,343 @@ test('Group C: oversized tree (> 20,000 items) refused, non-http(s) URLs dropped
     'local bookmarks survive 1.2.0 envelope with zero deletions',
   );
 });
+
+function makeWebDavServerFetch(server) {
+  return async (_url, init = {}) => {
+    const method = (init.method ?? 'GET').toUpperCase();
+    if (method === 'GET') {
+      if (!server.text) return new Response('', { status: 404 });
+      return new Response(server.text, { status: 200, headers: { ETag: server.etag } });
+    }
+    if (method === 'PUT') {
+      const ifMatch = init.headers?.['If-Match'];
+      if (ifMatch && server.etag && ifMatch !== server.etag) {
+        return new Response('Precondition Failed', { status: 412 });
+      }
+      server.text = String(init.body ?? '');
+      server.etag = `"e${++server.ver}"`;
+      return new Response(null, { status: 204, headers: { ETag: server.etag } });
+    }
+    return new Response('', { status: 405 });
+  };
+}
+
+function makeNormalizingChromiumBookmarks() {
+  const api = makeMockBookmarksApi('chromium');
+  const norm = (u) => {
+    if (typeof u !== 'string') return u;
+    try { return new URL(u).href; } catch { return u; }
+  };
+  return {
+    ...api,
+    async create(details) {
+      return api.create(details.url !== undefined ? { ...details, url: norm(details.url) } : details);
+    },
+    async update(id, changes) {
+      return api.update(id, changes.url !== undefined ? { ...changes, url: norm(changes.url) } : changes);
+    },
+  };
+}
+
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('Fix 1: bookmark deletion propagates across URL canonicalization, sibling shifts, pre-existing shared bookmarks, browserId changes, and same-envelope bookmark enable', async (t) => {
+  const key = await getKey();
+  const davCfg = { url: 'https://dav.example/sync.json', username: 'u', appPassword: 'p' };
+
+  await t.test('1a: URL canonicalization difference does not bump updatedAt or resurrect deleted bookmark', async () => {
+    const server = { text: '', etag: '', ver: 0 };
+    const fetchImpl = makeWebDavServerFetch(server);
+    const bmA = makeMockBookmarksApi('chromium');
+    const bmB = makeNormalizingChromiumBookmarks();
+    const alpha = await bmA.create({ parentId: bmA.roots.toolbar, title: 'Alpha', url: 'https://alpha.example' });
+    await bmA.create({ parentId: bmA.roots.toolbar, title: 'Beta', url: 'https://beta.example/' });
+
+    let docA = createDefaultDoc(false);
+    let docB = createDefaultDoc(false);
+    let stA = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+    let stB = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+    let mapA = createEmptyBookmarksMap();
+    let mapB = createEmptyBookmarksMap();
+
+    const cA = createSyncCoordinator({ getDoc: () => docA, replaceDoc: async (d) => { docA = d; return true; }, getBookmarksApi: () => bmA, loadBookmarksMap: async () => structuredClone(mapA), saveBookmarksMap: async (m) => { mapA = structuredClone(m); }, loadState: async () => stA, saveState: async (s) => { stA = s; }, getKeyMaterial: async () => key, getWebDavConfig: async () => davCfg, fetchImpl });
+    const cB = createSyncCoordinator({ getDoc: () => docB, replaceDoc: async (d) => { docB = d; return true; }, getBookmarksApi: () => bmB, loadBookmarksMap: async () => structuredClone(mapB), saveBookmarksMap: async (m) => { mapB = structuredClone(m); }, loadState: async () => stB, saveState: async (s) => { stB = s; }, getKeyMaterial: async () => key, getWebDavConfig: async () => davCfg, fetchImpl });
+
+    assert.equal((await cA.runWebDavSync(key)).ok, true);
+    assert.equal((await cB.runWebDavSync(key)).ok, true);
+    assert.equal(bmB.flattenBookmarks().length, 2);
+
+    await pause(10);
+    await bmA.remove(alpha.id);
+    assert.equal((await cA.runWebDavSync(key)).ok, true);
+    await pause(10);
+    assert.equal((await cB.runWebDavSync(key)).ok, true);
+    assert.deepEqual(
+      bmB.flattenBookmarks().map((b) => b.title),
+      ['Beta'],
+      'Alpha deletion propagated to B despite URL trailing-slash canonicalization',
+    );
+
+    // Second sync after delete stays deleted with zero duplicates.
+    bmB.resetStats();
+    assert.equal((await cA.runWebDavSync(key)).ok, true);
+    assert.equal((await cB.runWebDavSync(key)).ok, true);
+    assert.deepEqual(bmB.flattenBookmarks().map((b) => b.title), ['Beta']);
+    assert.equal(bmB.stats().createCalls, 0);
+  });
+
+  await t.test('1b: sibling position shift on B never bumps updatedAt or resurrects a deleted bookmark', async () => {
+    const server = { text: '', etag: '', ver: 0 };
+    const fetchImpl = makeWebDavServerFetch(server);
+    const bmA = makeMockBookmarksApi('chromium');
+    const bmB = makeMockBookmarksApi('chromium');
+    await bmA.create({ parentId: bmA.roots.toolbar, title: 'First', url: 'https://first.example/' });
+    const second = await bmA.create({ parentId: bmA.roots.toolbar, title: 'Second', url: 'https://second.example/' });
+
+    let docA = createDefaultDoc(false);
+    let docB = createDefaultDoc(false);
+    let stA = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+    let stB = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+    let mapA = createEmptyBookmarksMap();
+    let mapB = createEmptyBookmarksMap();
+
+    const cA = createSyncCoordinator({ getDoc: () => docA, replaceDoc: async (d) => { docA = d; return true; }, getBookmarksApi: () => bmA, loadBookmarksMap: async () => structuredClone(mapA), saveBookmarksMap: async (m) => { mapA = structuredClone(m); }, loadState: async () => stA, saveState: async (s) => { stA = s; }, getKeyMaterial: async () => key, getWebDavConfig: async () => davCfg, fetchImpl });
+    const cB = createSyncCoordinator({ getDoc: () => docB, replaceDoc: async (d) => { docB = d; return true; }, getBookmarksApi: () => bmB, loadBookmarksMap: async () => structuredClone(mapB), saveBookmarksMap: async (m) => { mapB = structuredClone(m); }, loadState: async () => stB, saveState: async (s) => { stB = s; }, getKeyMaterial: async () => key, getWebDavConfig: async () => davCfg, fetchImpl });
+
+    assert.equal((await cA.runWebDavSync(key)).ok, true);
+    assert.equal((await cB.runWebDavSync(key)).ok, true);
+
+    await pause(10);
+    await bmA.remove(second.id);
+    assert.equal((await cA.runWebDavSync(key)).ok, true);
+
+    await pause(10);
+    // Inserting a new bookmark at index 0 shifts Second's position without editing Second.
+    await bmB.create({ parentId: bmB.roots.toolbar, index: 0, title: 'NewTop', url: 'https://newtop.example/' });
+    assert.equal((await cB.runWebDavSync(key)).ok, true);
+    assert.deepEqual(
+      bmB.flattenBookmarks().map((b) => b.title).sort(),
+      ['First', 'NewTop'],
+      'Second stays deleted on B even after a sibling shift changed its index',
+    );
+  });
+
+  await t.test('1c: pre-existing identical bookmarks on both browsers reconcile on first Merge without duplicates so delete propagates', async () => {
+    const server = { text: '', etag: '', ver: 0 };
+    const fetchImpl = makeWebDavServerFetch(server);
+    const bmA = makeMockBookmarksApi('chromium');
+    const bmB = makeMockBookmarksApi('chromium');
+    const ghA = await bmA.create({ parentId: bmA.roots.toolbar, title: 'GitHub', url: 'https://github.com/' });
+    await bmB.create({ parentId: bmB.roots.toolbar, title: 'GitHub', url: 'https://github.com/' });
+
+    let docA = createDefaultDoc(false);
+    let docB = createDefaultDoc(false);
+    let stA = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+    let stB = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+    let mapA = createEmptyBookmarksMap();
+    let mapB = createEmptyBookmarksMap();
+
+    const cA = createSyncCoordinator({ getDoc: () => docA, replaceDoc: async (d) => { docA = d; return true; }, getBookmarksApi: () => bmA, loadBookmarksMap: async () => structuredClone(mapA), saveBookmarksMap: async (m) => { mapA = structuredClone(m); }, loadState: async () => stA, saveState: async (s) => { stA = s; }, getKeyMaterial: async () => key, getWebDavConfig: async () => davCfg, fetchImpl });
+    const cB = createSyncCoordinator({ getDoc: () => docB, replaceDoc: async (d) => { docB = d; return true; }, getBookmarksApi: () => bmB, loadBookmarksMap: async () => structuredClone(mapB), saveBookmarksMap: async (m) => { mapB = structuredClone(m); }, loadState: async () => stB, saveState: async (s) => { stB = s; }, getKeyMaterial: async () => key, getWebDavConfig: async () => davCfg, fetchImpl });
+
+    assert.equal((await cA.runWebDavSync(key, { bookmarksFirstSyncMode: 'merge' })).ok, true);
+    assert.equal((await cB.runWebDavSync(key, { bookmarksFirstSyncMode: 'merge' })).ok, true);
+    assert.equal((await cA.runWebDavSync(key)).ok, true);
+    assert.equal(bmA.flattenBookmarks().length, 1, 'no duplicate GitHub created on A');
+    assert.equal(bmB.flattenBookmarks().length, 1, 'no duplicate GitHub created on B');
+
+    await pause(10);
+    await bmA.remove(ghA.id);
+    assert.equal((await cA.runWebDavSync(key)).ok, true);
+    await pause(10);
+    assert.equal((await cB.runWebDavSync(key)).ok, true);
+    assert.deepEqual(bmB.flattenBookmarks(), [], 'GitHub deleted cleanly on B with no ghost copy left');
+  });
+
+  await t.test('1d: browser B re-indexing a bookmark to a new browserId still deletes when A deletes it', async () => {
+    const server = { text: '', etag: '', ver: 0 };
+    const fetchImpl = makeWebDavServerFetch(server);
+    const bmA = makeMockBookmarksApi('chromium');
+    const bmB = makeMockBookmarksApi('chromium');
+    const a1 = await bmA.create({ parentId: bmA.roots.toolbar, title: 'Docs', url: 'https://docs.example/' });
+    await bmA.create({ parentId: bmA.roots.toolbar, title: 'Keep', url: 'https://keep.example/' });
+
+    let docA = createDefaultDoc(false);
+    let docB = createDefaultDoc(false);
+    let stA = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+    let stB = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+    let mapA = createEmptyBookmarksMap();
+    let mapB = createEmptyBookmarksMap();
+
+    const cA = createSyncCoordinator({ getDoc: () => docA, replaceDoc: async (d) => { docA = d; return true; }, getBookmarksApi: () => bmA, loadBookmarksMap: async () => structuredClone(mapA), saveBookmarksMap: async (m) => { mapA = structuredClone(m); }, loadState: async () => stA, saveState: async (s) => { stA = s; }, getKeyMaterial: async () => key, getWebDavConfig: async () => davCfg, fetchImpl });
+    const cB = createSyncCoordinator({ getDoc: () => docB, replaceDoc: async (d) => { docB = d; return true; }, getBookmarksApi: () => bmB, loadBookmarksMap: async () => structuredClone(mapB), saveBookmarksMap: async (m) => { mapB = structuredClone(m); }, loadState: async () => stB, saveState: async (s) => { stB = s; }, getKeyMaterial: async () => key, getWebDavConfig: async () => davCfg, fetchImpl });
+
+    assert.equal((await cA.runWebDavSync(key)).ok, true);
+    assert.equal((await cB.runWebDavSync(key)).ok, true);
+
+    // Simulate browser B re-indexing Docs to a new browserId while A deletes Docs.
+    const docsInB = bmB.flattenBookmarks().find((b) => b.title === 'Docs');
+    assert.ok(docsInB);
+    await bmB.remove(docsInB.id);
+    await bmB.create({ parentId: bmB.roots.toolbar, title: 'Docs', url: 'https://docs.example/' });
+
+    await pause(10);
+    await bmA.remove(a1.id);
+    assert.equal((await cA.runWebDavSync(key)).ok, true);
+    await pause(10);
+    assert.equal((await cB.runWebDavSync(key)).ok, true);
+    assert.deepEqual(
+      bmB.flattenBookmarks().map((b) => b.title),
+      ['Keep'],
+      'Docs deletion still propagated to B after B browserId changed',
+    );
+  });
+
+  await t.test('1e: re-reading own lastEnvelopeHash when enabling bookmarks does not falsely mark diverged', async () => {
+    const { applyRemoteEnvelope, packSyncEnvelope } = await import('../.test-build/sync/engine.js');
+    const { computeBaseSnapshot } = await import('../.test-build/sync/merge.js');
+    const doc = createDefaultDoc(false);
+    doc.settings.columns = 8;
+    const baseState = createEmptySyncState();
+    const packed = await packSyncEnvelope(doc, baseState, key);
+    const state = {
+      ...baseState,
+      lastGeneration: packed.generation,
+      lastEnvelopeHash: packed.envelopeHash,
+      previousBase: null,
+      base: { ...(await computeBaseSnapshot(doc, packed.generation, packed.orderKeys)), envelopeHash: packed.envelopeHash },
+    };
+    const res = await applyRemoteEnvelope(packed.envelopeText, doc, state, { keyMaterial: key }, {
+      allowSameGeneration: true,
+      bookmarksEnabled: true,
+      localBookmarks: { items: [], tombstones: [], orderKeys: {} },
+      bookmarksMode: 'merge',
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.diverged, false, 're-reading own lastEnvelopeHash is never diverged');
+  });
+});
+
+test('Fix 1: deleting a folder deletes its children and nested subfolders on the other side, including folder-tombstone cascade', async () => {
+  const { mergeBookmarkTrees } = await import('../.test-build/sync/bookmarks.js');
+  const key = await getKey();
+  const server = { text: '', etag: '', ver: 0 };
+  const fetchImpl = makeWebDavServerFetch(server);
+  const davCfg = { url: 'https://dav.example/sync.json', username: 'u', appPassword: 'p' };
+
+  const bmA = makeMockBookmarksApi('chromium');
+  const bmB = makeMockBookmarksApi('chromium');
+  const fParent = await bmA.create({ parentId: bmA.roots.toolbar, title: 'Project' });
+  await bmA.create({ parentId: fParent.id, title: 'Spec', url: 'https://spec.example/' });
+  const fSub = await bmA.create({ parentId: fParent.id, title: 'Sub' });
+  await bmA.create({ parentId: fSub.id, title: 'Deep', url: 'https://deep.example/' });
+  await bmA.create({ parentId: bmA.roots.toolbar, title: 'Outside', url: 'https://outside.example/' });
+
+  let docA = createDefaultDoc(false);
+  let docB = createDefaultDoc(false);
+  let stA = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+  let stB = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+  let mapA = createEmptyBookmarksMap();
+  let mapB = createEmptyBookmarksMap();
+
+  const cA = createSyncCoordinator({ getDoc: () => docA, replaceDoc: async (d) => { docA = d; return true; }, getBookmarksApi: () => bmA, loadBookmarksMap: async () => structuredClone(mapA), saveBookmarksMap: async (m) => { mapA = structuredClone(m); }, loadState: async () => stA, saveState: async (s) => { stA = s; }, getKeyMaterial: async () => key, getWebDavConfig: async () => davCfg, fetchImpl });
+  const cB = createSyncCoordinator({ getDoc: () => docB, replaceDoc: async (d) => { docB = d; return true; }, getBookmarksApi: () => bmB, loadBookmarksMap: async () => structuredClone(mapB), saveBookmarksMap: async (m) => { mapB = structuredClone(m); }, loadState: async () => stB, saveState: async (s) => { stB = s; }, getKeyMaterial: async () => key, getWebDavConfig: async () => davCfg, fetchImpl });
+
+  assert.equal((await cA.runWebDavSync(key)).ok, true);
+  assert.equal((await cB.runWebDavSync(key)).ok, true);
+  assert.equal(bmB.flattenBookmarks().length, 3);
+
+  await pause(10);
+  await bmA.removeTree(fParent.id);
+  assert.equal((await cA.runWebDavSync(key)).ok, true);
+  await pause(10);
+  assert.equal((await cB.runWebDavSync(key)).ok, true);
+
+  assert.deepEqual(bmB.flattenBookmarks().map((b) => b.title), ['Outside']);
+  assert.deepEqual(bmB.listChildren(bmB.roots.toolbar).map((c) => c.title), ['Outside']);
+
+  // Direct folder tombstone cascade: folder deleted at T=5000 without individual child tombstones
+  // must delete older children inside that folder rather than rescuing them into 'other'.
+  const localPayload = {
+    items: [
+      { id: 'f-1', parentId: 'toolbar', kind: 'folder', title: 'OldFolder', position: 0, updatedAt: 1000 },
+      { id: 'f-sub', parentId: 'f-1', kind: 'folder', title: 'OldSub', position: 0, updatedAt: 1000 },
+      { id: 'b-child', parentId: 'f-sub', kind: 'bookmark', title: 'Orphaned', url: 'https://orphan.example/', position: 0, updatedAt: 2000 },
+    ],
+    tombstones: [],
+    orderKeys: { 'f-1': '00001000', 'f-sub': '00001000', 'b-child': '00001000' },
+  };
+  const remotePayload = {
+    items: [],
+    tombstones: [{ id: 'f-1', deletedAt: 5000 }],
+    orderKeys: {},
+  };
+  const cascaded = await mergeBookmarkTrees(localPayload, remotePayload, null, { now: 6000 });
+  assert.deepEqual(
+    cascaded.payload.items,
+    [],
+    'folder tombstone cascades deletion to nested subfolders and children instead of rescuing to other',
+  );
+  assert.ok(cascaded.payload.tombstones.some((t) => t.id === 'b-child'));
+});
+
+test('Fix 1: delete then re-add same URL works and toggle off before delete does not propagate', async () => {
+  const key = await getKey();
+  const server = { text: '', etag: '', ver: 0 };
+  const fetchImpl = makeWebDavServerFetch(server);
+  const davCfg = { url: 'https://dav.example/sync.json', username: 'u', appPassword: 'p' };
+
+  const bmA = makeMockBookmarksApi('chromium');
+  const bmB = makeMockBookmarksApi('chromium');
+  const first = await bmA.create({ parentId: bmA.roots.toolbar, title: 'ReAdd', url: 'https://readd.example/' });
+  const keep = await bmA.create({ parentId: bmA.roots.toolbar, title: 'KeepMe', url: 'https://keepme.example/' });
+
+  let docA = createDefaultDoc(false);
+  let docB = createDefaultDoc(false);
+  let stA = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+  let stB = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+  let mapA = createEmptyBookmarksMap();
+  let mapB = createEmptyBookmarksMap();
+
+  const cA = createSyncCoordinator({ getDoc: () => docA, replaceDoc: async (d) => { docA = d; return true; }, getBookmarksApi: () => bmA, loadBookmarksMap: async () => structuredClone(mapA), saveBookmarksMap: async (m) => { mapA = structuredClone(m); }, loadState: async () => stA, saveState: async (s) => { stA = s; }, getKeyMaterial: async () => key, getWebDavConfig: async () => davCfg, fetchImpl });
+  const cB = createSyncCoordinator({ getDoc: () => docB, replaceDoc: async (d) => { docB = d; return true; }, getBookmarksApi: () => bmB, loadBookmarksMap: async () => structuredClone(mapB), saveBookmarksMap: async (m) => { mapB = structuredClone(m); }, loadState: async () => stB, saveState: async (s) => { stB = s; }, getKeyMaterial: async () => key, getWebDavConfig: async () => davCfg, fetchImpl });
+
+  assert.equal((await cA.runWebDavSync(key)).ok, true);
+  assert.equal((await cB.runWebDavSync(key)).ok, true);
+
+  // Delete ReAdd -> sync A -> sync B -> deleted in B.
+  await pause(10);
+  await bmA.remove(first.id);
+  assert.equal((await cA.runWebDavSync(key)).ok, true);
+  await pause(10);
+  assert.equal((await cB.runWebDavSync(key)).ok, true);
+  assert.deepEqual(bmB.flattenBookmarks().map((b) => b.url), ['https://keepme.example/']);
+
+  // Re-add the exact same URL on A -> sync A -> sync B -> appears cleanly on B, zero duplicates on second sync.
+  await pause(10);
+  await bmA.create({ parentId: bmA.roots.toolbar, title: 'ReAdd', url: 'https://readd.example/' });
+  assert.equal((await cA.runWebDavSync(key)).ok, true);
+  await pause(10);
+  assert.equal((await cB.runWebDavSync(key)).ok, true);
+  assert.deepEqual(
+    bmB.flattenBookmarks().map((b) => b.url).sort(),
+    ['https://keepme.example/', 'https://readd.example/'],
+    're-adding a previously deleted URL syncs cleanly',
+  );
+  bmB.resetStats();
+  assert.equal((await cA.runWebDavSync(key)).ok, true);
+  assert.equal((await cB.runWebDavSync(key)).ok, true);
+  assert.equal(bmB.stats().createCalls, 0, 'zero duplicates on follow-up sync');
+
+  // Toggle bookmarks sync OFF on A, delete KeepMe on A, edit a dial and sync A -> sync B: KeepMe MUST stay on B!
+  stA = { ...stA, bookmarksEnabled: false, bookmarksInitialized: false };
+  await bmA.remove(keep.id);
+  addDial(docA, 'https://dial-check.example/', 'DialCheck');
+  assert.equal((await cA.runWebDavSync(key)).ok, true);
+  assert.equal((await cB.runWebDavSync(key)).ok, true);
+  assert.deepEqual(
+    bmB.flattenBookmarks().map((b) => b.url).sort(),
+    ['https://keepme.example/', 'https://readd.example/'],
+    'deleting a bookmark while toggle is OFF on A never deletes it on B',
+  );
+});

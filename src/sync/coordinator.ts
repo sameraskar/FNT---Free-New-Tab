@@ -285,6 +285,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             lastGeneration: preState.lastGeneration,
             lastEnvelopeHash: preState.lastEnvelopeHash,
             lastEtag: preState.lastEtag,
+            bookmarksInitialized: preState.bookmarksInitialized,
             base: preState.base,
             previousBase: preState.previousBase ?? null,
             knownAncestors: preState.knownAncestors ?? [],
@@ -537,6 +538,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       let outboundWpPrep: LocalWallpaperPrep = localWpPrep;
       let outboundBookmarks: SyncBookmarksPayload | undefined = bmPrep.active ? bmPrep.snap.payload : undefined;
       let mergedBookmarksToApply: SyncBookmarksPayload | undefined;
+      let adoptedBookmarkIds: Record<string, string> | undefined;
       let bookmarksChanged = false;
       let docChanged = false;
       let nextDoc = localDoc;
@@ -634,6 +636,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           if (bmPrep.active && applied.mergedBookmarks) {
             outboundBookmarks = applied.mergedBookmarks;
             mergedBookmarksToApply = applied.mergedBookmarks;
+            adoptedBookmarkIds = applied.adoptedBookmarkIds;
           } else if (!bmPrep.active && applied.remoteBookmarks) {
             outboundBookmarks = applied.remoteBookmarks;
             lastSeenRemoteBookmarks = applied.remoteBookmarks;
@@ -699,6 +702,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
                 bmPrep.localMap,
                 bmPrep.snap.browserIdBySyncedId,
                 effectiveBmMode ?? 'merge',
+                adoptedBookmarkIds,
               );
               await saveBookmarksMap(nextBmMap);
               nextState.bookmarksInitialized = true;
@@ -783,6 +787,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             bmPrep.localMap,
             bmPrep.snap.browserIdBySyncedId,
             bmMode,
+            adoptedBookmarkIds,
           );
           await saveBookmarksMap(nextBmMap);
         } else {
@@ -983,6 +988,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           bmPrep.localMap,
           bmPrep.snap.browserIdBySyncedId,
           effectiveBmMode ?? 'merge',
+          applied.adoptedBookmarkIds,
         );
         await saveBookmarksMap(nextBmMap);
       }
@@ -1068,6 +1074,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       let outboundWpPrep: LocalWallpaperPrep = localWpPrep;
       let outboundBookmarks: SyncBookmarksPayload | undefined = bmPrep.active ? bmPrep.snap.payload : undefined;
       let mergedBookmarksToApply: SyncBookmarksPayload | undefined;
+      let adoptedBookmarkIds: Record<string, string> | undefined;
       let bookmarksChanged = false;
       let docChanged = false;
       let nextDoc = localDoc;
@@ -1174,6 +1181,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           if (bmPrep.active && applied.mergedBookmarks) {
             outboundBookmarks = applied.mergedBookmarks;
             mergedBookmarksToApply = applied.mergedBookmarks;
+            adoptedBookmarkIds = applied.adoptedBookmarkIds;
           } else if (!bmPrep.active && applied.remoteBookmarks) {
             outboundBookmarks = applied.remoteBookmarks;
             lastSeenRemoteBookmarks = applied.remoteBookmarks;
@@ -1237,6 +1245,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
                 bmPrep.localMap,
                 bmPrep.snap.browserIdBySyncedId,
                 effectiveBmMode ?? 'merge',
+                adoptedBookmarkIds,
               );
               await saveBookmarksMap(nextBmMap);
               nextState.bookmarksInitialized = true;
@@ -1333,6 +1342,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             bmPrep.localMap,
             bmPrep.snap.browserIdBySyncedId,
             bmMode,
+            adoptedBookmarkIds,
           );
           await saveBookmarksMap(nextBmMap);
         } else {
@@ -1486,6 +1496,17 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
 
       if (wrotePrimary) {
         const envHash = await sha256Hex(packed.envelopeText);
+        const nextBase = {
+          ...(await computeBaseSnapshot(doc, packed.generation, packed.orderKeys, wpPrep.blobHash)),
+          envelopeHash: envHash,
+        };
+        if (bmPrep.active) {
+          await commitLocalBookmarksMapOnly(bmPrep);
+          await attachBookmarksToBase(nextBase, bmPrep.snap.payload);
+        } else if (state.base?.bookmarks) {
+          nextBase.bookmarks = state.base.bookmarks;
+          nextBase.bookmarkOrderKeys = state.base.bookmarkOrderKeys;
+        }
         const nextState: SyncState = {
           ...state,
           previousBase: nextPreviousBase(state, packed.generation),
@@ -1496,7 +1517,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           lastKdfIterations: newKey.iterations,
           lastKeyVerifier: state.rememberKey ? await computeKeyVerifier(newKey) : null,
           lastEtag: nextEtag,
-          base: { ...(await computeBaseSnapshot(doc, packed.generation, packed.orderKeys, wpPrep.blobHash)), envelopeHash: envHash },
+          base: nextBase,
           status: {
             ...state.status,
             lastSyncedAt: new Date(now).toISOString(),
