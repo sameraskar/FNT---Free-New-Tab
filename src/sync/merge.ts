@@ -1,9 +1,10 @@
 import type { Dial, Doc, Folder, Note, Settings, Todo, Tombstone, TombstoneKind } from '../types';
+import { makeStarterDials } from '../data/defaults';
 import { TOMBSTONE_MAX_AGE_MS, TOMBSTONE_MAX_COUNT, pruneTombstones } from '../data/ops';
 import { validateDoc } from '../data/doc';
 import { MAX_ICON_DATA_URL_CHARS } from '../data/icon-cap';
 import { canonicalStringify, ensureOrderKeys, sha256Hex, syncableIconForDial } from './payload';
-import type { MergeReport, SyncBaseSnapshot, SyncConflict, SyncOrderKeys } from './types';
+import type { MergeReport, SyncBaseSnapshot, SyncConflict, SyncContentCounts, SyncOrderKeys, SyncState } from './types';
 
 function entityCompareShape<T extends { position?: number; iconThumb?: string }>(entity: T): unknown {
   const copy = structuredClone(entity) as Record<string, unknown>;
@@ -722,5 +723,159 @@ export async function mergeDocuments(
     orderKeys: ensureOrderKeys(safeDoc, finalOrderKeys),
     report,
     changed,
+  };
+}
+
+export function countDocContent(doc: Doc): SyncContentCounts {
+  return {
+    dials: doc.dials.length,
+    folders: doc.folders.length,
+    notes: doc.notes.length,
+    todos: doc.todos.length,
+    weatherCities: doc.weatherCities.length,
+  };
+}
+
+export function hasDocContent(doc: Doc): boolean {
+  const c = countDocContent(doc);
+  return c.dials > 0 || c.folders > 0 || c.notes > 0 || c.todos > 0 || c.weatherCities > 0;
+}
+
+/**
+ * Returns true when `doc` contains only the untouched default starter dials from
+ * a fresh install (no user folders, notes, to-dos, weather cities, custom search
+ * engines, tombstones, or edited/added/removed starter dials).
+ */
+export function isUntouchedStarterDoc(doc: Doc): boolean {
+  if (
+    doc.folders.length > 0 ||
+    doc.todos.length > 0 ||
+    doc.notes.length > 0 ||
+    doc.weatherCities.length > 0 ||
+    doc.tombstones.length > 0 ||
+    (doc.settings.customEngines?.length ?? 0) > 0
+  ) {
+    return false;
+  }
+  const starters = makeStarterDials();
+  if (doc.dials.length !== starters.length) return false;
+  const byId = new Map(doc.dials.map((d) => [d.id, d]));
+  for (const starter of starters) {
+    const actual = byId.get(starter.id);
+    if (!actual) return false;
+    if (
+      actual.title !== starter.title ||
+      actual.url !== starter.url ||
+      actual.folderId !== null ||
+      actual.iconType !== starter.iconType ||
+      actual.iconData !== undefined
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * First-sync Merge vs Replace choice appears ONLY on the first connection to an
+ * existing sync envelope when both this browser and the synced copy have content.
+ */
+export function shouldPromptFirstSyncChoice(
+  localDoc: Doc,
+  remoteDoc: Doc,
+  state: Pick<SyncState, 'lastGeneration' | 'lastEnvelopeHash'>,
+): boolean {
+  if (state.lastGeneration > 0 || state.lastEnvelopeHash !== null) return false;
+  return hasDocContent(localDoc) && hasDocContent(remoteDoc);
+}
+
+/**
+ * Replaces local dials, folders, notes, to-dos, weather cities and synced settings
+ * with an exact copy of `remote`, while keeping device-local identity and storage
+ * metadata intact.
+ */
+export async function buildReplacedDoc(
+  local: Doc,
+  remote: Doc,
+  remoteOrderKeys?: SyncOrderKeys,
+  now = Date.now(),
+): Promise<MergeDocumentsResult> {
+  const hashObj = async (v: unknown) => sha256Hex(canonicalStringify(v));
+
+  const nextSettings: Settings = structuredClone(local.settings);
+  for (const key of SYNCED_SETTING_KEYS) {
+    (nextSettings as unknown as Record<string, unknown>)[key] = structuredClone(remote.settings[key]);
+  }
+  nextSettings.customEngines = structuredClone(remote.settings.customEngines ?? []);
+  nextSettings.onboardingCompleted = true;
+
+  const nextDoc: Doc = {
+    schemaVersion: local.schemaVersion,
+    settings: nextSettings,
+    dials: structuredClone(remote.dials),
+    folders: structuredClone(remote.folders),
+    todos: structuredClone(remote.todos),
+    notes: structuredClone(remote.notes),
+    tombstones: structuredClone(remote.tombstones ?? []),
+    weatherCities: structuredClone(remote.weatherCities ?? []),
+    wallpaperMeta: local.wallpaperMeta,
+    updatedAt: new Date(now).toISOString(),
+    deviceId: local.deviceId,
+    revision: Math.max(local.revision, remote.revision) + 1,
+  };
+  pruneTombstones(nextDoc, now);
+  const checked = validateDoc(nextDoc);
+  const safeDoc = checked.ok && checked.doc ? checked.doc : nextDoc;
+
+  const finalOrderKeys = ensureOrderKeys(safeDoc, remoteOrderKeys);
+
+  const countDiff = <T extends { id: string }>(loc: ReadonlyArray<T>, rem: ReadonlyArray<T>) => {
+    const locIds = new Set(loc.map((x) => x.id));
+    const remIds = new Set(rem.map((x) => x.id));
+    let added = 0;
+    let deleted = 0;
+    for (const id of remIds) if (!locIds.has(id)) added += 1;
+    for (const id of locIds) if (!remIds.has(id)) deleted += 1;
+    return { added, deleted };
+  };
+
+  const dDiff = countDiff(local.dials, safeDoc.dials);
+  const fDiff = countDiff(local.folders, safeDoc.folders);
+  const tDiff = countDiff(local.todos, safeDoc.todos);
+  const nDiff = countDiff(local.notes, safeDoc.notes);
+  const wDiff = countDiff(local.weatherCities, safeDoc.weatherCities);
+
+  const localShapeHash = await hashObj({
+    dials: local.dials.map((d) => entityCompareShape(d)),
+    folders: local.folders.map((f) => entityCompareShape(f)),
+    todos: local.todos.map((t) => entityCompareShape(t)),
+    notes: local.notes,
+    weatherCities: local.weatherCities,
+    settings: syncSettingsShape(local.settings),
+  });
+  const nextShapeHash = await hashObj({
+    dials: safeDoc.dials.map((d) => entityCompareShape(d)),
+    folders: safeDoc.folders.map((f) => entityCompareShape(f)),
+    todos: safeDoc.todos.map((t) => entityCompareShape(t)),
+    notes: safeDoc.notes,
+    weatherCities: safeDoc.weatherCities,
+    settings: syncSettingsShape(safeDoc.settings),
+  });
+
+  const report: MergeReport = {
+    at: new Date(now).toISOString(),
+    added: dDiff.added + fDiff.added + tDiff.added + nDiff.added + wDiff.added,
+    updated: localShapeHash !== nextShapeHash ? 1 : 0,
+    deleted: dDiff.deleted + fDiff.deleted + tDiff.deleted + nDiff.deleted + wDiff.deleted,
+    conflictsKeptLocal: 0,
+    conflictsKeptRemote: 0,
+    conflicts: [],
+  };
+
+  return {
+    doc: safeDoc,
+    orderKeys: finalOrderKeys,
+    report,
+    changed: localShapeHash !== nextShapeHash,
   };
 }

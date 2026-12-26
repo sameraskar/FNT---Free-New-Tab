@@ -64,13 +64,16 @@ function ensureSyncCoordinator(): Promise<SyncCoordinator> {
           return false;
         }
       },
-      onUndoAvailable: () => {
-        showUndoToast('Sync merged changes', async () => {
+      onUndoAvailable: (_prev, _report, kind) => {
+        const isReplace = kind === 'replace';
+        showUndoToast(isReplace ? 'Replaced with synced copy' : 'Synced: merged changes', async () => {
           if (!syncCoordinator) return;
           const ok = await confirmDialog(
-            'Undo last sync merge?',
-            'This restores your page to how it was before the last merge. On your next sync, these changes will also revert on your other synced browsers, including removing items that arrived in that merge.',
-            'Undo merge',
+            isReplace ? 'Undo sync replace?' : 'Undo last sync merge?',
+            isReplace
+              ? 'This restores your local page to how it was before replacing it with the synced copy. Your remote sync file is not changed.'
+              : 'This restores your page to how it was before the last merge. On your next sync, these changes will also revert on your other synced browsers, including removing items that arrived in that merge.',
+            isReplace ? 'Restore local copy' : 'Undo merge',
             true,
           );
           if (!ok) return;

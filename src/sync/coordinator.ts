@@ -12,8 +12,12 @@ import {
 import { canonicalStringify, reconcileOrderKeys, sha256Hex } from './payload';
 import { computeBaseSnapshot, hasLocalChangesSinceBase } from './merge';
 import { computeKeyVerifier, isSyncEnabledCached, loadRememberedSyncKey, loadSyncState, saveSyncState } from './state';
-import type { MergeReport, SyncKeyMaterial, SyncState } from './types';
+import type { FirstSyncMode, MergeReport, SyncKeyMaterial, SyncState } from './types';
 import { loadWebDavConfig, webdavGet, webdavPut, type WebDavConfig } from './webdav';
+
+export interface SyncRunOptions {
+  firstSyncMode?: FirstSyncMode;
+}
 
 export interface SyncCoordinatorDeps {
   getDoc: () => Doc;
@@ -23,7 +27,7 @@ export interface SyncCoordinatorDeps {
   saveState?: (state: SyncState) => Promise<void>;
   getKeyMaterial?: () => Promise<SyncKeyMaterial | null>;
   onStatusChange?: (state: SyncState) => void;
-  onUndoAvailable?: (previousDoc: Doc, report: MergeReport) => void;
+  onUndoAvailable?: (previousDoc: Doc, report: MergeReport, kind?: 'merge' | 'replace') => void;
   /** Optional secondary mirror writer (used in Group E for dual-route backup). */
   mirrorEnvelope?: (envelopeText: string, generation: number) => Promise<{ ok: boolean; detail: string }>;
   /** Optional WebDAV primary runner (used in Group E when primaryRoute === 'webdav'). */
@@ -102,7 +106,14 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
-  let pendingUndo: { preMergeDoc: Doc; postMergeRevision: number; postMergeHash: string; at: string } | null = null;
+  let pendingUndo: {
+    preMergeDoc: Doc;
+    postMergeRevision: number;
+    postMergeHash: string;
+    at: string;
+    wasReplace: boolean;
+    preState?: SyncState | null;
+  } | null = null;
 
   const canUndo = () => {
     if (!pendingUndo) return false;
@@ -112,6 +123,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       return false;
     }
     return true;
+  };
+
+  const lastUndoKind = (): 'merge' | 'replace' | null => {
+    if (!canUndo() || !pendingUndo) return null;
+    return pendingUndo.wasReplace ? 'replace' : 'merge';
   };
 
   const clearPendingUndo = () => {
@@ -126,7 +142,34 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       return { ok: false, message: 'Undo expired because local changes were made after the merge.' };
     }
     cancelScheduledSync();
+    const wasReplace = pendingUndo.wasReplace;
+    const preState = pendingUndo.preState ?? null;
     const target = structuredClone(pendingUndo.preMergeDoc);
+
+    if (wasReplace) {
+      // Undoing a first-sync Replace restores the exact pre-replace local copy
+      // and restores pre-replace sync tracking so the remote file is never wiped.
+      const ok = await deps.replaceDoc(target);
+      if (!ok) {
+        return { ok: false, message: 'Could not restore the document before replace.' };
+      }
+      pendingUndo = null;
+      const state = await loadState();
+      const restoredState: SyncState = preState
+        ? {
+            ...state,
+            lastGeneration: preState.lastGeneration,
+            lastEnvelopeHash: preState.lastEnvelopeHash,
+            lastEtag: preState.lastEtag,
+            base: preState.base,
+            previousBase: preState.previousBase ?? null,
+            knownAncestors: preState.knownAncestors ?? [],
+          }
+        : state;
+      await updateStatus(restoredState, { result: 'Reverted replace. Local copy restored.' });
+      return { ok: true, message: 'Reverted replace. Local copy restored.' };
+    }
+
     // M3: bump updatedAt and clear matching tombstones for items restored from
     // preMergeDoc that the undone merge had deleted or overwritten, so a confirmed
     // cross-device undo actually propagates instead of being blocked by tombstones.
@@ -319,6 +362,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
   const runFileSync = async (
     keyOverride?: SyncKeyMaterial,
     routeLabel: 'file' | 'manual' = 'file',
+    runOpts?: SyncRunOptions,
   ): Promise<SyncRunOutcome> => runExclusiveSync(async () => {
     try {
       pendingUndo = null;
@@ -405,7 +449,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             localDoc,
             state,
             { keyMaterial: key },
-            { now, allowSameGeneration: true },
+            { now, allowSameGeneration: true, mode: runOpts?.firstSyncMode },
           );
           if (!applied.ok) {
             await updateStatus(state, {
@@ -426,10 +470,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           mergedRemoteAncestors = mergeAncestorHashes([applied.envelopeHash], applied.remoteAncestors);
           nextDoc = applied.doc;
           nextState = structuredClone(applied.nextState);
-          // C-04: fast-forward (no outbound write) may commit locally right away.
+          // C-04: fast-forward (no outbound write) or explicit first-sync Replace
+          // may commit locally right away without writing back over the remote copy.
           // Outbound write branches defer replaceDoc, pendingUndo and onUndoAvailable
           // until after writeSyncFileAtomic succeeds.
-          if (!localDirty && !check.divergedSameGeneration && !appliedDiverged) {
+          if (applied.replaced || (!localDirty && !check.divergedSameGeneration && !appliedDiverged)) {
             if (changed) {
               const preMerge = structuredClone(localDoc);
               const saved = await deps.replaceDoc(nextDoc);
@@ -449,13 +494,17 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
                 postMergeRevision: afterDoc.revision,
                 postMergeHash: docUndoFingerprint(afterDoc),
                 at: new Date(now).toISOString(),
+                wasReplace: applied.replaced,
+                preState: applied.replaced ? structuredClone(state) : null,
               };
-              deps.onUndoAvailable?.(preMerge, report);
+              deps.onUndoAvailable?.(preMerge, report, applied.replaced ? 'replace' : 'merge');
             }
             nextState.previousBase = state.base;
             nextState.lastVaultSalt = key.vaultSalt;
             nextState.lastKdfIterations = key.iterations;
-            const summary = `Synced: +${report.added} added, ${report.updated} updated, ${report.deleted} deleted${report.conflicts.length ? `, ${report.conflicts.length} conflict(s)` : ''}.`;
+            const summary = applied.replaced
+              ? 'Replaced local copy with synced copy.'
+              : `Synced: +${report.added} added, ${report.updated} updated, ${report.deleted} deleted${report.conflicts.length ? `, ${report.conflicts.length} conflict(s)` : ''}.`;
             let backupState: string | null = null;
             if (nextState.webdavEnabled) {
               const mirrored = await mirrorToWebDav(nextState, read.text, applied.generation);
@@ -507,8 +556,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           postMergeRevision: afterDoc.revision,
           postMergeHash: docUndoFingerprint(afterDoc),
           at: new Date(now).toISOString(),
+          wasReplace: false,
+          preState: null,
         };
-        deps.onUndoAvailable?.(preMerge, report);
+        deps.onUndoAvailable?.(preMerge, report, 'merge');
       }
       nextState.previousBase = nextPreviousBase(state, packed.generation);
       nextState.lastGeneration = packed.generation;
@@ -586,7 +637,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     return { ok: true, code: 'ok', message: 'Exported encrypted sync file.', envelopeText: packed.envelopeText };
   });
 
-  const importManualEnvelope = async (text: string, keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => runExclusiveSync(async () => {
+  const importManualEnvelope = async (
+    text: string,
+    keyOverride?: SyncKeyMaterial,
+    runOpts?: SyncRunOptions,
+  ): Promise<SyncRunOutcome> => runExclusiveSync(async () => {
     pendingUndo = null;
     const state = await loadState();
     const key = keyOverride ?? await getKeyMaterial();
@@ -604,7 +659,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       localDoc,
       state,
       { keyMaterial: key },
-      { now },
+      { now, mode: runOpts?.firstSyncMode },
     );
     if (!applied.ok) {
       await updateStatus(state, { route: 'manual', result: applied.error });
@@ -626,8 +681,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         postMergeRevision: afterDoc.revision,
         postMergeHash: docUndoFingerprint(afterDoc),
         at: new Date(now).toISOString(),
+        wasReplace: applied.replaced,
+        preState: applied.replaced ? structuredClone(state) : null,
       };
-      deps.onUndoAvailable?.(preMerge, applied.report);
+      deps.onUndoAvailable?.(preMerge, applied.report, applied.replaced ? 'replace' : 'merge');
     }
     const nextState: SyncState = {
       ...state,
@@ -644,7 +701,9 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       status: {
         lastSyncedAt: new Date(now).toISOString(),
         route: 'manual',
-        result: `Merged (manual): +${applied.report.added} added, ${applied.report.updated} updated, ${applied.report.deleted} deleted${applied.report.conflicts.length ? `, ${applied.report.conflicts.length} conflict(s)` : ''}.`,
+        result: applied.replaced
+          ? 'Replaced local copy from sync file (manual).'
+          : `Merged (manual): +${applied.report.added} added, ${applied.report.updated} updated, ${applied.report.deleted} deleted${applied.report.conflicts.length ? `, ${applied.report.conflicts.length} conflict(s)` : ''}.`,
         needsReconnect: false,
         lastReport: applied.report,
       },
@@ -660,7 +719,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     };
   });
 
-  const runWebDavSync = async (keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => runExclusiveSync(async () => {
+  const runWebDavSync = async (
+    keyOverride?: SyncKeyMaterial,
+    runOpts?: SyncRunOptions,
+  ): Promise<SyncRunOutcome> => runExclusiveSync(async () => {
     try {
       pendingUndo = null;
       const state = await loadState();
@@ -743,7 +805,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             localDoc,
             state,
             { keyMaterial: key },
-            { now, allowSameGeneration: true },
+            { now, allowSameGeneration: true, mode: runOpts?.firstSyncMode },
           );
           if (!applied.ok) {
             await updateStatus(state, {
@@ -763,10 +825,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           mergedRemoteAncestors = mergeAncestorHashes([applied.envelopeHash], applied.remoteAncestors);
           nextDoc = applied.doc;
           nextState = structuredClone(applied.nextState);
-          // C-04: fast-forward (no outbound write) may commit locally right away.
-          // Outbound write branches defer replaceDoc, pendingUndo and onUndoAvailable
-          // until after webdavPut succeeds.
-          if (!localDirty && !divergedSameGen && !appliedDiverged) {
+          // C-04: fast-forward (no outbound write) or explicit first-sync Replace
+          // may commit locally right away. Outbound write branches defer replaceDoc,
+          // pendingUndo and onUndoAvailable until after webdavPut succeeds.
+          if (applied.replaced || (!localDirty && !divergedSameGen && !appliedDiverged)) {
             if (changed) {
               const preMerge = structuredClone(localDoc);
               const saved = await deps.replaceDoc(nextDoc);
@@ -785,8 +847,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
                 postMergeRevision: afterDoc.revision,
                 postMergeHash: docUndoFingerprint(afterDoc),
                 at: new Date(now).toISOString(),
+                wasReplace: applied.replaced,
+                preState: applied.replaced ? structuredClone(state) : null,
               };
-              deps.onUndoAvailable?.(preMerge, report);
+              deps.onUndoAvailable?.(preMerge, report, applied.replaced ? 'replace' : 'merge');
             }
             nextState.previousBase = state.base;
             nextState.lastVaultSalt = key.vaultSalt;
@@ -797,7 +861,9 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
               const mirrored = await mirrorToFile(got.text);
               backupState = mirrored.ok ? `Backup mirror: ${mirrored.detail}.` : `Backup mirror failed: ${mirrored.detail}`;
             }
-            const summary = `Synced (WebDAV): +${report.added} added, ${report.updated} updated, ${report.deleted} deleted${report.conflicts.length ? `, ${report.conflicts.length} conflict(s)` : ''}.`;
+            const summary = applied.replaced
+              ? 'Replaced local copy with synced copy (WebDAV).'
+              : `Synced (WebDAV): +${report.added} added, ${report.updated} updated, ${report.deleted} deleted${report.conflicts.length ? `, ${report.conflicts.length} conflict(s)` : ''}.`;
             nextState.status = {
               lastSyncedAt: new Date(now).toISOString(),
               route: 'webdav',
@@ -854,8 +920,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           postMergeRevision: afterDoc.revision,
           postMergeHash: docUndoFingerprint(afterDoc),
           at: new Date(now).toISOString(),
+          wasReplace: false,
+          preState: null,
         };
-        deps.onUndoAvailable?.(preMerge, report);
+        deps.onUndoAvailable?.(preMerge, report, 'merge');
       }
 
       const envHash = await sha256Hex(packed.envelopeText);
@@ -901,16 +969,16 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     }
   });
 
-  const runSyncNow = async (keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => {
+  const runSyncNow = async (keyOverride?: SyncKeyMaterial, runOpts?: SyncRunOptions): Promise<SyncRunOutcome> => {
     const state = await loadState();
     if (state.primaryRoute === 'webdav' && state.webdavEnabled) {
-      return runWebDavSync(keyOverride);
+      return runWebDavSync(keyOverride, runOpts);
     }
     if (state.fileEnabled) {
-      return runFileSync(keyOverride, 'file');
+      return runFileSync(keyOverride, 'file', runOpts);
     }
     if (state.webdavEnabled) {
-      return runWebDavSync(keyOverride);
+      return runWebDavSync(keyOverride, runOpts);
     }
     return { ok: false, code: 'no-file', message: 'Turn on Route 1 (sync file) or Route 2 (WebDAV) first.' };
   };
@@ -1021,6 +1089,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     exportManualEnvelope,
     importManualEnvelope,
     canUndo,
+    lastUndoKind,
     clearPendingUndo,
     undoLastMerge,
     scheduleAutoSync,

@@ -8,6 +8,17 @@ export const SYNC_MAX_ANCESTOR_HASHES = 64;
 
 export type SyncRouteKind = 'file' | 'webdav';
 
+export type FirstSyncMode = 'merge' | 'replace';
+
+export interface SyncContentCounts {
+  dials: number;
+  folders: number;
+  notes: number;
+  todos: number;
+  weatherCities: number;
+  bookmarks?: number;
+}
+
 export interface EncryptedSyncEnvelope {
   app: string;
   kind: 'sync-envelope';

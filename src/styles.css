@@ -1657,6 +1657,43 @@ body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
   color: var(--accent);
   text-decoration: underline;
 }
+.sync-choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.sync-choice-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.sync-choice-card:hover {
+  border-color: var(--line-strong);
+}
+.sync-choice-card.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.sync-choice-card input[type="radio"] {
+  margin-top: 3px;
+  accent-color: var(--accent);
+  flex: none;
+}
+:root[data-theme="light"] .sync-choice-card {
+  background: rgba(17, 20, 24, 0.03);
+}
+:root[data-theme="light"] .sync-choice-card.is-active {
+  background: var(--accent-soft);
+}
 
 /* mobile */
 @media (max-width: 720px) {

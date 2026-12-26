@@ -21,13 +21,23 @@ import {
 } from '../sync/state';
 import { createSyncCoordinator } from '../sync/coordinator';
 import { decryptSyncEnvelope, deriveMasterKey, parseEnvelopeShape } from '../sync/crypto';
+import { previewRemoteEnvelope } from '../sync/engine';
+import { countDocContent, isUntouchedStarterDoc, shouldPromptFirstSyncChoice } from '../sync/merge';
 import { decodeBase64 } from '../data/base64';
-import { SYNC_PBKDF2_ITERATIONS, type MergeReport, type SyncKeyMaterial, type SyncRouteKind, type SyncState } from '../sync/types';
+import {
+  SYNC_PBKDF2_ITERATIONS,
+  type FirstSyncMode,
+  type MergeReport,
+  type SyncKeyMaterial,
+  type SyncRouteKind,
+  type SyncState,
+} from '../sync/types';
 import { originPatternFor, requestOriginPermission } from '../platform/index';
 import { clearWebDavConfig, loadWebDavConfig, saveWebDavConfig, webdavGet } from '../sync/webdav';
 import { confirmDialog, el, showUndoToast, toast } from './dom';
 import {
   openCreatePassphraseDialog,
+  openFirstSyncChoiceDialog,
   openMergeReportDialog,
   openUnlockPassphraseDialog,
 } from './sync-modals';
@@ -128,10 +138,22 @@ function routeLabel(route: SyncState['status']['route']): string {
 
 const UNDO_SYNC_CONFIRM_TITLE = 'Undo last sync merge?';
 const UNDO_SYNC_CONFIRM_MESSAGE = 'This restores your page to how it was before the last merge. On your next sync, these changes will also revert on your other synced browsers, including removing items that arrived in that merge.';
+const UNDO_REPLACE_CONFIRM_TITLE = 'Undo sync replace?';
+const UNDO_REPLACE_CONFIRM_MESSAGE = 'This restores your local page to how it was before replacing it with the synced copy. Your remote sync file is not changed.';
 
-function showSyncUndoToast(ctx: SyncSettingsCtx, coordinator: ReturnType<typeof createSyncCoordinator>): void {
-  showUndoToast('Sync merged changes', async () => {
-    const confirmed = await confirmDialog(UNDO_SYNC_CONFIRM_TITLE, UNDO_SYNC_CONFIRM_MESSAGE, 'Undo merge', true);
+function showSyncUndoToast(
+  ctx: SyncSettingsCtx,
+  coordinator: ReturnType<typeof createSyncCoordinator>,
+  kind: 'merge' | 'replace' = 'merge',
+): void {
+  const isReplace = kind === 'replace';
+  showUndoToast(isReplace ? 'Replaced with synced copy' : 'Synced: merged changes', async () => {
+    const confirmed = await confirmDialog(
+      isReplace ? UNDO_REPLACE_CONFIRM_TITLE : UNDO_SYNC_CONFIRM_TITLE,
+      isReplace ? UNDO_REPLACE_CONFIRM_MESSAGE : UNDO_SYNC_CONFIRM_MESSAGE,
+      isReplace ? 'Restore local copy' : 'Undo merge',
+      true,
+    );
     if (!confirmed) return;
     const res = await coordinator.undoLastMerge();
     toast(res.message);
@@ -152,7 +174,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
   const coordinator: ReturnType<typeof createSyncCoordinator> = ctx.coordinator ?? createSyncCoordinator({
     getDoc: ctx.getDoc,
     replaceDoc: ctx.replaceDoc,
-    onUndoAvailable: () => showSyncUndoToast(ctx, coordinator),
+    onUndoAvailable: (_prev, _report, kind) => showSyncUndoToast(ctx, coordinator, kind ?? 'merge'),
   });
 
   // Draft UI state preserved across re-renders (F-18, F-19, F-21).
@@ -309,6 +331,28 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
     return created.keyMaterial;
   };
 
+  const resolveFirstSyncMode = async (
+    envelopeText: string | undefined,
+    key: SyncKeyMaterial,
+    state: SyncState,
+  ): Promise<FirstSyncMode | null> => {
+    const trimmed = envelopeText?.trim() ?? '';
+    if (!trimmed) return 'merge';
+    if (state.lastGeneration > 0 || state.lastEnvelopeHash !== null) return 'merge';
+    const preview = await previewRemoteEnvelope(trimmed, { keyMaterial: key });
+    if (!preview.ok) return 'merge';
+    const localDoc = ctx.getDoc();
+    if (!shouldPromptFirstSyncChoice(localDoc, preview.doc, state)) return 'merge';
+    const starterOnly = isUntouchedStarterDoc(localDoc);
+    return openFirstSyncChoiceDialog({
+      localCounts: countDocContent(localDoc),
+      remoteCounts: preview.counts,
+      defaultChoice: starterOnly ? 'replace' : 'merge',
+      starterOnly,
+      scope: 'all',
+    });
+  };
+
   const render = async () => {
     const state = await loadSyncState();
     const key = await loadRememberedSyncKey();
@@ -387,7 +431,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               const k = await ensureKeyForFile(existingText);
               if (k) {
                 const out = await coordinator.runFileSync(k, 'file');
-                toast(out.message);
+                if (!(out.ok && out.changed && coordinator.canUndo())) toast(out.message);
                 if (out.ok && out.changed) ctx.rerenderAll();
               }
             } catch (err) {
@@ -437,13 +481,15 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               const envText = fileText.trim().length > 0 ? fileText : await readAnyActiveEnvelopeText(cur);
               const k = await ensureKeyForFile(envText);
               if (!k) return;
+              const firstMode = await resolveFirstSyncMode(fileText, k, cur);
+              if (!firstMode) return;
               await saveSyncFileHandle(picked);
               const latest = await loadSyncState();
               const nextPrimary: SyncRouteKind = latest.webdavEnabled ? latest.primaryRoute : 'file';
               const saved = await safeSaveState({ ...latest, fileEnabled: true, primaryRoute: nextPrimary });
               if (!saved) { await render(); return; }
-              const out = await coordinator.runSyncNow(k);
-              toast(out.message);
+              const out = await coordinator.runSyncNow(k, { firstSyncMode: firstMode });
+              if (!(out.ok && out.changed && coordinator.canUndo())) toast(out.message);
               if (out.ok && out.changed) ctx.rerenderAll();
             } catch (err) {
               toast(reportErr(err, 'Could not open sync file.'));
@@ -488,10 +534,13 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
             toast(read.error);
             return;
           }
+          const cur = await loadSyncState();
           const k = await ensureKeyForFile(read.text);
           if (!k) return;
-          const out = await coordinator.importManualEnvelope(read.text, k);
-          toast(out.message);
+          const firstMode = await resolveFirstSyncMode(read.text, k, cur);
+          if (!firstMode) return;
+          const out = await coordinator.importManualEnvelope(read.text, k, { firstSyncMode: firstMode });
+          if (!(out.ok && out.changed && coordinator.canUndo())) toast(out.message);
           if (out.ok && out.changed) ctx.rerenderAll();
         } catch (err) {
           toast(reportErr(err, 'Could not import sync file.'));
@@ -676,9 +725,15 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           ? el('button', {
               class: 'btn',
               type: 'button',
-              text: 'Undo last merge',
+              text: coordinator.lastUndoKind() === 'replace' ? 'Undo replace' : 'Undo last merge',
               onclick: async () => {
-                const confirmed = await confirmDialog(UNDO_SYNC_CONFIRM_TITLE, UNDO_SYNC_CONFIRM_MESSAGE, 'Undo merge', true);
+                const isReplace = coordinator.lastUndoKind() === 'replace';
+                const confirmed = await confirmDialog(
+                  isReplace ? UNDO_REPLACE_CONFIRM_TITLE : UNDO_SYNC_CONFIRM_TITLE,
+                  isReplace ? UNDO_REPLACE_CONFIRM_MESSAGE : UNDO_SYNC_CONFIRM_MESSAGE,
+                  isReplace ? 'Restore local copy' : 'Undo merge',
+                  true,
+                );
                 if (!confirmed) return;
                 const res = await coordinator.undoLastMerge();
                 toast(res.message);
@@ -711,7 +766,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               const k = await ensureKeyForFile(existingText);
               if (!k) return;
               const out = await coordinator.runSyncNow(k);
-              toast(out.message);
+              if (!(out.ok && out.changed && coordinator.canUndo())) toast(out.message);
               if (out.ok && out.changed) ctx.rerenderAll();
             } catch (err) {
               const msg = reportErr(err, 'Sync failed.');
@@ -858,6 +913,13 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                 await render();
                 return;
               }
+              const firstMode = probe.empty ? 'merge' : await resolveFirstSyncMode(probe.text, k, cur);
+              if (!firstMode) {
+                inlineDavError = 'WebDAV was not enabled because first sync was cancelled.';
+                davError.textContent = inlineDavError;
+                await render();
+                return;
+              }
               await saveWebDavConfig(cfg);
               draftPassword = '';
               const latest = await loadSyncState();
@@ -869,9 +931,9 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                 return;
               }
               const out = latest.fileEnabled && latest.primaryRoute === 'file'
-                ? await coordinator.runFileSync(k, 'file')
-                : await coordinator.runWebDavSync(k);
-              toast(out.message);
+                ? await coordinator.runFileSync(k, 'file', { firstSyncMode: firstMode })
+                : await coordinator.runWebDavSync(k, { firstSyncMode: firstMode });
+              if (!(out.ok && out.changed && coordinator.canUndo())) toast(out.message);
               if (out.ok && out.changed) ctx.rerenderAll();
             } catch (err) {
               inlineDavError = reportErr(err, 'Could not enable WebDAV sync.');

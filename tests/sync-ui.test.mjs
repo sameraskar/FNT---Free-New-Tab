@@ -1358,3 +1358,263 @@ test('D-05: unreadable, pending, or oversized verification file blocks Unlock ho
     assert.equal(await pBig, null, 'oversized file blocked unlock');
   });
 });
+
+test('Group A UI: first connect shows Merge/Replace dialog, Merge keeps both, Replace confirms counts and Undo restores, starter-only defaults Replace, second sync shows no dialog', async () => {
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
+  const { addDial, addFolder, addNote, addTodo } = await import('../.test-build/data/ops.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { saveSyncState, clearRememberedSyncKey, persistSyncKeyPreference } = await import('../.test-build/sync/state.js');
+  const { clearSyncFileHandle } = await import('../.test-build/sync/file-route.js');
+
+  const PASS = 'group-a-first-sync-passphrase!';
+  const key = await deriveMasterKey(PASS);
+
+  const remoteDoc = createDefaultDoc(false);
+  addDial(remoteDoc, 'https://remote-site.example/', 'RemoteSite');
+  addFolder(remoteDoc, 'RemoteFolder');
+  const rn = addNote(remoteDoc);
+  rn.title = 'RemoteNote';
+  rn.body = 'Remote body';
+  addTodo(remoteDoc, 'RemoteTodo');
+  remoteDoc.settings.theme = 'light';
+  const initialRemoteText = (await packSyncEnvelope(remoteDoc, createEmptySyncState(), key)).envelopeText;
+
+  // 1) Both sides have user content -> defaults to Merge -> Merge keeps both, and second sync shows NO dialog.
+  await withSyncUiEnv({ grantOrigin: false }, null, async () => {
+    let fileText = initialRemoteText;
+    const handle = {
+      name: 'sync.json',
+      async queryPermission() { return 'granted'; },
+      async requestPermission() { return 'granted'; },
+      async getFile() { return new File([fileText], 'sync.json', { type: 'application/json' }); },
+      async createWritable() {
+        let buf = '';
+        return { async write(d) { buf = String(d); }, async close() { fileText = buf; } };
+      },
+    };
+    const g = globalThis;
+    const savedOpen = g.showOpenFilePicker;
+    const savedSave = g.showSaveFilePicker;
+    g.showOpenFilePicker = async () => [handle];
+    g.showSaveFilePicker = async () => handle;
+
+    try {
+      await persistSyncKeyPreference(key, false);
+      await saveSyncState(createEmptySyncState());
+      let doc = createDefaultDoc(false);
+      addDial(doc, 'https://local-site.example/', 'LocalSite');
+      addFolder(doc, 'LocalFolder');
+      const ln1 = addNote(doc);
+      ln1.title = 'LocalNote';
+      ln1.body = 'Local body';
+      addTodo(doc, 'LocalTodo');
+
+      const section = buildSyncSection({
+        getDoc: () => doc,
+        replaceDoc: async (next) => { doc = next; return true; },
+        rerenderAll: () => undefined,
+      });
+      document.body.append(section);
+
+      const pickBtn = await waitFor(
+        () => [...section.querySelectorAll('button')].find((b) => b.textContent === 'Choose existing file'),
+        2000,
+        'Choose existing file button',
+      );
+      pickBtn.click();
+
+      const choiceDlg = await waitFor(
+        () => document.querySelector('.dialog[aria-label="First sync: merge or replace?"]'),
+        2000,
+        'first sync choice dialog',
+      );
+      const mergeRadio = choiceDlg.querySelector('input[type="radio"][value="merge"]');
+      const replaceRadio = choiceDlg.querySelector('input[type="radio"][value="replace"]');
+      assert.equal(mergeRadio.checked, true, 'Merge is default when local has user content');
+      assert.equal(replaceRadio.checked, false);
+
+      [...choiceDlg.querySelectorAll('button')].find((b) => b.textContent === 'Continue').click();
+      await waitFor(() => doc.dials.some((d) => d.title === 'RemoteSite'), 3000, 'merged RemoteSite');
+      assert.ok(doc.dials.some((d) => d.title === 'LocalSite'), 'Merge kept LocalSite');
+      assert.ok(doc.folders.some((f) => f.title === 'LocalFolder') && doc.folders.some((f) => f.title === 'RemoteFolder'), 'Merge kept both folders');
+
+      // Second sync must NOT open the first-sync choice dialog.
+      const syncBtn = await waitFor(
+        () => [...section.querySelectorAll('button')].find((b) => b.textContent === 'Sync now'),
+        2000,
+        'Sync now button',
+      );
+      syncBtn.click();
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(
+        document.querySelector('.dialog[aria-label="First sync: merge or replace?"]'),
+        null,
+        'second sync shows no Merge/Replace dialog',
+      );
+    } finally {
+      await clearSyncFileHandle();
+      if (savedOpen === undefined) delete g.showOpenFilePicker; else g.showOpenFilePicker = savedOpen;
+      if (savedSave === undefined) delete g.showSaveFilePicker; else g.showSaveFilePicker = savedSave;
+    }
+  });
+
+  // 2) Replace flow: shows confirm step with exact counts, replaces to exact remote copy, Undo toast restores local copy.
+  await withSyncUiEnv({ grantOrigin: false }, null, async () => {
+    let fileText = initialRemoteText;
+    const handle = {
+      name: 'sync.json',
+      async queryPermission() { return 'granted'; },
+      async requestPermission() { return 'granted'; },
+      async getFile() { return new File([fileText], 'sync.json', { type: 'application/json' }); },
+      async createWritable() {
+        let buf = '';
+        return { async write(d) { buf = String(d); }, async close() { fileText = buf; } };
+      },
+    };
+    const g = globalThis;
+    const savedOpen = g.showOpenFilePicker;
+    const savedSave = g.showSaveFilePicker;
+    g.showOpenFilePicker = async () => [handle];
+    g.showSaveFilePicker = async () => handle;
+
+    try {
+      await persistSyncKeyPreference(key, false);
+      await saveSyncState(createEmptySyncState());
+      let doc = createDefaultDoc(false);
+      addDial(doc, 'https://l1.example/', 'L1');
+      addDial(doc, 'https://l2.example/', 'L2');
+      addFolder(doc, 'LFolder');
+      const ln2 = addNote(doc);
+      ln2.title = 'LNote';
+      ln2.body = 'Body';
+      addTodo(doc, 'LTodo');
+      doc.settings.theme = 'dark';
+
+      const section = buildSyncSection({
+        getDoc: () => doc,
+        replaceDoc: async (next) => { doc = next; return true; },
+        rerenderAll: () => undefined,
+      });
+      document.body.append(section);
+
+      const pickBtn = await waitFor(
+        () => [...section.querySelectorAll('button')].find((b) => b.textContent === 'Choose existing file'),
+        2000,
+        'Choose existing file button (replace)',
+      );
+      pickBtn.click();
+
+      const choiceDlg = await waitFor(
+        () => document.querySelector('.dialog[aria-label="First sync: merge or replace?"]'),
+        2000,
+        'first sync choice dialog (replace)',
+      );
+      const replaceRadio = choiceDlg.querySelector('input[type="radio"][value="replace"]');
+      replaceRadio.checked = true;
+      replaceRadio.dispatchEvent(new dom.window.Event('change'));
+      [...choiceDlg.querySelectorAll('button')].find((b) => b.textContent === 'Continue').click();
+
+      // Confirm step names exact counts to be removed locally.
+      const countsList = await waitFor(
+        () => choiceDlg.querySelector('[data-role="replace-remove-counts"]'),
+        2000,
+        'confirm replace counts step',
+      );
+      assert.match(countsList.textContent, /2 dials/);
+      assert.match(countsList.textContent, /1 folder/);
+      assert.match(countsList.textContent, /1 note/);
+      assert.match(countsList.textContent, /1 to-do/);
+
+      [...choiceDlg.querySelectorAll('button')].find((b) => b.textContent === 'Replace this browser').click();
+      await waitFor(() => doc.dials.length === 1 && doc.dials[0].title === 'RemoteSite', 3000, 'replaced with exact remote copy');
+      assert.deepEqual(doc.folders.map((f) => f.title), ['RemoteFolder']);
+      assert.deepEqual(doc.notes.map((n) => n.title), ['RemoteNote']);
+      assert.deepEqual(doc.todos.map((t) => t.text), ['RemoteTodo']);
+      assert.equal(doc.settings.theme, 'light');
+
+      // Undo toast button restores exact pre-replace local copy (and inline Undo replace button is also present).
+      const inlineUndoBtn = await waitFor(
+        () => [...section.querySelectorAll('button')].find((b) => b.textContent === 'Undo replace'),
+        2000,
+        'Undo replace button',
+      );
+      assert.ok(inlineUndoBtn, 'inline Undo replace button shown');
+      const toastUndoBtn = await waitFor(
+        () => document.querySelector('.toast-undo-btn'),
+        2000,
+        'Undo toast button',
+      );
+      toastUndoBtn.click();
+      const undoConfirm = await waitFor(
+        () => document.querySelector('.dialog[aria-label="Undo sync replace?"]'),
+        2000,
+        'undo replace confirm dialog',
+      );
+      [...undoConfirm.querySelectorAll('button')].find((b) => b.textContent === 'Restore local copy').click();
+      await waitFor(() => doc.dials.length === 2 && doc.dials.some((d) => d.title === 'L1'), 3000, 'local copy restored by undo');
+      assert.deepEqual(doc.folders.map((f) => f.title), ['LFolder']);
+      assert.deepEqual(doc.notes.map((n) => n.title), ['LNote']);
+      assert.equal(doc.settings.theme, 'dark');
+    } finally {
+      await clearSyncFileHandle();
+      if (savedOpen === undefined) delete g.showOpenFilePicker; else g.showOpenFilePicker = savedOpen;
+      if (savedSave === undefined) delete g.showSaveFilePicker; else g.showSaveFilePicker = savedSave;
+    }
+  });
+
+  // 3) Fresh install with only untouched starter dials defaults to Replace.
+  await withSyncUiEnv({ grantOrigin: false }, null, async () => {
+    let fileText = initialRemoteText;
+    const handle = {
+      name: 'sync.json',
+      async queryPermission() { return 'granted'; },
+      async requestPermission() { return 'granted'; },
+      async getFile() { return new File([fileText], 'sync.json', { type: 'application/json' }); },
+      async createWritable() {
+        let buf = '';
+        return { async write(d) { buf = String(d); }, async close() { fileText = buf; } };
+      },
+    };
+    const g = globalThis;
+    const savedOpen = g.showOpenFilePicker;
+    const savedSave = g.showSaveFilePicker;
+    g.showOpenFilePicker = async () => [handle];
+    g.showSaveFilePicker = async () => handle;
+
+    try {
+      await clearRememberedSyncKey();
+      await persistSyncKeyPreference(key, false);
+      await saveSyncState(createEmptySyncState());
+      let starterDoc = createDefaultDoc(true);
+
+      const section = buildSyncSection({
+        getDoc: () => starterDoc,
+        replaceDoc: async (next) => { starterDoc = next; return true; },
+        rerenderAll: () => undefined,
+      });
+      document.body.append(section);
+
+      const pickBtn = await waitFor(
+        () => [...section.querySelectorAll('button')].find((b) => b.textContent === 'Choose existing file'),
+        2000,
+        'Choose existing file button (starter)',
+      );
+      pickBtn.click();
+
+      const choiceDlg = await waitFor(
+        () => document.querySelector('.dialog[aria-label="First sync: merge or replace?"]'),
+        2000,
+        'first sync choice dialog (starter)',
+      );
+      const replaceRadio = choiceDlg.querySelector('input[type="radio"][value="replace"]');
+      assert.equal(replaceRadio.checked, true, 'starter-only fresh install defaults to Replace');
+      assert.match(choiceDlg.textContent, /starter dials/i);
+      [...choiceDlg.querySelectorAll('button')].find((b) => b.textContent === 'Cancel').click();
+    } finally {
+      await clearSyncFileHandle();
+      if (savedOpen === undefined) delete g.showOpenFilePicker; else g.showOpenFilePicker = savedOpen;
+      if (savedSave === undefined) delete g.showSaveFilePicker; else g.showSaveFilePicker = savedSave;
+    }
+  });
+});

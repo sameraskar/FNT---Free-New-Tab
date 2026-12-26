@@ -4,7 +4,13 @@ import {
   checkPassphraseStrength,
   deriveMasterKey,
 } from '../sync/crypto';
-import { SYNC_MAX_ENVELOPE_BYTES, type MergeReport, type SyncKeyMaterial } from '../sync/types';
+import {
+  SYNC_MAX_ENVELOPE_BYTES,
+  type FirstSyncMode,
+  type MergeReport,
+  type SyncContentCounts,
+  type SyncKeyMaterial,
+} from '../sync/types';
 import { el, openDialog } from './dom';
 
 export interface CreatePassphraseResult {
@@ -329,5 +335,241 @@ export function openMergeReportDialog(report: MergeReport): void {
     wide: true,
     body: el('div', {}, grid, el('h3', { style: 'font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);margin:14px 0 4px', text: 'Conflicts' }), list),
     actions: [{ label: 'Done', kind: 'primary', onClick: () => undefined }],
+  });
+}
+
+export interface FirstSyncChoiceOptions {
+  localCounts: SyncContentCounts;
+  remoteCounts: SyncContentCounts;
+  defaultChoice: FirstSyncMode;
+  starterOnly: boolean;
+  scope?: 'all' | 'bookmarks';
+}
+
+function plural(n: number, singular: string, pluralWord = `${singular}s`): string {
+  return `${n} ${n === 1 ? singular : pluralWord}`;
+}
+
+function formatCountsSummary(counts: SyncContentCounts, scope: 'all' | 'bookmarks', starterOnly = false): string {
+  if (scope === 'bookmarks') {
+    return plural(counts.bookmarks ?? 0, 'bookmark item');
+  }
+  if (starterOnly) {
+    return `${plural(counts.dials, 'starter dial')}`;
+  }
+  const parts: string[] = [];
+  if (counts.dials > 0) parts.push(plural(counts.dials, 'dial'));
+  if (counts.folders > 0) parts.push(plural(counts.folders, 'folder'));
+  if (counts.notes > 0) parts.push(plural(counts.notes, 'note'));
+  if (counts.todos > 0) parts.push(plural(counts.todos, 'to-do'));
+  if (counts.weatherCities > 0) parts.push(plural(counts.weatherCities, 'weather city', 'weather cities'));
+  if ((counts.bookmarks ?? 0) > 0) parts.push(plural(counts.bookmarks ?? 0, 'bookmark item'));
+  return parts.length > 0 ? parts.join(', ') : 'no saved items';
+}
+
+export function openFirstSyncChoiceDialog(opts: FirstSyncChoiceOptions): Promise<FirstSyncMode | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (value: FirstSyncMode | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+
+    const scope = opts.scope ?? 'all';
+    const isBookmarks = scope === 'bookmarks';
+    let selected: FirstSyncMode = opts.defaultChoice;
+    let step: 'choose' | 'confirm-replace' = 'choose';
+
+    const localSummary = formatCountsSummary(opts.localCounts, scope, opts.starterOnly);
+    const remoteSummary = formatCountsSummary(opts.remoteCounts, scope, false);
+
+    const body = el('div', { 'data-role': 'first-sync-body', 'data-step': 'choose' });
+    let dialogHandle: { close: () => void; root: HTMLElement } | null = null;
+
+    const renderStep = () => {
+      body.dataset.step = step;
+      body.replaceChildren();
+      const actionsBar = dialogHandle?.root.querySelector<HTMLElement>('.dialog-actions') ?? null;
+
+      if (step === 'choose') {
+        const intro = el('p', {
+          class: 'hint',
+          style: 'margin:0 0 12px;line-height:1.55',
+          text: isBookmarks
+            ? `This browser has ${localSummary}. Your synced copy has ${remoteSummary}. Choose how to combine them on this first connection.`
+            : `This browser has ${localSummary}. Your synced copy has ${remoteSummary}. Choose how to connect on this first sync.`,
+        });
+
+        const starterNote = opts.starterOnly && !isBookmarks
+          ? el('p', {
+              class: 'sync-warning-box',
+              role: 'note',
+              text: 'This browser currently has only the default starter dials. Replacing this browser with your synced copy is selected by default.',
+            })
+          : null;
+
+        const mergeRadio = el('input', {
+          type: 'radio',
+          name: 'first-sync-mode',
+          value: 'merge',
+          checked: selected === 'merge',
+        }) as HTMLInputElement;
+        mergeRadio.checked = selected === 'merge';
+        const replaceRadio = el('input', {
+          type: 'radio',
+          name: 'first-sync-mode',
+          value: 'replace',
+          checked: selected === 'replace',
+        }) as HTMLInputElement;
+        replaceRadio.checked = selected === 'replace';
+
+        const mergeLabel = el('label', { class: `sync-choice-card${selected === 'merge' ? ' is-active' : ''}` },
+          mergeRadio,
+          el('span', {},
+            el('strong', { text: 'Merge (keep both)' }),
+            el('span', {
+              class: 'hint',
+              style: 'display:block;margin-top:2px',
+              text: isBookmarks
+                ? 'Combine bookmarks from this browser and the synced copy. Nothing is deleted.'
+                : 'Combine items from this browser and the synced copy. Nothing is deleted.',
+            })));
+
+        const replaceLabel = el('label', { class: `sync-choice-card${selected === 'replace' ? ' is-active' : ''}` },
+          replaceRadio,
+          el('span', {},
+            el('strong', { text: isBookmarks ? 'Replace this browser bookmarks with the synced copy' : 'Replace this browser with the synced copy' }),
+            el('span', {
+              class: 'hint',
+              style: 'display:block;margin-top:2px',
+              text: isBookmarks
+                ? 'Replace this browser bookmarks with the exact synced bookmark tree.'
+                : 'Local dials, folders, notes, to-dos and settings become the exact synced copy. You can undo right after.',
+            })));
+
+        const syncActiveClass = () => {
+          mergeLabel.classList.toggle('is-active', selected === 'merge');
+          replaceLabel.classList.toggle('is-active', selected === 'replace');
+        };
+        mergeRadio.addEventListener('change', () => {
+          if (mergeRadio.checked) { selected = 'merge'; syncActiveClass(); }
+        });
+        replaceRadio.addEventListener('change', () => {
+          if (replaceRadio.checked) { selected = 'replace'; syncActiveClass(); }
+        });
+
+        const group = el('div', {
+          class: 'sync-choice-list',
+          role: 'radiogroup',
+          'aria-label': 'First sync mode',
+        }, mergeLabel, replaceLabel);
+
+        body.append(intro, ...(starterNote ? [starterNote] : []), group);
+
+        if (actionsBar) {
+          actionsBar.replaceChildren(
+            el('button', {
+              class: 'btn',
+              type: 'button',
+              text: 'Cancel',
+              onclick: () => { done(null); dialogHandle?.close(); },
+            }),
+            el('button', {
+              class: 'btn btn-primary',
+              type: 'button',
+              text: 'Continue',
+              onclick: () => {
+                if (selected === 'merge') {
+                  done('merge');
+                  dialogHandle?.close();
+                } else {
+                  step = 'confirm-replace';
+                  renderStep();
+                }
+              },
+            }),
+          );
+        }
+        return;
+      }
+
+      // Step 2: Explicit confirm step naming what will be removed locally, with counts.
+      const removeList = el('ul', { class: 'report-skipped', 'data-role': 'replace-remove-counts' });
+      if (isBookmarks) {
+        removeList.append(el('li', { text: `${plural(opts.localCounts.bookmarks ?? 0, 'local bookmark item')} will be replaced by ${plural(opts.remoteCounts.bookmarks ?? 0, 'synced bookmark item')}.` }));
+      } else {
+        if (opts.starterOnly) {
+          removeList.append(el('li', { text: `${plural(opts.localCounts.dials, 'default starter dial')}` }));
+        } else {
+          removeList.append(
+            el('li', { text: plural(opts.localCounts.dials, 'dial') }),
+            el('li', { text: plural(opts.localCounts.folders, 'folder') }),
+            el('li', { text: plural(opts.localCounts.notes, 'note') }),
+            el('li', { text: plural(opts.localCounts.todos, 'to-do') }),
+          );
+          if (opts.localCounts.weatherCities > 0) {
+            removeList.append(el('li', { text: plural(opts.localCounts.weatherCities, 'weather city', 'weather cities') }));
+          }
+        }
+        removeList.append(el('li', { text: 'Local layout, theme and synced settings will match the synced copy.' }));
+      }
+
+      body.append(
+        el('div', { class: 'sync-warning-box', role: 'alert' },
+          el('strong', { text: isBookmarks ? 'Confirm replacing local bookmarks' : 'Confirm replacing this browser' }),
+          el('p', {
+            style: 'margin:6px 0 4px',
+            text: isBookmarks
+              ? 'This will replace your current browser bookmarks with the synced copy:'
+              : 'This will remove the following local data on this browser and replace it with the synced copy:',
+          }),
+          removeList,
+          el('p', {
+            style: 'margin:8px 0 0',
+            text: isBookmarks
+              ? 'Your synced file is not modified.'
+              : 'You can undo right after from the undo toast or Settings to restore this local copy.',
+          })),
+      );
+
+      if (actionsBar) {
+        actionsBar.replaceChildren(
+          el('button', {
+            class: 'btn',
+            type: 'button',
+            text: 'Back',
+            onclick: () => {
+              step = 'choose';
+              renderStep();
+            },
+          }),
+          el('button', {
+            class: 'btn',
+            type: 'button',
+            text: 'Cancel',
+            onclick: () => { done(null); dialogHandle?.close(); },
+          }),
+          el('button', {
+            class: 'btn btn-danger',
+            type: 'button',
+            text: isBookmarks ? 'Replace bookmarks' : 'Replace this browser',
+            onclick: () => {
+              done('replace');
+              dialogHandle?.close();
+            },
+          }),
+        );
+        actionsBar.querySelector<HTMLElement>('.btn-danger')?.focus();
+      }
+    };
+
+    dialogHandle = openDialog({
+      title: isBookmarks ? 'First bookmarks sync: merge or replace?' : 'First sync: merge or replace?',
+      body,
+      actions: [{ label: 'Cancel', kind: 'ghost', onClick: () => done(null) }],
+      onClose: () => done(null),
+    });
+    renderStep();
   });
 }

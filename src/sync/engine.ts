@@ -8,9 +8,17 @@ import {
   reconcileOrderKeys,
   sha256Hex,
 } from './payload';
-import { computeBaseSnapshot, mergeDocuments } from './merge';
+import { buildReplacedDoc, computeBaseSnapshot, countDocContent, mergeDocuments } from './merge';
 import { computeKeyVerifier } from './state';
-import type { MergeReport, SyncBaseSnapshot, SyncKeyMaterial, SyncOrderKeys, SyncState } from './types';
+import type {
+  FirstSyncMode,
+  MergeReport,
+  SyncBaseSnapshot,
+  SyncContentCounts,
+  SyncKeyMaterial,
+  SyncOrderKeys,
+  SyncState,
+} from './types';
 
 export function mergeAncestorHashes(
   ...lists: Array<ReadonlyArray<string | null | undefined> | undefined>
@@ -61,6 +69,54 @@ export async function packSyncEnvelope(
   return { envelopeText, envelopeHash, generation, orderKeys: payload.orderKeys, ancestorHashes };
 }
 
+export type PreviewRemoteResult =
+  | {
+      ok: true;
+      doc: Doc;
+      counts: SyncContentCounts;
+      generation: number;
+      envelopeHash: string;
+      keyMaterial: SyncKeyMaterial;
+    }
+  | {
+      ok: false;
+      error: string;
+      code: 'oversized' | 'malformed' | 'unsupported' | 'wrong-passphrase' | 'corrupted' | 'invalid-payload';
+    };
+
+export async function previewRemoteEnvelope(
+  rawText: string,
+  resolver: { passphrase?: string; keyMaterial?: SyncKeyMaterial | null },
+): Promise<PreviewRemoteResult> {
+  const shape = parseEnvelopeShape(rawText);
+  if (!shape.ok) return shape;
+  const decrypted = await decryptSyncEnvelope(rawText, resolver);
+  if (!decrypted.ok) return decrypted;
+  let parsedPayload: unknown;
+  try {
+    parsedPayload = JSON.parse(decrypted.plaintext);
+  } catch {
+    return {
+      ok: false,
+      code: 'invalid-payload',
+      error: 'Decrypted sync payload is not valid JSON.',
+    };
+  }
+  const hydrated = await hydrateAndValidateSyncPayload(parsedPayload);
+  if (!hydrated.ok) {
+    return { ok: false, code: 'invalid-payload', error: hydrated.error };
+  }
+  const envelopeHash = await sha256Hex(rawText);
+  return {
+    ok: true,
+    doc: hydrated.doc,
+    counts: countDocContent(hydrated.doc),
+    generation: decrypted.envelope.generation,
+    envelopeHash,
+    keyMaterial: decrypted.keyMaterial,
+  };
+}
+
 export type ApplyRemoteResult =
   | {
       ok: true;
@@ -70,6 +126,7 @@ export type ApplyRemoteResult =
       report: MergeReport;
       changed: boolean;
       diverged: boolean;
+      replaced: boolean;
       remoteAncestors: string[];
       keyMaterial: SyncKeyMaterial;
       envelopeHash: string;
@@ -86,7 +143,13 @@ export async function applyRemoteEnvelope(
   localDoc: Doc,
   state: SyncState,
   resolver: { passphrase?: string; keyMaterial?: SyncKeyMaterial | null },
-  options: { allowSameGeneration?: boolean; now?: number; baseOverride?: SyncBaseSnapshot | null; diverged?: boolean } = {},
+  options: {
+    allowSameGeneration?: boolean;
+    now?: number;
+    baseOverride?: SyncBaseSnapshot | null;
+    diverged?: boolean;
+    mode?: FirstSyncMode;
+  } = {},
 ): Promise<ApplyRemoteResult> {
   const shape = parseEnvelopeShape(rawText);
   if (!shape.ok) return shape;
@@ -168,11 +231,14 @@ export async function applyRemoteEnvelope(
     }
   }
 
-  const merged = await mergeDocuments(localDoc, hydrated.doc, effectiveBase, {
-    localOrderKeys,
-    remoteOrderKeys: hydrated.orderKeys,
-    now: options.now,
-  });
+  const replaceMode = options.mode === 'replace';
+  const merged = replaceMode
+    ? await buildReplacedDoc(localDoc, hydrated.doc, hydrated.orderKeys, options.now)
+    : await mergeDocuments(localDoc, hydrated.doc, effectiveBase, {
+        localOrderKeys,
+        remoteOrderKeys: hydrated.orderKeys,
+        now: options.now,
+      });
 
   const remoteBase: SyncBaseSnapshot = {
     ...(await computeBaseSnapshot(hydrated.doc, decrypted.envelope.generation, hydrated.orderKeys)),
@@ -201,7 +267,8 @@ export async function applyRemoteEnvelope(
     remoteBase,
     report: merged.report,
     changed: merged.changed,
-    diverged,
+    diverged: replaceMode ? false : diverged,
+    replaced: replaceMode,
     remoteAncestors: hydrated.ancestorHashes,
     keyMaterial: decrypted.keyMaterial,
     envelopeHash: incomingHash,

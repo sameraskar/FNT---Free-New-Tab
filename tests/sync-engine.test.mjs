@@ -1169,3 +1169,118 @@ test('D-03: remote intentional switch from oversized upload icon to favicon wins
   const bSite = docB.dials.find((d) => d.url === 'https://example.com/');
   assert.equal(bSite.iconType, 'favicon', 'remote switch stays favicon after round-trip');
 });
+
+test('Group A: isUntouchedStarterDoc detects fresh starter installs vs user-edited profiles, and Replace + Undo restores exact local copy', async () => {
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const { isUntouchedStarterDoc, shouldPromptFirstSyncChoice } = await import('../.test-build/sync/merge.js');
+  const { addFolder, addTodo } = await import('../.test-build/data/ops.js');
+  const key = await getKeyMaterial();
+
+  // Untouched starter doc detection
+  const fresh = createDefaultDoc(true);
+  assert.equal(isUntouchedStarterDoc(fresh), true, 'fresh default doc with starter dials is detected');
+
+  const empty = createDefaultDoc(false);
+  assert.equal(isUntouchedStarterDoc(empty), false, 'empty doc is not starter-only');
+
+  const editedStarter = createDefaultDoc(true);
+  editedStarter.dials[0].title = 'My Google';
+  assert.equal(isUntouchedStarterDoc(editedStarter), false, 'edited starter title is user data');
+
+  const withAddedDial = createDefaultDoc(true);
+  addDial(withAddedDial, 'https://custom.example/', 'Custom');
+  assert.equal(isUntouchedStarterDoc(withAddedDial), false, 'extra dial is user data');
+
+  const withNote = createDefaultDoc(true);
+  addNote(withNote, 'My note', 'Body');
+  assert.equal(isUntouchedStarterDoc(withNote), false, 'note is user data');
+
+  const remote = createDefaultDoc(false);
+  addDial(remote, 'https://remote-a.example/', 'RemoteA');
+  const remoteFolder = addFolder(remote, 'Work');
+  const remoteInFolder = addDial(remote, 'https://remote-b.example/', 'RemoteB');
+  remoteInFolder.folderId = remoteFolder.id;
+  addTodo(remote, 'Remote task');
+  const remoteNote = addNote(remote);
+  remoteNote.title = 'Remote note';
+  remoteNote.body = 'Synced body';
+  remote.settings.theme = 'light';
+  remote.settings.columns = 8;
+
+  // shouldPromptFirstSyncChoice only fires on first sync with content on both sides
+  assert.equal(shouldPromptFirstSyncChoice(fresh, remote, createEmptySyncState()), true);
+  assert.equal(shouldPromptFirstSyncChoice(empty, remote, createEmptySyncState()), false);
+  assert.equal(
+    shouldPromptFirstSyncChoice(fresh, remote, { ...createEmptySyncState(), lastGeneration: 1, lastEnvelopeHash: 'abc' }),
+    false,
+    'never prompts on second sync',
+  );
+
+  // Replace mode produces exact remote copy and Undo restores exact pre-replace local copy
+  let local = createDefaultDoc(false);
+  addDial(local, 'https://local-only.example/', 'LocalOnly');
+  addFolder(local, 'LocalFolder');
+  addTodo(local, 'Local task');
+  const localNote = addNote(local);
+  localNote.title = 'Local note';
+  localNote.body = 'Local body';
+  local.settings.theme = 'dark';
+  local.settings.columns = 5;
+  const preReplaceSnapshot = structuredClone(local);
+
+  const remotePacked = await packSyncEnvelope(remote, createEmptySyncState(), key);
+  let fileContent = remotePacked.envelopeText;
+  let fileWrites = 0;
+  const handle = {
+    name: 'sync.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return new File([fileContent], 'sync.json', { type: 'application/json' }); },
+    async createWritable() {
+      let buf = '';
+      return {
+        async write(data) { buf = String(data); },
+        async close() { fileWrites += 1; fileContent = buf; },
+      };
+    },
+  };
+
+  let state = { ...createEmptySyncState(), fileEnabled: true };
+  let undoKind = null;
+  const coord = createSyncCoordinator({
+    getDoc: () => local,
+    replaceDoc: async (next) => { local = next; return true; },
+    getHandle: async () => handle,
+    loadState: async () => state,
+    saveState: async (next) => { state = next; },
+    getKeyMaterial: async () => key,
+    onUndoAvailable: (_prev, _report, kind) => { undoKind = kind; },
+  });
+
+  const rep = await coord.runFileSync(key, 'file', { firstSyncMode: 'replace' });
+  assert.equal(rep.ok, true);
+  assert.equal(rep.changed, true);
+  assert.equal(fileWrites, 0, 'replace adopts remote without overwriting the remote file');
+  assert.equal(undoKind, 'replace', 'undo callback receives replace kind');
+  assert.equal(coord.lastUndoKind(), 'replace');
+  assert.deepEqual(local.dials.map((d) => d.title).sort(), ['RemoteA', 'RemoteB']);
+  assert.deepEqual(local.folders.map((f) => f.title), ['Work']);
+  assert.deepEqual(local.todos.map((t) => t.text), ['Remote task']);
+  assert.deepEqual(local.notes.map((n) => n.title), ['Remote note']);
+  assert.equal(local.settings.theme, 'light');
+  assert.equal(local.settings.columns, 8);
+  assert.equal(local.deviceId, preReplaceSnapshot.deviceId, 'local deviceId preserved');
+  assert.equal(state.lastGeneration, 1);
+
+  // Undo restores exact pre-replace local copy and leaves remote state untouched
+  const undone = await coord.undoLastMerge();
+  assert.equal(undone.ok, true);
+  assert.deepEqual(local.dials.map((d) => d.title), ['LocalOnly']);
+  assert.deepEqual(local.folders.map((f) => f.title), ['LocalFolder']);
+  assert.deepEqual(local.todos.map((t) => t.text), ['Local task']);
+  assert.deepEqual(local.notes.map((n) => n.title), ['Local note']);
+  assert.equal(local.settings.theme, 'dark');
+  assert.equal(local.settings.columns, 5);
+  assert.equal(state.lastGeneration, 0, 'undo replace resets tracking so remote is not wiped');
+  assert.equal(state.lastEnvelopeHash, null);
+});
