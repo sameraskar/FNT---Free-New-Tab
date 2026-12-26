@@ -15,6 +15,8 @@ With optional sync turned on, only AES-256-GCM end-to-end encrypted bytes leave 
 
 Wallpapers sync up to 1.5 MB (solid colours, gradients, presets and uploaded images up to 1.5 MB, encrypted inside the same sync envelope); larger uploaded images stay local on your device.
 
+Optional bookmarks sync is off by default. If you explicitly turn on **Also sync bookmarks** in Settings, the extension requests the existing optional `bookmarks` permission only then and includes your browser bookmarks (folders, titles, `http`/`https` URLs, order and deletions) inside the same AES-256-GCM encrypted sync envelope sent only to your chosen folder or WebDAV server. Turning it off stops both directions and deletes nothing. The developer never receives your bookmarks or any other data.
+
 The extension makes network requests only in these cases, each started by your own action (a fresh install makes zero network requests on first open because starter dials use local letter tiles):
 
 1. Weather lookups to Open-Meteo (`geocoding-api.open-meteo.com` and `api.open-meteo.com`) after you add a city to the Weather panel.
@@ -22,8 +24,8 @@ The extension makes network requests only in these cases, each started by your o
 3. Icon image downloads from links contained in a backup file you chose to import (when you leave the icon download option enabled), or when you click Refresh icons.
 4. Optional WebDAV sync requests to the single server URL you configure, only after you enable Route 2 and grant origin permission.
 
-No other hosts are contacted. No browsing history, bookmark or top-site data is ever transmitted; those panels read the browser's own local APIs only.
+No other hosts are contacted. Browsing history and top-site data is never transmitted; those panels read the browser's own local APIs only. Browser bookmarks stay strictly local unless you explicitly enable optional encrypted bookmarks sync (off by default), in which case only encrypted bytes go to your own sync folder or WebDAV server.
 
 Questions or reports: please open an issue at the project's GitHub repository.
 
-Last updated: 23 December 2026.
+Last updated: 26 December 2026.

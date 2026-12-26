@@ -5,6 +5,7 @@ export const SYNC_PBKDF2_ITERATIONS = 600_000;
 export const SYNC_MAX_ENVELOPE_BYTES = 16 * 1024 * 1024;
 export const SYNC_MAX_WALLPAPER_BYTES = 1_572_864; // 1.5 MB
 export const WALLPAPER_TOO_LARGE_NOTE = 'Wallpaper too large to sync, limit 1.5 MB. Kept on this device only.';
+export const SYNC_MAX_BOOKMARK_ITEMS = 20_000;
 export const SYNC_PASSPHRASE_MIN_LENGTH = 12;
 export const SYNC_MAX_ANCESTOR_HASHES = 64;
 
@@ -79,6 +80,29 @@ export interface SyncWallpaperBlob {
   avgColor?: string;
 }
 
+export type SyncBookmarkRootId = 'toolbar' | 'other' | 'menu' | 'mobile';
+
+export interface SyncBookmarkItem {
+  id: string;
+  parentId: string;
+  kind: 'bookmark' | 'folder';
+  title: string;
+  url?: string;
+  position: number;
+  updatedAt: number;
+}
+
+export interface SyncBookmarkTombstone {
+  id: string;
+  deletedAt: number;
+}
+
+export interface SyncBookmarksPayload {
+  items: SyncBookmarkItem[];
+  tombstones: SyncBookmarkTombstone[];
+  orderKeys: Record<string, string>;
+}
+
 export interface SyncPayload {
   formatVersion: 1;
   doc: Omit<Doc, 'dials' | 'wallpaperMeta'> & {
@@ -91,6 +115,8 @@ export interface SyncPayload {
   wallpaperSynced?: boolean;
   /** Uploaded wallpaper image bytes (<= 1.5 MB) when wallpaper mode is 'image'. */
   wallpaperBlob?: SyncWallpaperBlob;
+  /** Optional encrypted bookmarks tree when the user enables bookmarks sync. */
+  bookmarks?: SyncBookmarksPayload;
   /** Optional bounded list of ancestor envelope SHA-256 hashes (newest first). */
   ancestorHashes?: string[];
 }
@@ -109,10 +135,12 @@ export interface SyncBaseSnapshot {
   customEngines?: Record<string, string>;
   weatherCitiesHash?: string;
   weatherCities?: Record<string, string>;
+  bookmarks?: Record<string, string>;
+  bookmarkOrderKeys?: Record<string, string>;
 }
 
 export interface SyncConflict {
-  kind: TombstoneKind | 'settings';
+  kind: TombstoneKind | 'settings' | 'bookmark';
   id: string;
   label: string;
   kept: 'local' | 'remote';
@@ -153,6 +181,8 @@ export interface SyncState {
   lastKeyVerifier?: string | null;
   fileEnabled: boolean;
   webdavEnabled: boolean;
+  bookmarksEnabled: boolean;
+  bookmarksInitialized: boolean;
   primaryRoute: SyncRouteKind;
   rememberKey: boolean;
   status: SyncRouteStatus;
@@ -177,6 +207,8 @@ export function createEmptySyncState(): SyncState {
     lastKeyVerifier: null,
     fileEnabled: false,
     webdavEnabled: false,
+    bookmarksEnabled: false,
+    bookmarksInitialized: false,
     primaryRoute: 'file',
     rememberKey: false,
     status: {

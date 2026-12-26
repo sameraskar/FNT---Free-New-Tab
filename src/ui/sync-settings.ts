@@ -23,6 +23,7 @@ import { createSyncCoordinator } from '../sync/coordinator';
 import { decryptSyncEnvelope, deriveMasterKey, parseEnvelopeShape } from '../sync/crypto';
 import { previewRemoteEnvelope } from '../sync/engine';
 import { countDocContent, isUntouchedStarterDoc, shouldPromptFirstSyncChoice } from '../sync/merge';
+import { getDefaultBookmarksApi, loadLocalBookmarksMap, readLocalBookmarks } from '../sync/bookmarks';
 import { decodeBase64 } from '../data/base64';
 import {
   SYNC_PBKDF2_ITERATIONS,
@@ -32,7 +33,7 @@ import {
   type SyncRouteKind,
   type SyncState,
 } from '../sync/types';
-import { originPatternFor, requestOriginPermission } from '../platform/index';
+import { originPatternFor, requestOriginPermission, requestPermission } from '../platform/index';
 import { clearWebDavConfig, loadWebDavConfig, saveWebDavConfig, webdavGet } from '../sync/webdav';
 import { confirmDialog, el, showUndoToast, toast } from './dom';
 import {
@@ -995,7 +996,111 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
         select);
     }
 
-    content.append(route1, route2, ...(primaryRow ? [primaryRow] : []), keyRow, statusBox);
+    // Optional Bookmarks sync toggle (off by default; requests optional bookmarks permission only on enable).
+    const bookmarksToggle = el('button', {
+      class: 'toggle',
+      type: 'button',
+      role: 'switch',
+      'aria-label': 'Also sync bookmarks',
+      'aria-checked': String(state.bookmarksEnabled),
+      onclick: async () => {
+        inlineSyncError = '';
+        const cur = await loadSyncState();
+        if (cur.bookmarksEnabled) {
+          const saved = await safeSaveState({
+            ...cur,
+            bookmarksEnabled: false,
+            bookmarksInitialized: false,
+            status: { ...cur.status, result: 'Bookmarks sync turned off. Nothing was deleted.' },
+          });
+          if (saved) toast('Bookmarks sync turned off. Nothing was deleted.');
+          await render();
+          return;
+        }
+        try {
+          const granted = await requestPermission('bookmarks');
+          if (!granted) {
+            inlineSyncError = 'Bookmarks permission was not granted. Bookmarks sync stays off.';
+            toast(inlineSyncError);
+            await render();
+            return;
+          }
+          const bmApi = getDefaultBookmarksApi();
+          if (!bmApi) {
+            inlineSyncError = 'Browser bookmarks API is not available in this context.';
+            toast(inlineSyncError);
+            await render();
+            return;
+          }
+          const localMap = await loadLocalBookmarksMap();
+          const localSnap = await readLocalBookmarks(bmApi, localMap);
+          const localCount = localSnap.payload.items.length;
+
+          const hasActiveRoute = cur.fileEnabled || cur.webdavEnabled;
+          if (!hasActiveRoute) {
+            const saved = await safeSaveState({ ...cur, bookmarksEnabled: true, bookmarksInitialized: false });
+            if (saved) toast('Bookmarks sync enabled. Your bookmarks will sync once you connect a sync route.');
+            await render();
+            return;
+          }
+
+          const existingEnv = await readAnyActiveEnvelopeText(cur);
+          const k = await ensureKeyForFile(existingEnv);
+          if (!k) {
+            inlineSyncError = 'Bookmarks sync was not enabled because passphrase unlock was cancelled.';
+            await render();
+            return;
+          }
+
+          let bmChoice: FirstSyncMode = 'merge';
+          if (existingEnv) {
+            const preview = await previewRemoteEnvelope(existingEnv, { keyMaterial: k });
+            if (preview.ok && preview.hasBookmarks && localCount > 0) {
+              const picked = await openFirstSyncChoiceDialog({
+                scope: 'bookmarks',
+                localCounts: { dials: 0, folders: 0, notes: 0, todos: 0, weatherCities: 0, bookmarks: localCount },
+                remoteCounts: { dials: 0, folders: 0, notes: 0, todos: 0, weatherCities: 0, bookmarks: preview.bookmarkCount },
+                defaultChoice: 'merge',
+                starterOnly: false,
+              });
+              if (!picked) {
+                inlineSyncError = 'Bookmarks sync was not enabled because first sync was cancelled.';
+                await render();
+                return;
+              }
+              bmChoice = picked;
+            }
+          }
+
+          const latest = await loadSyncState();
+          const saved = await safeSaveState({ ...latest, bookmarksEnabled: true, bookmarksInitialized: false });
+          if (!saved) { await render(); return; }
+          const out = await coordinator.runSyncNow(k, { bookmarksFirstSyncMode: bmChoice });
+          if (!out.ok) {
+            inlineSyncError = out.message;
+            toast(out.message);
+          } else if (!(out.changed && coordinator.canUndo())) {
+            toast(out.message);
+          }
+          if (out.ok && out.changed) ctx.rerenderAll();
+        } catch (err) {
+          const msg = reportErr(err, 'Could not enable bookmarks sync.');
+          inlineSyncError = msg;
+          toast(msg);
+        }
+        await render();
+      },
+    });
+    const bookmarksRow = el('div', { class: 'setting-row', 'data-role': 'bookmarks-sync-row', style: 'margin-top:8px' },
+      el('div', {},
+        el('div', { text: 'Also sync bookmarks' }),
+        el('div', {
+          class: 'hint',
+          text: 'Optional and off by default. Writes into this browser bookmarks, encrypted like everything else inside the same sync file. Turn off any time and nothing is deleted.',
+        })),
+      bookmarksToggle);
+
+    content.append(route1, route2, bookmarksRow, ...(primaryRow ? [primaryRow] : []), keyRow, statusBox);
     if (ctx.renderWebDavRoute) ctx.renderWebDavRoute(content, state, () => void render());
   };
 

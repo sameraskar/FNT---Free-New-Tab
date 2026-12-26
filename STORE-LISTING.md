@@ -25,7 +25,7 @@ Features:
 - Sidebar setting with always visible, auto-hide and hidden modes, plus a focus mode shortcut.
 - Search with 11 bundled engines, an engine switcher and custom engines. No suggestions, so keystrokes stay on the page.
 - Original wallpapers, gradients, solid colours and local uploads, with blur, dark mask, daily change, random selection and local rotation.
-- Optional end-to-end encrypted sync (AES-256-GCM): Route 1 syncs through a folder you already have (Google Drive, OneDrive or Dropbox; manual file export/import on Firefox). Route 2 is an optional WebDAV extra for your own server (such as Koofr or Nextcloud).
+- Optional end-to-end encrypted sync (AES-256-GCM): Route 1 syncs through a folder you already have (Google Drive, OneDrive or Dropbox; manual file export/import on Firefox). Route 2 is an optional WebDAV extra for your own server (such as Koofr or Nextcloud). Includes first-sync Merge or Replace choice, wallpaper sync up to 1.5 MB (larger images stay local), and optional bookmarks sync (off by default, encrypted inside the same sync file; developer never receives data).
 - Weather after you add a city, using Open-Meteo with no location tracking.
 - Backup export and import in the extension's own format, with optional passphrase encryption.
 - Import of your dials, notes and icons from Netscape HTML, Bonjourr JSON, CSV, JSON dial lists, or a legacy backup.
@@ -73,8 +73,8 @@ The stores ask for a public URL. Use the `PRIVACY.md` file on the GitHub reposit
 ## Things to state in the store privacy forms
 
 - The extension does not collect user data and does not sell or transfer it.
-- Bookmarks, history and top sites are read locally through browser APIs and are never transmitted.
+- History and top sites are read locally through browser APIs and are never transmitted. Bookmarks stay local unless the user explicitly turns on optional bookmarks sync (off by default, uses the existing optional `bookmarks` permission only when turned on), in which case bookmarks are end-to-end encrypted inside the user's own sync file or WebDAV server and the developer never receives data.
 - Weather requests go to Open-Meteo only after the user adds a city.
 - Icon images are loaded from sites the user added, and from links inside a backup file the user chose to import.
-- Optional sync sends only AES-256-GCM encrypted bytes to a file folder or WebDAV server chosen by the user. WebDAV host access uses `optional_host_permissions` requested only when the user enables Route 2.
+- Optional sync sends only AES-256-GCM encrypted bytes (including synced wallpapers up to 1.5 MB and optional bookmarks if turned on) to a file folder or WebDAV server chosen by the user. WebDAV host access uses `optional_host_permissions` requested only when the user enables Route 2.
 - The extension is used for a single purpose: replacing the new tab page.

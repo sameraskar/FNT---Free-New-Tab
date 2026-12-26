@@ -142,6 +142,8 @@ function normalizeState(raw: unknown): SyncState {
     lastKeyVerifier: rememberKey && typeof raw.lastKeyVerifier === 'string' && raw.lastKeyVerifier.length > 0 ? raw.lastKeyVerifier : null,
     fileEnabled: raw.fileEnabled === true,
     webdavEnabled: raw.webdavEnabled === true,
+    bookmarksEnabled: raw.bookmarksEnabled === true,
+    bookmarksInitialized: raw.bookmarksInitialized === true,
     primaryRoute: route,
     rememberKey,
     status: {

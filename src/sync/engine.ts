@@ -2,6 +2,10 @@ import type { Doc } from '../types';
 import { decryptSyncEnvelope, encryptSyncPayload, parseEnvelopeShape, utf8ByteLength } from './crypto';
 import { SYNC_MAX_ANCESTOR_HASHES, SYNC_MAX_ENVELOPE_BYTES } from './types';
 import {
+  computeBookmarkHashes,
+  mergeBookmarkTrees,
+} from './bookmarks';
+import {
   buildSyncPayload,
   canonicalStringify,
   hydrateAndValidateSyncPayload,
@@ -15,6 +19,7 @@ import type {
   FirstSyncMode,
   MergeReport,
   SyncBaseSnapshot,
+  SyncBookmarksPayload,
   SyncContentCounts,
   SyncKeyMaterial,
   SyncOrderKeys,
@@ -54,11 +59,12 @@ export async function packSyncEnvelope(
   orderKeys?: SyncOrderKeys,
   extraAncestors?: ReadonlyArray<string | null | undefined>,
   wallpaperPrep?: LocalWallpaperPrep,
+  bookmarksPayload?: SyncBookmarksPayload,
 ): Promise<PackSyncResult> {
   const generation = Math.max(0, state.lastGeneration) + 1;
   const resolvedOrderKeys = orderKeys ?? reconcileOrderKeys(doc, state.base?.orderKeys);
   const ancestorHashes = mergeAncestorHashes([state.lastEnvelopeHash], state.knownAncestors, extraAncestors);
-  const payload = await buildSyncPayload(doc, resolvedOrderKeys, ancestorHashes, wallpaperPrep);
+  const payload = await buildSyncPayload(doc, resolvedOrderKeys, ancestorHashes, wallpaperPrep, bookmarksPayload);
   const plaintext = canonicalStringify(payload);
   const envelope = await encryptSyncPayload(plaintext, keyMaterial, {
     generation,
@@ -72,11 +78,29 @@ export async function packSyncEnvelope(
   return { envelopeText, envelopeHash, generation, orderKeys: payload.orderKeys, ancestorHashes };
 }
 
+export async function extractRemoteBookmarks(
+  rawText: string,
+  keyMaterial: SyncKeyMaterial,
+): Promise<SyncBookmarksPayload | undefined> {
+  const decrypted = await decryptSyncEnvelope(rawText, { keyMaterial });
+  if (!decrypted.ok) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(decrypted.plaintext);
+  } catch {
+    return undefined;
+  }
+  const hydrated = await hydrateAndValidateSyncPayload(parsed);
+  return hydrated.ok ? hydrated.bookmarks : undefined;
+}
+
 export type PreviewRemoteResult =
   | {
       ok: true;
       doc: Doc;
       counts: SyncContentCounts;
+      hasBookmarks: boolean;
+      bookmarkCount: number;
       generation: number;
       envelopeHash: string;
       keyMaterial: SyncKeyMaterial;
@@ -110,10 +134,15 @@ export async function previewRemoteEnvelope(
     return { ok: false, code: 'invalid-payload', error: hydrated.error };
   }
   const envelopeHash = await sha256Hex(rawText);
+  const bookmarkCount = hydrated.bookmarks?.items.length ?? 0;
+  const counts = countDocContent(hydrated.doc);
+  if (bookmarkCount > 0) counts.bookmarks = bookmarkCount;
   return {
     ok: true,
     doc: hydrated.doc,
-    counts: countDocContent(hydrated.doc),
+    counts,
+    hasBookmarks: bookmarkCount > 0,
+    bookmarkCount,
     generation: decrypted.envelope.generation,
     envelopeHash,
     keyMaterial: decrypted.keyMaterial,
@@ -128,9 +157,13 @@ export type ApplyRemoteResult =
       remoteBase: SyncBaseSnapshot;
       report: MergeReport;
       changed: boolean;
+      docChanged: boolean;
+      bookmarksChanged: boolean;
       diverged: boolean;
       replaced: boolean;
       adoptedWallpaperBlob?: SyncWallpaperBlob;
+      mergedBookmarks?: SyncBookmarksPayload;
+      remoteBookmarks?: SyncBookmarksPayload;
       remoteAncestors: string[];
       keyMaterial: SyncKeyMaterial;
       envelopeHash: string;
@@ -154,6 +187,9 @@ export async function applyRemoteEnvelope(
     diverged?: boolean;
     mode?: FirstSyncMode;
     localWallpaperPrep?: LocalWallpaperPrep;
+    bookmarksEnabled?: boolean;
+    localBookmarks?: SyncBookmarksPayload;
+    bookmarksMode?: FirstSyncMode;
   } = {},
 ): Promise<ApplyRemoteResult> {
   const shape = parseEnvelopeShape(rawText);
@@ -261,9 +297,54 @@ export async function applyRemoteEnvelope(
       hydrated.wallpaperBlob?.hash ?? null,
     )),
     envelopeHash: incomingHash,
+    ...(hydrated.bookmarks
+      ? {
+          bookmarks: await computeBookmarkHashes(hydrated.bookmarks.items),
+          bookmarkOrderKeys: hydrated.bookmarks.orderKeys,
+        }
+      : {}),
   };
+
+  let mergedBookmarks: SyncBookmarksPayload | undefined;
+  let bookmarksChanged = false;
+  if (options.bookmarksEnabled && options.localBookmarks) {
+    if (hydrated.bookmarks) {
+      const bmMode: FirstSyncMode = options.bookmarksMode ?? (replaceMode ? 'replace' : 'merge');
+      const bmBase = effectiveBase?.bookmarks ? effectiveBase : null;
+      try {
+        const bmRes = await mergeBookmarkTrees(options.localBookmarks, hydrated.bookmarks, bmBase, {
+          mode: bmMode,
+          now: options.now,
+        });
+        mergedBookmarks = bmRes.payload;
+        bookmarksChanged = bmRes.changed;
+        merged.report.added += bmRes.added;
+        merged.report.updated += bmRes.updated;
+        merged.report.deleted += bmRes.deleted;
+        merged.report.conflictsKeptLocal += bmRes.conflictsKeptLocal;
+        merged.report.conflictsKeptRemote += bmRes.conflictsKeptRemote;
+        merged.report.conflicts.push(...bmRes.conflicts);
+      } catch (err) {
+        return {
+          ok: false,
+          code: 'invalid-payload',
+          error: (err as Error).message || 'Could not merge synced bookmarks.',
+        };
+      }
+    } else {
+      // Old 1.2.0 envelope or envelope from a browser with bookmarks sync off:
+      // keep local bookmarks untouched (never delete them).
+      mergedBookmarks = options.localBookmarks;
+      bookmarksChanged = false;
+    }
+  }
+
   const nextWallpaperHash = merged.adoptedWallpaperBlob?.hash ?? options.localWallpaperPrep?.blobHash ?? null;
   const nextBase = await computeBaseSnapshot(merged.doc, decrypted.envelope.generation, merged.orderKeys, nextWallpaperHash);
+  if (mergedBookmarks) {
+    nextBase.bookmarks = await computeBookmarkHashes(mergedBookmarks.items);
+    nextBase.bookmarkOrderKeys = mergedBookmarks.orderKeys;
+  }
   const nextState: SyncState = {
     ...state,
     lastGeneration: Math.max(state.lastGeneration, decrypted.envelope.generation),
@@ -285,10 +366,14 @@ export async function applyRemoteEnvelope(
     nextState,
     remoteBase,
     report: merged.report,
-    changed: merged.changed,
+    changed: merged.changed || bookmarksChanged,
+    docChanged: merged.changed,
+    bookmarksChanged,
     diverged: replaceMode ? false : diverged,
     replaced: replaceMode,
     ...(merged.adoptedWallpaperBlob ? { adoptedWallpaperBlob: merged.adoptedWallpaperBlob } : {}),
+    ...(mergedBookmarks ? { mergedBookmarks } : {}),
+    ...(hydrated.bookmarks ? { remoteBookmarks: hydrated.bookmarks } : {}),
     remoteAncestors: hydrated.ancestorHashes,
     keyMaterial: decrypted.keyMaterial,
     envelopeHash: incomingHash,

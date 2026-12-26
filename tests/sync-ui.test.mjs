@@ -514,7 +514,8 @@ test('F-01 Reconnect sync file after restart prompts Unlock (not Create) and F-1
       [...unlockDialog.querySelectorAll('button')].find((b) => b.textContent === 'Unlock').click();
       await waitFor(() => doc.dials.some((d) => d.title === 'AfterRestart'), 3000, 'merged after reconnect');
       await waitFor(
-        () => /Synced/i.test(document.querySelector('.toast')?.textContent ?? ''),
+        () => /Synced/i.test(document.querySelector('.toast')?.textContent ?? '') &&
+          !/Last synced: Never/i.test(section.querySelector('.sync-status-line')?.textContent ?? 'Last synced: Never'),
         3000,
         'reconnect sync finished',
       );
@@ -1741,6 +1742,143 @@ test('Group B UI: small uploaded wallpaper syncs and paints via applyWallpaper, 
       }
     } finally {
       URL.createObjectURL = prevCreateObjectUrl;
+    }
+  });
+});
+
+test('Group C UI: Also sync bookmarks toggle is off by default, requests bookmarks permission on enable, shows Merge/Replace when remote has bookmarks, and turning off deletes nothing', async () => {
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { persistSyncKeyPreference, saveSyncState, loadSyncState } = await import('../.test-build/sync/state.js');
+  const { saveSyncFileHandle, clearSyncFileHandle } = await import('../.test-build/sync/file-route.js');
+
+  const key = await deriveMasterKey('group-c-bookmarks-ui-test!');
+
+  await withSyncUiEnv({ grantOrigin: false }, null, async () => {
+    const requestedPerms = [];
+    let grantBookmarks = false;
+    globalThis.chrome.permissions.request = async (req) => {
+      requestedPerms.push(req);
+      return grantBookmarks;
+    };
+
+    const mockTree = [
+      {
+        id: '0',
+        title: '',
+        children: [
+          {
+            id: '1',
+            parentId: '0',
+            title: 'Bookmarks bar',
+            children: [
+              { id: '10', parentId: '1', title: 'LocalBM', url: 'https://local-bm.example/', dateAdded: 1000 },
+            ],
+          },
+          { id: '2', parentId: '0', title: 'Other bookmarks', children: [] },
+        ],
+      },
+    ];
+    let removeCalls = 0;
+    globalThis.chrome.bookmarks = {
+      async getTree() { return structuredClone(mockTree); },
+      async create(d) {
+        const node = { id: `c-${Date.now()}-${Math.random()}`, parentId: d.parentId, title: d.title ?? '', ...(d.url ? { url: d.url } : { children: [] }) };
+        const parent = mockTree[0].children.find((r) => r.id === d.parentId) ?? mockTree[0].children[0];
+        parent.children.push(node);
+        return structuredClone(node);
+      },
+      async update(id, c) { return { id, title: c.title ?? '', url: c.url }; },
+      async move(id, d) { return { id, parentId: d.parentId, title: '' }; },
+      async remove() { removeCalls += 1; },
+      async removeTree() { removeCalls += 1; },
+    };
+
+    const remoteBookmarks = {
+      items: [
+        { id: 'rbm-1', parentId: 'toolbar', kind: 'bookmark', title: 'RemoteBM', url: 'https://remote-bm.example/', position: 0, updatedAt: 2000 },
+      ],
+      tombstones: [],
+      orderKeys: { 'rbm-1': '00001000' },
+    };
+    let doc = createDefaultDoc(false);
+    let fileText = (await packSyncEnvelope(doc, createEmptySyncState(), key, undefined, undefined, undefined, remoteBookmarks)).envelopeText;
+    const handle = {
+      name: 'sync.json',
+      async queryPermission() { return 'granted'; },
+      async requestPermission() { return 'granted'; },
+      async getFile() { return new File([fileText], 'sync.json', { type: 'application/json' }); },
+      async createWritable() {
+        let buf = '';
+        return { async write(d) { buf = String(d); }, async close() { fileText = buf; } };
+      },
+    };
+    const g = globalThis;
+    const savedOpen = g.showOpenFilePicker;
+    const savedSave = g.showSaveFilePicker;
+    g.showOpenFilePicker = async () => [handle];
+    g.showSaveFilePicker = async () => handle;
+
+    try {
+      await persistSyncKeyPreference(key, false);
+      await saveSyncFileHandle(handle);
+      await saveSyncState({ ...createEmptySyncState(), fileEnabled: true, primaryRoute: 'file', lastGeneration: 1 });
+
+      const section = buildSyncSection({
+        getDoc: () => doc,
+        replaceDoc: async (next) => { doc = next; return true; },
+        rerenderAll: () => undefined,
+      });
+      document.body.append(section);
+
+      const toggle = await waitFor(
+        () => section.querySelector('button[aria-label="Also sync bookmarks"]'),
+        2000,
+        'Also sync bookmarks toggle',
+      );
+      assert.equal(toggle.getAttribute('aria-checked'), 'false', 'bookmarks sync is OFF by default');
+      assert.equal(requestedPerms.length, 0, 'zero permission requests on mount');
+
+      // Denied bookmarks permission keeps toggle OFF.
+      toggle.click();
+      await waitFor(() => requestedPerms.length === 1, 2000, 'bookmarks permission requested on toggle');
+      assert.deepEqual(requestedPerms[0], { permissions: ['bookmarks'] }, 'requests only optional bookmarks permission');
+      await waitFor(() => /permission was not granted/i.test(section.textContent ?? ''), 2000, 'denied permission error shown');
+      assert.equal((await loadSyncState()).bookmarksEnabled, false);
+
+      // Granted permission opens Merge/Replace choice dialog (default Merge) because both sides have bookmarks.
+      grantBookmarks = true;
+      const toggle2 = section.querySelector('button[aria-label="Also sync bookmarks"]');
+      toggle2.click();
+      const bmDialog = await waitFor(
+        () => document.querySelector('.dialog[aria-label="First bookmarks sync: merge or replace?"]'),
+        2000,
+        'first bookmarks sync choice dialog',
+      );
+      assert.equal(bmDialog.querySelector('input[type="radio"][value="merge"]').checked, true, 'Merge is default');
+      [...bmDialog.querySelectorAll('button')].find((b) => b.textContent === 'Continue').click();
+
+      await waitFor(async () => (await loadSyncState()).bookmarksEnabled === true, 3000, 'bookmarksEnabled saved true');
+      await waitFor(
+        () => mockTree[0].children[0].children.some((n) => n.url === 'https://remote-bm.example/'),
+        3000,
+        'remote bookmark merged into browser tree',
+      );
+
+      // Turning toggle OFF stops sync and deletes nothing.
+      const toggleOff = await waitFor(
+        () => section.querySelector('button[aria-label="Also sync bookmarks"][aria-checked="true"]'),
+        2000,
+        'toggle shown checked',
+      );
+      toggleOff.click();
+      await waitFor(async () => (await loadSyncState()).bookmarksEnabled === false, 2000, 'bookmarksEnabled turned off');
+      assert.equal(removeCalls, 0, 'turning toggle off deletes zero bookmarks');
+    } finally {
+      await clearSyncFileHandle();
+      if (savedOpen === undefined) delete g.showOpenFilePicker; else g.showOpenFilePicker = savedOpen;
+      if (savedSave === undefined) delete g.showSaveFilePicker; else g.showSaveFilePicker = savedSave;
     }
   });
 });

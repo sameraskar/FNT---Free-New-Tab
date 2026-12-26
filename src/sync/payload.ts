@@ -10,10 +10,12 @@ import {
   SYNC_MAX_WALLPAPER_BYTES,
   WALLPAPER_TOO_LARGE_NOTE,
   type StrippedSyncDial,
+  type SyncBookmarksPayload,
   type SyncOrderKeys,
   type SyncPayload,
   type SyncWallpaperBlob,
 } from './types';
+import { validateSyncBookmarksPayload } from './bookmarks';
 
 const ALLOWED_WALLPAPER_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
@@ -164,7 +166,7 @@ export function ensureOrderKeys(doc: Doc, existing?: SyncOrderKeys): SyncOrderKe
  * items (so untouched items keep their keys during concurrent reorders) and
  * assigns midpoint keys only to newly added or locally moved items.
  */
-function reconcileGroupOrderKeys<T extends { id: string; position: number }>(
+export function reconcileGroupOrderKeys<T extends { id: string; position: number }>(
   items: ReadonlyArray<T>,
   baseMap: Record<string, string> | undefined,
   out: Record<string, string>,
@@ -303,6 +305,7 @@ export async function buildSyncPayload(
   existingOrderKeys?: SyncOrderKeys,
   ancestorHashes?: ReadonlyArray<string>,
   wallpaperPrep?: LocalWallpaperPrep,
+  bookmarksPayload?: SyncBookmarksPayload,
 ): Promise<SyncPayload> {
   const clone = structuredClone(doc);
   const icons: Record<string, string> = {};
@@ -374,6 +377,7 @@ export async function buildSyncPayload(
     orderKeys,
     ...(wallpaperSynced ? { wallpaperSynced: true } : {}),
     ...(wallpaperBlob ? { wallpaperBlob } : {}),
+    ...(bookmarksPayload ? { bookmarks: bookmarksPayload } : {}),
     ...(cleanAncestors.length > 0 ? { ancestorHashes: cleanAncestors } : {}),
   };
 }
@@ -414,6 +418,7 @@ export async function hydrateAndValidateSyncPayload(
       ancestorHashes: string[];
       wallpaperSynced: boolean;
       wallpaperBlob?: SyncWallpaperBlob;
+      bookmarks?: SyncBookmarksPayload;
     }
   | { ok: false; error: string }
 > {
@@ -488,6 +493,15 @@ export async function hydrateAndValidateSyncPayload(
     }
   }
 
+  let bookmarks: SyncBookmarksPayload | undefined;
+  if (raw.bookmarks !== undefined) {
+    const bmCheck = validateSyncBookmarksPayload(raw.bookmarks);
+    if (!bmCheck.ok) {
+      return { ok: false, error: bmCheck.error };
+    }
+    bookmarks = bmCheck.payload;
+  }
+
   return {
     ok: true,
     doc: checked.doc,
@@ -495,5 +509,6 @@ export async function hydrateAndValidateSyncPayload(
     ancestorHashes,
     wallpaperSynced,
     ...(wallpaperBlob ? { wallpaperBlob } : {}),
+    ...(bookmarks ? { bookmarks } : {}),
   };
 }
