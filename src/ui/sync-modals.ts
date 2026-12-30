@@ -204,7 +204,7 @@ export function openUnlockPassphraseDialog(opts: {
           verifyStatus.textContent = '';
           return;
         }
-        // D-05: enforce size cap and block Unlock while reading or on read error.
+        // Enforce size cap and block Unlock while reading or on read error.
         if (typeof file.size === 'number' && file.size > SYNC_MAX_ENVELOPE_BYTES) {
           verifyState = 'error';
           verifyFileText = null;

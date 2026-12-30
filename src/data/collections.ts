@@ -3,7 +3,8 @@ import { APP_NAME, SCHEMA_VERSION } from '../config';
 import { letterColor } from './defaults';
 import { sanitizeIconData, sanitizeUrl, validateDoc } from './doc';
 import { MAX_ICON_DATA_URL_CHARS, enforceIconCap } from './icon-cap';
-import { MAX_IMPORTER_BYTES, parseJsonDials, safeJsonParse, utf8ByteLength, type ParseImportResult, type ParsedImport } from './importers';
+import { MAX_IMPORTER_BYTES, parseJsonDials, safeJsonParse, type ParseImportResult, type ParsedImport } from './importers';
+import { uid as makeUid, utf8ByteLength } from './util';
 
 export interface CollectionFile {
   app: string;
@@ -19,10 +20,7 @@ export interface CollectionFile {
   }>;
 }
 
-const uid = (): string =>
-  typeof crypto !== 'undefined' && crypto.randomUUID
-    ? crypto.randomUUID()
-    : `col-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
+const uid = (): string => makeUid('col');
 
 export function collectionSlug(name: string): string {
   const clean = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');

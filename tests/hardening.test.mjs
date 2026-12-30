@@ -69,9 +69,9 @@ function docWithIcon() {
   return doc;
 }
 
-// ---------- H1: an unreadable document is surfaced and kept, never replaced ----------
+/* Unreadable document handling and recovery preservation */
 
-test('H1: a schemaVersion 3 document reads as unreadable, is preserved byte-identical, and is offered back', async () => {
+test('a schemaVersion 3 document reads as unreadable, is preserved byte-identical, and is offered back', async () => {
   const future = { schemaVersion: 3, dials: [], folders: [], settings: { future: true } };
   await withExtensionStorage({ [STORAGE_KEY]: future }, {}, async ({ values }) => {
     const before = JSON.stringify(values[STORAGE_KEY]);
@@ -109,7 +109,7 @@ test('H1: a schemaVersion 3 document reads as unreadable, is preserved byte-iden
   });
 });
 
-test('H1: a blocked store refuses every write, and the stored document keeps its full icons', async () => {
+test('a blocked store refuses every write, and the stored document keeps its full icons', async () => {
   const full = docWithIcon();
   await withExtensionStorage({ [STORAGE_KEY]: full }, {}, async ({ values }) => {
     const before = JSON.stringify(values[STORAGE_KEY]);
@@ -131,9 +131,9 @@ test('H1: a blocked store refuses every write, and the stored document keeps its
   });
 });
 
-// ---------- H2: a failed read never lets a trimmed snapshot become the document ----------
+/* Failed read protection */
 
-test('H2: a failed authoritative read blocks mutations, and retry adopts the real document with its full icons', async () => {
+test('a failed authoritative read blocks mutations, and retry adopts the real document with its full icons', async () => {
   const full = docWithIcon();
   await withExtensionStorage({ [STORAGE_KEY]: full }, { failReads: 1 }, async ({ values, state }) => {
     const before = JSON.stringify(values[STORAGE_KEY]);
@@ -166,9 +166,9 @@ test('H2: a failed authoritative read blocks mutations, and retry adopts the rea
   });
 });
 
-// ---------- H3/H4: strict field validation with safety counts ----------
+/* Strict field validation with safety counts */
 
-test('H4: a hostile document drops javascript: and file: dials, remote icons and CSS colours, and counts each', () => {
+test('a hostile document drops javascript: and file: dials, remote icons and CSS colours, and counts each', () => {
   const hostile = {
     schemaVersion: 2,
     folders: [],
@@ -209,7 +209,7 @@ function comparableShape(doc) {
   return canonical(typeof normalized === 'string' ? JSON.parse(normalized) : normalized);
 }
 
-test('H4: a clean document round-trips through export and import unchanged, with no safety counts', async () => {
+test('a clean document round-trips through export and import unchanged, with no safety counts', async () => {
   // A document as the app itself builds it: every dial field present, so the
   // comparison is about the round trip and not about filled-in defaults.
   const doc = createDefaultDoc();
@@ -231,9 +231,9 @@ test('H4: a clean document round-trips through export and import unchanged, with
   assert.equal(imported.doc.dials[0].iconData, PNG);
 });
 
-// ---------- M7: the envelope's own iteration count is honoured ----------
+/* Envelope iteration counts */
 
-test('M7: an encrypted envelope with a different valid iteration count imports with the right passphrase only', async () => {
+test('an encrypted envelope with a different valid iteration count imports with the right passphrase only', async () => {
   const doc = docWithIcon();
   const iterations = 20_000;
   const salt = crypto.getRandomValues(new Uint8Array(16));
@@ -272,7 +272,7 @@ test('M7: an encrypted envelope with a different valid iteration count imports w
   assert.match(wrong.error, /[Ww]rong passphrase/);
 });
 
-// ---------- v1.0.5 exports still import ----------
+/* Legacy 1.0.5 exports */
 
 test('v1.0.5: a backup exported by the released build still imports with every dial and its icon', async () => {
   const file = readFileSync(new URL('./fixtures/backup-v1.0.5.json', import.meta.url), 'utf8');
@@ -287,9 +287,9 @@ test('v1.0.5: a backup exported by the released build still imports with every d
   assert.equal(imported.doc.notes[0].body, 'Remember the release checklist.');
 });
 
-// ---------- A1: a restore wins over another tab writing at a higher revision ----------
+/* Restore precedence over stale concurrent writes */
 
-test('A1: a restore is not undone by a tab saving from older memory, and that edit lands on top', async () => {
+test('a restore is not undone by a tab saving from older memory, and that edit lands on top', async () => {
   const base = createDefaultDoc();
   await withExtensionStorage({ [STORAGE_KEY]: base }, {}, async () => {
     const tabA = new DocStore(createStorage(), base);
@@ -311,7 +311,7 @@ test('A1: a restore is not undone by a tab saving from older memory, and that ed
   });
 });
 
-test('A1: a replace reads the stored revision before writing, so it beats a higher one', async () => {
+test('a replace reads the stored revision before writing, so it beats a higher one', async () => {
   const base = createDefaultDoc();
   base.revision = 40;
   await withExtensionStorage({ [STORAGE_KEY]: base }, {}, async ({ values }) => {
@@ -327,9 +327,9 @@ test('A1: a replace reads the stored revision before writing, so it beats a high
   });
 });
 
-// ---------- A4: writes are paused until the authoritative document is in ----------
+/* Boot write pause */
 
-test('A4: a store blocked for boot refuses a save, and allowSaves releases it', async () => {
+test('a store blocked for boot refuses a save, and allowSaves releases it', async () => {
   await withExtensionStorage({}, {}, async ({ values }) => {
     const store = new DocStore(createStorage(), createDefaultDoc());
     store.blockSaves('Your saved page has not loaded yet, so changes are paused.');
@@ -345,9 +345,9 @@ test('A4: a store blocked for boot refuses a save, and allowSaves releases it', 
   });
 });
 
-// ---------- A5: imported search engines are validated like every other field ----------
+/* Imported search engine validation */
 
-test('A5: an imported engine with an unsafe template is dropped, counted, and never selected', () => {
+test('an imported engine with an unsafe template is dropped, counted, and never selected', () => {
   const doc = createDefaultDoc();
   doc.settings.searchEngineId = 'evil';
   doc.settings.customEngines = [
@@ -362,9 +362,9 @@ test('A5: an imported engine with an unsafe template is dropped, counted, and ne
   assert.equal(checked.doc.settings.searchEngineId, 'google', 'a dropped selection falls back to the default');
 });
 
-// ---------- B7: a stored data URL icon is never trimmed on load ----------
+/* Inline icon preservation */
 
-test('B7: parameterless and parameterised data URL icons survive a load untouched', () => {
+test('parameterless and parameterised data URL icons survive a load untouched', () => {
   const doc = createDefaultDoc();
   const svg = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22%3E%3C/svg%3E';
   const named = 'data:image/png;name=a%20b.png;base64,iVBORw0KGgo=';
@@ -379,9 +379,9 @@ test('B7: parameterless and parameterised data URL icons survive a load untouche
   assert.equal(checked.doc.dials[1].iconData, named, 'a parameterised data URL is kept byte for byte');
 });
 
-// ---------- B9: a write another tab replaced is not reported as saved ----------
+/* Save race verification */
 
-test('B9: a save is verified against storage, and a write that lost the race is a conflict', async () => {
+test('a save is verified against storage, and a write that lost the race is a conflict', async () => {
   const base = createDefaultDoc();
   const extra = { id: 'other-tab', title: 'From the other tab', url: 'https://other.example/', folderId: null, position: 3, iconType: 'letter' };
   const newer = { ...structuredClone(base), revision: 9, dials: [...base.dials, extra] };
@@ -403,7 +403,7 @@ test('B9: a save is verified against storage, and a write that lost the race is 
   assert.ok(store.get().dials.some((d) => d.id === 'other-tab'), 'the page continues from the truth');
 });
 
-// ---------- C14: one external listener per store ----------
+/* External storage listener lifecycle */
 
 test('C14: asking for external changes twice leaves a single subscription', () => {
   let subscriptions = 0;
@@ -420,7 +420,7 @@ test('C14: asking for external changes twice leaves a single subscription', () =
   assert.equal(unsubscribes, 1, 'the first subscription is cancelled before the second');
 });
 
-// ---------- C15: Firefox detection ----------
+/* Firefox detection */
 
 test('C15: Firefox is recognised by getBrowserInfo, and never by the chrome shim', async () => {
   const { isFirefox } = await import('../.test-build/platform/index.js');
@@ -445,7 +445,7 @@ test('C15: Firefox is recognised by getBrowserInfo, and never by the chrome shim
   }
 });
 
-// ---------- C16: the manifest keeps top sites optional ----------
+/* Optional top sites permission */
 
 test('C16: top sites and every panel reader stays in optional_permissions', async () => {
   const { manifestFor } = await import('../scripts/build-lib.mjs');
@@ -471,9 +471,9 @@ test('C16: top sites and every panel reader stays in optional_permissions', asyn
   }
 });
 
-// ---------- E27: weather requests cannot hang ----------
+/* Weather request timeout */
 
-test('E27: weather requests carry an abort signal so a hung host cannot stall the panel', async () => {
+test('weather requests carry an abort signal so a hung host cannot stall the panel', async () => {
   const { fetchWithTimeout } = await import('../.test-build/ui/weather.js');
   const saved = globalThis.fetch;
   let seen;
@@ -490,9 +490,9 @@ test('E27: weather requests carry an abort signal so a hung host cannot stall th
   }
 });
 
-// ---------- D20: a restored backup keeps this device's id ----------
+/* Restored backup device identity */
 
-test('D20: a restore keeps this device id instead of adopting the backup device id', async () => {
+test('a restore keeps this device id instead of adopting the backup device id', async () => {
   await withExtensionStorage({}, {}, async (env) => {
     const doc = createDefaultDoc();
     doc.deviceId = 'this-device-000000000000';
@@ -508,9 +508,9 @@ test('D20: a restore keeps this device id instead of adopting the backup device 
   });
 });
 
-// ---------- D21: kept copies and unreferenced blobs are removable ----------
+/* Recovery copy cleanup and blob reclamation */
 
-test('D21: clearing kept recovery copies removes the record and every incident copy', async () => {
+test('clearing kept recovery copies removes the record and every incident copy', async () => {
   await withExtensionStorage({}, {}, async (env) => {
     const adapter = createStorage();
     const first = createDefaultDoc();
@@ -530,7 +530,7 @@ test('D21: clearing kept recovery copies removes the record and every incident c
   });
 });
 
-test('D21: blob keys can be listed and deleted, so a blob no document points at is reclaimed', async () => {
+test('blob keys can be listed and deleted, so a blob no document points at is reclaimed', async () => {
   const previous = globalThis.chrome;
   delete globalThis.chrome;
   try {
@@ -545,7 +545,7 @@ test('D21: blob keys can be listed and deleted, so a blob no document points at 
   }
 });
 
-test('N1: two boots over the same unreadable raw value keep one incident copy', async () => {
+test('two boots over the same unreadable raw value keep one incident copy', async () => {
   const raw = { schemaVersion: 99, dials: [{ id: 'x', title: 'Broken' }] };
   await withExtensionStorage({ [STORAGE_KEY]: raw }, {}, async ({ values }) => {
     const firstBoot = createStorage();
@@ -565,9 +565,9 @@ test('N1: two boots over the same unreadable raw value keep one incident copy', 
   });
 });
 
-// ---------- N7: reclaim rules protect kept recovery copies ----------
+/* Blob reclaim protection for kept recovery copies */
 
-test('N7: reclaim keeps wallpaper blobs referenced by the live document or a kept recovery copy', async () => {
+test('reclaim keeps wallpaper blobs referenced by the live document or a kept recovery copy', async () => {
   const { reclaimableWallpaperKeys, referencedWallpaperKeys } = await import('../.test-build/data/reclaim.js');
   const now = 1_000_000_000;
   const live = { settings: { wallpaper: { imageKey: 'wallpaper-100-live' } } };
@@ -583,9 +583,9 @@ test('N7: reclaim keeps wallpaper blobs referenced by the live document or a kep
   assert.deepEqual(out, ['wallpaper-300-orphan'], 'only an old, unreferenced wallpaper blob is reclaimed');
 });
 
-// ---------- N9: permission answers are read live ----------
+/* Live permission checks */
 
-test('N9: a revoked permission is seen on the next check, not cached for the page', async () => {
+test('a revoked permission is seen on the next check, not cached for the page', async () => {
   const { hasPermission } = await import('../.test-build/platform/index.js');
   const g = globalThis;
   const hadChrome = 'chrome' in g;

@@ -158,7 +158,7 @@ export async function createNewSyncFile(): Promise<SyncFileHandleLike | null> {
 }
 
 export interface SyncFileCheck {
-  kind: 'empty' | 'valid-envelope' | 'partial' | 'conflict-copy';
+  kind: 'empty' | 'valid-envelope' | 'partial';
   hash: string | null;
   generation: number | null;
   divergedSameGeneration?: boolean;

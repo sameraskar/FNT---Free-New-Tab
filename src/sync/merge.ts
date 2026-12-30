@@ -7,7 +7,6 @@ import { canonicalStringify, ensureOrderKeys, sha256Hex, syncableIconForDial } f
 import type {
   MergeReport,
   SyncBaseSnapshot,
-  SyncConflict,
   SyncContentCounts,
   SyncOrderKeys,
   SyncState,
@@ -20,7 +19,7 @@ function entityCompareShape<T extends { position?: number; iconThumb?: string }>
   // iconThumb is a device-local snapshot cache stripped from sync payloads.
   delete copy.position;
   delete copy.iconThumb;
-  // C-02: normalize oversized dial icons so local high-res iconData matches the
+  // Normalize oversized dial icons so local high-res iconData matches the
   // syncable icon (iconThumb fallback or letter) transmitted in sync payloads.
   if ('iconType' in copy && 'url' in copy) {
     const syncable = syncableIconForDial(entity as unknown as Dial);
@@ -187,7 +186,6 @@ function tombstoneMap(list: ReadonlyArray<Tombstone>): Map<string, Tombstone> {
 }
 
 function mergeOrderKey(
-  id: string,
   localKey: string | undefined,
   remoteKey: string | undefined,
   baseKey: string | undefined,
@@ -262,14 +260,11 @@ function mergeEntityCollection<T extends { id: string; updatedAt: number; positi
         nextTombstones.push(tomb);
         continue;
       }
-      if (baseHash !== undefined) {
-        // Existed at base and vanished remotely without explicit tombstone: treat as remote delete.
-        const remoteDeletedAt = 0;
-        if (localHashes[id] === baseHash && remoteDeletedAt === 0) {
-          report.deleted += 1;
-          nextTombstones.push({ id, kind, deletedAt: now });
-          continue;
-        }
+      if (baseHash !== undefined && localHashes[id] === baseHash) {
+        // Existed at base and vanished remotely without an explicit tombstone: treat as remote delete.
+        report.deleted += 1;
+        nextTombstones.push({ id, kind, deletedAt: now });
+        continue;
       }
       out.push(structuredClone(local));
       if (localOrder[id]) outOrder[id] = localOrder[id];
@@ -361,10 +356,10 @@ function mergeEntityCollection<T extends { id: string; updatedAt: number; positi
       }
     }
 
-    const mergedKey = mergeOrderKey(id, localOrder[id], remoteOrder[id], baseOrder[id], preferRemoteOrder);
+    const mergedKey = mergeOrderKey(localOrder[id], remoteOrder[id], baseOrder[id], preferRemoteOrder);
     if (mergedKey) outOrder[id] = mergedKey;
     // Preserve device-local oversized iconData (and iconThumb) when remote did not
-    // supply a genuinely different new icon (e.g. remote reorder after C-02 fallback).
+    // supply a genuinely different new icon.
     if (preferRemoteOrder && kind === 'dial') {
       const localDial = l as unknown as Dial;
       const winDial = winner as unknown as Dial;
@@ -555,7 +550,7 @@ export async function mergeDocuments(
   );
   mergedNotes.items.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
 
-  // C-03: per-setting 3-way merge while keeping wallpaper and device-local fields untouched.
+  // Per-setting 3-way merge while keeping wallpaper and device-local fields untouched.
   const localSettingsHash = await hashObj(syncSettingsShape(local.settings));
   const remoteSettingsHash = await hashObj(syncSettingsShape(remote.settings));
   const localDocTs = Date.parse(local.updatedAt) || 0;
@@ -709,7 +704,7 @@ export async function mergeDocuments(
   }
   mergedSettings.customEngines = mergedEngines;
 
-  // Group B: merge synced wallpaper settings (and <= 1.5 MB image blob) when remote
+  // Merge synced wallpaper settings (and <= 1.5 MB image blob) when remote differs.
   // intentionally synced wallpaper. 1.2.0 envelopes or skipped > 1.5 MB images leave
   // local wallpaper completely untouched.
   const localWpHash = await hashObj(syncedWallpaperShape(local.settings, options.localWallpaperBlobHash));
@@ -847,7 +842,6 @@ export async function mergeDocuments(
     todos: mergedTodos.orderKeys,
   };
 
-  // C-15: remove dead mismatched hash comparison; rely on exact structural/report checks.
   const afterCitiesHash = await hashObj(safeDoc.weatherCities);
   const afterWpHash = await hashObj(
     syncedWallpaperShape(safeDoc.settings, adoptedWallpaperBlob?.hash ?? options.localWallpaperBlobHash),

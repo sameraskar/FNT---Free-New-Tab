@@ -184,7 +184,7 @@ test('backupAgeNudge warns when missing or stale and stays quiet when recent', (
   assert.match(backupAgeNudge('2026-10-01T00:00:00.000Z', now), /days ago/i);
 });
 
-test('C-06: clearCompletedTodos records tombstones and resequences remaining todos', () => {
+test('clearCompletedTodos records tombstones and resequences remaining todos', () => {
   const doc = createDefaultDoc(false);
   doc.todos = [
     { id: 't1', text: 'Done item', done: true, position: 0, createdAt: 100, updatedAt: 100 },

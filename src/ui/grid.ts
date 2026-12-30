@@ -242,7 +242,7 @@ export function folderPreviewSlots(iconSize: number | undefined): number {
   return (iconSize ?? 64) >= FOLDER_PREVIEW_LARGE_ICON ? 9 : 4;
 }
 
-function folderTile(folder: Folder, children: Dial[], slots = 4): HTMLElement {
+function folderTile(children: Dial[], slots = 4): HTMLElement {
   const tile = el('div', { class: 'dial-tile folder-tile', 'aria-hidden': 'true' });
   const preview = el('div', { class: slots === 9 ? 'folder-preview fp-3' : 'folder-preview fp-2' });
   tile.append(preview);
@@ -439,7 +439,7 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
               }
             }, isNew ? 'Dial added' : 'Dial saved');
           } catch (err) {
-            // U9: storage errors were already shown by mutate (toast or dialog);
+            // Storage errors were already shown by mutate (toast or dialog);
             // repeat only validation messages inline.
             if (!(err instanceof StorageWriteError) && !(err instanceof SaveBlockedError) && !(err instanceof SaveConflictError)) {
               error.textContent = (err as Error).message;
@@ -626,7 +626,7 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
       'data-folder-id': folder.id,
       'aria-label': `Folder ${folder.title}, ${plural(children.length, 'dial')}`,
     });
-    node.append(folderTile(folder, children, folderPreviewSlots(settings.iconSize)));
+    node.append(folderTile(children, folderPreviewSlots(settings.iconSize)));
     node.append(el('span', { class: 'dial-label', text: folder.title }));
     node.addEventListener('pointerenter', () => hydrateFolderPreviews(node), { once: true });
     node.addEventListener('click', () => {
@@ -704,7 +704,7 @@ function attachGridContextMenu(container: HTMLElement, initial: GridContext): vo
     if (!ctx) return;
     const dialEl = (e.target as HTMLElement).closest<HTMLElement>('[data-dial-id]');
     const folderEl = (e.target as HTMLElement).closest<HTMLElement>('[data-folder-id]');
-    // U11: a keyboard-opened menu reports (0, 0); anchor it under the focused tile.
+    // A keyboard-opened menu reports (0, 0); anchor it under the focused tile.
     const fromKeyboard = e.clientX === 0 && e.clientY === 0;
     const pointFor = (host: HTMLElement | null): [number, number] => {
       if (!fromKeyboard) return [e.clientX, e.clientY];

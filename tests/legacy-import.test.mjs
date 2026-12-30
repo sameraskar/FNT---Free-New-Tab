@@ -147,7 +147,7 @@ test('malformed and wrong files fail without producing data', () => {
   assert.equal(wrongShape.data, undefined);
 });
 
-test('C-08: applyLegacyImport in merge mode preserves folders, remaps child dials, and reports accurate counts', () => {
+test('applyLegacyImport in merge mode preserves folders, remaps child dials, and reports accurate counts', () => {
   const synthetic = {
     version: 'v2',
     data: {
@@ -193,7 +193,7 @@ test('C-08: applyLegacyImport in merge mode preserves folders, remaps child dial
   assert.equal(second.report.folders, 0);
 });
 
-test('D-06: applyLegacyImport merge reports actual added todo/note counts and resequences todo positions', () => {
+test('applyLegacyImport merge reports actual added todo/note counts and resequences todo positions', () => {
   const base = createDefaultDoc(false);
   base.todos = [{ id: 't0', text: 'Existing todo', done: false, position: 0, createdAt: 1, updatedAt: 1 }];
   base.notes = [{ id: 'n0', title: 'Existing note', body: 'Same body', updatedAt: 1 }];

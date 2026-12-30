@@ -94,7 +94,7 @@ export function readBootSnapshot(): { doc: Doc; iconHints: Record<string, string
   try {
     const text = s.getItem(SNAPSHOT_KEY);
     if (!text) return null;
-    // C-10: purge oversized pre-cap snapshots immediately so boot stops parsing them synchronously.
+    // Purge oversized snapshots immediately so boot stops parsing them synchronously.
     if (!isSnapshotCompact(text)) {
       s.removeItem(SNAPSHOT_KEY);
       return null;
@@ -117,7 +117,7 @@ export function writeBootSnapshot(
 ): { written: boolean; chars: number; trimmed: number } {
   const s = storage();
   if (!s) return { written: false, chars: 0, trimmed: 0 };
-  // D-04: account for iconHints and snapshot wrapper overhead so writeBootSnapshot
+  // Account for iconHints and snapshot wrapper overhead so writeBootSnapshot
   // never writes a payload over SNAPSHOT_MAX_CHARS that readBootSnapshot would purge.
   let hints: Record<string, string | null> = { ...iconHints };
   const savedAt = Date.now();

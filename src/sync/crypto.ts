@@ -1,5 +1,7 @@
 import { APP_NAME } from '../config';
 import { decodeBase64, encodeBase64 } from '../data/base64';
+import { isObj, utf8ByteLength } from '../data/util';
+export { utf8ByteLength };
 import {
   SYNC_FORMAT_VERSION,
   SYNC_MAX_ENVELOPE_BYTES,
@@ -11,10 +13,6 @@ import {
 
 function utf8Bytes(text: string): Uint8Array {
   return new TextEncoder().encode(text);
-}
-
-export function utf8ByteLength(text: string): number {
-  return utf8Bytes(text).byteLength;
 }
 
 export function buildEnvelopeAad(formatVersion: number, generation: number): Uint8Array {
@@ -122,10 +120,6 @@ export type DecryptEnvelopeResult =
       error: string;
       code: 'oversized' | 'malformed' | 'unsupported' | 'wrong-passphrase' | 'corrupted';
     };
-
-function isObj(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
 
 export function parseEnvelopeShape(raw: string):
   | { ok: true; envelope: EncryptedSyncEnvelope }

@@ -130,10 +130,3 @@ export function initialIconSrc(rawUrl: string): string | null {
   const origin = originOf(rawUrl);
   return origin ? `${origin}/favicon.ico` : null;
 }
-
-export function substituteIcon(rawUrl: string, size: number): string | null {
-  const cached = resolved.get(rawUrl);
-  if (cached) return cached;
-  const browserSrc = faviconUrl(rawUrl, size);
-  return browserSrc ?? initialIconSrc(rawUrl);
-}

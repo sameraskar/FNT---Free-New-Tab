@@ -39,7 +39,7 @@ describe('boot-icons', () => {
 
 function docWithBigIcons() {
   const doc = createDefaultDoc();
-  doc.dials = ['Claude', 'Leonardo.Ai', 'Buffer'].map((t, i) => ({
+  doc.dials = ['Wikipedia', 'MDN', 'GitHub'].map((t, i) => ({
     id: `d${i}`, title: t, url: `https://${t.toLowerCase().replace('.', '')}.example/`, folderId: null, position: i,
     iconType: 'upload', iconData: `data:image/png;base64,${'A'.repeat(800000)}`, iconSource: 'user', color: '#4F8DF7', createdAt: 1,
   }));
@@ -199,7 +199,7 @@ test('a failed probe (null hint) is not persisted into the next boot', () => {
   assert.equal(hints['https://b.example/'], 'data:image/png;base64,B', 'successful probe hint is kept');
 });
 
-test('P6: a thumbnail that failed once is skipped on later boots until its icon changes', async () => {
+test('a thumbnail that failed once is skipped on later boots until its icon changes', async () => {
   useThisDom();
   const doc = createDefaultDoc();
   const data = (label) => `data:image/png;base64,${label}`;
@@ -239,7 +239,7 @@ test('P6: a thumbnail that failed once is skipped on later boots until its icon 
   assert.ok(retried.thumbs.has(failedId), 'the changed icon is retried despite the old skip key');
 });
 
-test('C-05: fresh install starter dials use local letter tiles and emit zero external image requests', async () => {
+test('fresh install starter dials use local letter tiles and emit zero external image requests', async () => {
   useThisDom();
   const doc = createDefaultDoc();
   assert.ok(doc.dials.length > 0);

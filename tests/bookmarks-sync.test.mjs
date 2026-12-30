@@ -180,7 +180,7 @@ function makeFileHandle(box) {
   };
 }
 
-test('Group C: merge both trees, idempotent second sync (zero duplicates even with same titles), delete propagates, folder order preserved', async () => {
+test('bookmarks sync merges both trees idempotently with zero duplicates, propagates deletes, and preserves folder order', async () => {
   const key = await getKey();
   const box = { text: '' };
 
@@ -288,7 +288,7 @@ test('Group C: merge both trees, idempotent second sync (zero duplicates even wi
   assert.equal(bmB.flattenBookmarks().length, 4);
 });
 
-test('Group C: Replace makes exact copy of synced bookmark tree', async () => {
+test('bookmarks replace makes an exact copy of the synced bookmark tree', async () => {
   const key = await getKey();
   const box = { text: '' };
   const bmA = makeMockBookmarksApi('chromium');
@@ -353,7 +353,7 @@ test('Group C: Replace makes exact copy of synced bookmark tree', async () => {
   );
 });
 
-test('Group C: turning toggle OFF stops both directions and deletes nothing locally or remotely', async () => {
+test('turning bookmarks sync off stops both directions and deletes nothing locally or remotely', async () => {
   const key = await getKey();
   const box = { text: '' };
   const bmA = makeMockBookmarksApi('chromium');
@@ -424,7 +424,7 @@ test('Group C: turning toggle OFF stops both directions and deletes nothing loca
   );
 });
 
-test('Group C: oversized tree (> 20,000 items) refused, non-http(s) URLs dropped inbound, and 1.2.0 envelope without bookmarks merges cleanly', async () => {
+test('oversized bookmark tree (> 20,000 items) is refused, non-http(s) URLs are dropped inbound, and 1.2.0 envelope without bookmarks merges cleanly', async () => {
   const key = await getKey();
 
   // 1) Outbound > 20,000 items refused with plain error.
@@ -553,7 +553,7 @@ function makeNormalizingChromiumBookmarks() {
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('Fix 1: bookmark deletion propagates across URL canonicalization, sibling shifts, pre-existing shared bookmarks, browserId changes, and same-envelope bookmark enable', async (t) => {
+test('bookmark deletion propagates across URL canonicalization, sibling shifts, pre-existing shared bookmarks, browserId changes, and same-envelope bookmark enable', async (t) => {
   const key = await getKey();
   const davCfg = { url: 'https://dav.example/sync.json', username: 'u', appPassword: 'p' };
 
@@ -730,7 +730,7 @@ test('Fix 1: bookmark deletion propagates across URL canonicalization, sibling s
   });
 });
 
-test('Fix 1: deleting a folder deletes its children and nested subfolders on the other side, including folder-tombstone cascade', async () => {
+test('deleting a bookmark folder deletes its children and nested subfolders on the other side, including folder-tombstone cascade', async () => {
   const { mergeBookmarkTrees } = await import('../.test-build/sync/bookmarks.js');
   const key = await getKey();
   const server = { text: '', etag: '', ver: 0 };
@@ -793,7 +793,7 @@ test('Fix 1: deleting a folder deletes its children and nested subfolders on the
   assert.ok(cascaded.payload.tombstones.some((t) => t.id === 'b-child'));
 });
 
-test('Fix 1: delete then re-add same URL works and toggle off before delete does not propagate', async () => {
+test('delete then re-add same bookmark URL works and toggle off before delete does not propagate', async () => {
   const key = await getKey();
   const server = { text: '', etag: '', ver: 0 };
   const fetchImpl = makeWebDavServerFetch(server);

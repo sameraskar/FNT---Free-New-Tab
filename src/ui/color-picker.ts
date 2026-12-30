@@ -1,4 +1,5 @@
 import { el } from './dom';
+import { clamp } from '../data/util';
 
 export interface RgbColor {
   r: number;
@@ -10,10 +11,6 @@ export interface HsvColor {
   h: number;
   s: number;
   v: number;
-}
-
-function clamp(n: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, n));
 }
 
 export function parseHex(raw: string): RgbColor | null {
@@ -405,7 +402,7 @@ export function createColorPickerControl(opts: ColorPickerOpts): HTMLElement {
       if (closed) return;
       const target = e.target;
       if (target instanceof Node && (popover.contains(target) || swatchBtn.contains(target))) return;
-      // C-11 / D-02: swallow the trailing click on a dialog .scrim across a real
+      // Swallow the trailing click on a dialog .scrim across a real
       // press-and-release hold so closing the colour popover never dismisses Settings.
       if (target instanceof Element && target.classList.contains('scrim')) {
         let releaseTimer: ReturnType<typeof setTimeout> | null = null;

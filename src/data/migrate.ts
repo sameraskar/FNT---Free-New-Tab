@@ -1,4 +1,5 @@
 import { SCHEMA_VERSION } from '../config';
+import { isObj } from './util';
 
 export const PRE_MIGRATION_BACKUP_PREFIX = 'doc.v1.pre-migration.';
 
@@ -18,10 +19,6 @@ const GRADIENT_AVG_COLORS: Record<string, string> = {
   'violet-hush': '#1e1929',
   graphite: '#191c1f',
 };
-
-function isObj(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
 
 function validTimestamp(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;

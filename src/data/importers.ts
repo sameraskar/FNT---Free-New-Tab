@@ -2,6 +2,8 @@ import type { Dial, Doc, Folder } from '../types';
 import { letterColor } from './defaults';
 import { sanitizeColor, sanitizeIconData, sanitizeUrl, validateDoc } from './doc';
 import { MAX_ICON_DATA_URL_CHARS, enforceIconCap } from './icon-cap';
+import { isObj as isPlainObj, uid as makeUid, utf8ByteLength } from './util';
+export { utf8ByteLength };
 
 export const MAX_IMPORTER_BYTES = 10 * 1024 * 1024;
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -53,19 +55,7 @@ export interface ImportPreview {
   skipped: ImportSkipReason[];
 }
 
-const uid = (): string =>
-  typeof crypto !== 'undefined' && crypto.randomUUID
-    ? crypto.randomUUID()
-    : `imp-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
-
-function isPlainObj(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
-export function utf8ByteLength(text: string): number {
-  if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(text).length;
-  return text.length;
-}
+const uid = (): string => makeUid('imp');
 
 function checkByteSize(raw: string, maxBytes = MAX_IMPORTER_BYTES): string | null {
   const bytes = utf8ByteLength(raw);
@@ -144,7 +134,7 @@ function stripDangerousKeys(value: unknown): unknown {
   return { ...clean };
 }
 
-// ---------- Netscape bookmarks HTML (pure string tokenizer, zero innerHTML) ----------
+/* Netscape bookmarks HTML (pure string tokenizer, zero innerHTML) */
 
 function decodeHtmlEntities(input: string): string {
   return input.replace(/&(?:(amp)|(lt)|(gt)|(quot)|(apos|#39)|#(\d+)|#x([0-9a-f]+));/gi, (match, amp, lt, gt, quot, apos, dec, hex) => {
@@ -253,7 +243,7 @@ export function parseNetscapeBookmarks(raw: string): ParseImportResult {
   };
 }
 
-// ---------- Bonjourr JSON ----------
+/* Bonjourr JSON */
 
 export function parseBonjourrJson(raw: string): ParseImportResult {
   const parsed = safeJsonParse(raw);
@@ -337,7 +327,7 @@ export function parseBonjourrJson(raw: string): ParseImportResult {
   };
 }
 
-// ---------- Generic CSV ----------
+/* Generic CSV */
 
 function parseCsvRows(raw: string): string[][] {
   const rows: string[][] = [];
@@ -463,7 +453,7 @@ export function parseCsvDials(raw: string): ParseImportResult {
   };
 }
 
-// ---------- Generic JSON dial list ----------
+/* Generic JSON dial list */
 
 export function parseJsonDials(raw: string, source: ImportSourceKind = 'json'): ParseImportResult {
   const parsed = safeJsonParse(raw);
@@ -554,7 +544,7 @@ export function parseJsonDials(raw: string, source: ImportSourceKind = 'json'): 
   };
 }
 
-// ---------- Auto-detect, preview & commit ----------
+/* Auto-detect, preview and commit */
 
 export function detectAndParseImport(raw: string, filename = ''): ParseImportResult {
   const sizeError = checkByteSize(raw);

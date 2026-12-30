@@ -85,7 +85,7 @@ function ensureSyncCoordinator(): Promise<SyncCoordinator> {
         });
       },
     });
-    // C-09: warm cachedSyncEnabled before resolving so early mutations trigger auto-sync.
+    // Warm cachedSyncEnabled before resolving so early mutations trigger auto-sync.
     await loadSyncState().catch(() => undefined);
     syncCoordinator = coord;
     return coord;
@@ -156,7 +156,7 @@ function mutate(fn: (doc: Doc) => void, message?: string, options?: SaveOptions)
     .then(() => store.save(fn, options))
     .then(() => {
       rerender();
-      // C-09: do not drop auto-sync for mutations occurring before afterPaint finishes.
+      // Ensure mutations made before afterPaint finishes still schedule auto-sync.
       if (syncCoordinator) {
         syncCoordinator.clearPendingUndo();
         syncCoordinator.scheduleAutoSync();
@@ -529,7 +529,7 @@ function openSettingsPanel(): void {
     mutate,
     replaceDoc: async (doc) => {
       try {
-        // U6: a restore is an explicit user action, so it goes through even
+        // A restore is an explicit user action, so it goes through even
         // while ordinary saves are paused, and saves resume from the restored doc.
         await store.replace(doc, { allowWhileBlocked: true });
         store.allowSaves();
@@ -749,7 +749,7 @@ async function migrateIconThumbs(): Promise<void> {
         if (shrunk.size > 0) {
           for (const d of doc.dials) {
             const entry = shrunk.get(d.id);
-            // D-07: skip stale resize results if the user changed this dial's icon concurrently.
+            // Skip stale resize results if the user changed this dial's icon concurrently.
             if (entry && d.iconType === 'upload' && d.iconData === entry.original) {
               d.iconData = entry.next;
               d.updatedAt = Date.now();
@@ -985,7 +985,7 @@ export async function boot(): Promise<void> {
   store = new DocStore(adapter, snapshot?.doc ?? createDefaultDoc(), (doc) => {
     // Derived cache, refreshed on every save, import (replace) and reset.
     writeBootSnapshot(doc, faviconHints());
-  }, (doc, reason) => {
+  }, (_doc, reason) => {
     // A write from another open tab: idle, this tab adopts it and repaints so
     // every open tab converges on the same state, including the to-do badge.
     // A conflict: the newer document has already been adopted; tell the user.

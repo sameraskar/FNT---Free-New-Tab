@@ -1,6 +1,6 @@
 import type { SearchEngine, Settings } from '../types';
 import { BUILTIN_ENGINES, buildSearchUrl, cycleEngine, engineById, matchEnginePrefix } from '../data/engines';
-import { el, icon, toast } from './dom';
+import { el, toast } from './dom';
 
 export interface SearchHandle {
   element: HTMLElement;

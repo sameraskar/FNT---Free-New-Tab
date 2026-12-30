@@ -115,7 +115,7 @@ test('R3: when the pre-read fails the save is refused and nothing is written', a
   assert.deepEqual(store.get(), before, 'the in-memory document is unchanged');
 });
 
-test('U6: restore is allowed while saves are paused and resumes ordinary saves', async () => {
+test('restore is allowed while saves are paused and resumes ordinary saves', async () => {
   const { SaveBlockedError } = await import('../.test-build/data/store.js');
   let stored = createDefaultDoc();
   const adapter = {

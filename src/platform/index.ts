@@ -1,13 +1,19 @@
 export type PermName = 'bookmarks' | 'history' | 'management' | 'topSites';
 
-declare const browser: any;
-declare const chrome: any;
+export function extensionApi(capability?: string): any {
+  const g = globalThis as Record<string, any>;
+  if (capability) {
+    if (g.browser?.[capability]) return g.browser;
+    if (g.chrome?.[capability]) return g.chrome;
+    return null;
+  }
+  if (g.browser?.runtime || g.browser?.storage) return g.browser;
+  if (g.chrome?.runtime || g.chrome?.storage) return g.chrome;
+  return g.browser ?? g.chrome ?? null;
+}
 
 function platform(): any {
-  const g = globalThis as any;
-  if (g.browser?.runtime) return g.browser;
-  if (g.chrome?.runtime) return g.chrome;
-  return null;
+  return extensionApi('runtime');
 }
 
 export const api: any = new Proxy({} as Record<string, unknown>, {
@@ -23,9 +29,6 @@ export const api: any = new Proxy({} as Record<string, unknown>, {
 
 export const isFirefox = (): boolean => {
   const g = globalThis as any;
-  // Firefox exposes both `browser` and `chrome`, and the chrome side there does
-  // have getPlatformInfo, so that test was always false. Only Firefox has
-  // runtime.getBrowserInfo; the user agent covers a page without the polyfill.
   if (typeof g.browser?.runtime?.getBrowserInfo === 'function') return true;
   return /firefox/i.test(g.navigator?.userAgent ?? '');
 };

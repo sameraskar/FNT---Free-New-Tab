@@ -45,7 +45,7 @@ test('glow CSS removes tile hover outline and applies var(--glow-color) strictly
   const iconTileRule = css.match(/\.dial:not\(\.dial-folder\):not\(\.dial-add\) \.dial-tile\s*\{([^}]*)\}/)?.[1] ?? '';
   assert.match(iconTileRule, /overflow:\s*visible/, 'icon-only tile does not clip drop-shadow into a rounded square');
 
-  const glowBlock = css.slice(css.indexOf('/* ---------- hover glow ---------- */'));
+  const glowBlock = css.slice(css.indexOf('.dial-glow {'));
   assert.ok(glowBlock.includes(`var(--glow-color, ${DEFAULT_GLOW_COLOR})`), 'glow uses the configurable CSS variable');
   assert.doesNotMatch(glowBlock, /\.dial-label/, 'label never glows');
   assert.doesNotMatch(glowBlock, /box-shadow\s*:/, 'no tile box-shadow outline glow in icon-only or boxed mode');
@@ -53,9 +53,9 @@ test('glow CSS removes tile hover outline and applies var(--glow-color) strictly
   assert.match(glowBlock, /data-dial-style="icon"[^}]*\.dial-glow/, 'icon mode glows via the under-layer only');
 });
 
-test('Group D: hover glow uses smooth compositor-only opacity layer with static foreground icon and reduced-motion guard', () => {
+test('hover glow uses smooth compositor-only opacity layer with static foreground icon and reduced-motion guard', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
-  const glowBlock = css.slice(css.indexOf('/* ---------- hover glow ---------- */'));
+  const glowBlock = css.slice(css.indexOf('.dial-glow {'));
 
   // Under-layer animates opacity smoothly and is pre-promoted on its own compositor layer.
   const baseGlowRule = glowBlock.match(/\.dial-glow\s*\{([^}]*)\}/)?.[1] ?? '';
@@ -78,7 +78,7 @@ test('Group D: hover glow uses smooth compositor-only opacity layer with static 
   assert.match(rmBlock, /\.dial-glow[\s\S]*?transition:\s*none/, 'prefers-reduced-motion disables glow transition');
 });
 
-test('Group D: grid renders .dial-glow under foreground icons, syncs thumb upgrade, and omits glow on folders and add tile', async () => {
+test('grid renders .dial-glow under foreground icons, syncs thumb upgrade, and omits glow on folders and add tile', async () => {
   const { JSDOM } = await import('jsdom');
   const dom = new JSDOM('<!doctype html><html><body><div class="grid" id="grid"></div></body></html>');
   const keys = ['window', 'document', 'HTMLElement', 'Element', 'Node', 'Event', 'KeyboardEvent', 'MouseEvent', 'CustomEvent'];
@@ -136,7 +136,7 @@ test('Group D: grid renders .dial-glow under foreground icons, syncs thumb upgra
   }
 });
 
-test('D-01: .dial-glow-img matches foreground icon size under real CSS cascade in both icon and boxed modes, and folder overlay sets hoverGlow', async () => {
+test('.dial-glow-img matches foreground icon size under real CSS cascade in both icon and boxed modes, and folder overlay sets hoverGlow', async () => {
   const { JSDOM } = await import('jsdom');
   const rawCss = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   // Replace multi-line drop-shadow/color-mix filter values only so jsdom's CSSOM parser keeps width/height rules.

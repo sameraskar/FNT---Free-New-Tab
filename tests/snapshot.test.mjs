@@ -158,7 +158,7 @@ test('the default budget stays under a safe share of the localStorage quota', ()
   assert.ok(snap.doc.dials.some((d) => !d.iconData), 'oversized icons were trimmed');
 }));
 
-test('C-10: oversized legacy snapshot exceeding SNAPSHOT_MAX_CHARS is purged on read and compacted on rewrite', () => withStorage(async () => {
+test('oversized legacy snapshot exceeding SNAPSHOT_MAX_CHARS is purged on read and compacted on rewrite', () => withStorage(async () => {
   memory.clear();
   const doc = bigDoc(44, 42_000);
   doc.revision = 5;
@@ -184,7 +184,7 @@ test('C-10: oversized legacy snapshot exceeding SNAPSHOT_MAX_CHARS is purged on 
   assert.equal(compact.doc.dials.length, 44);
 }));
 
-test('D-04: writeBootSnapshot accounts for iconHints and wrapper overhead so readBootSnapshot never purges what was just written', () => withStorage(async () => {
+test('writeBootSnapshot accounts for iconHints and wrapper overhead so readBootSnapshot never purges what was just written', () => withStorage(async () => {
   memory.clear();
   const doc = bigDoc(11, 31_500);
   const hints = {};

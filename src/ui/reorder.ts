@@ -57,7 +57,7 @@ export type RootItemKind = 'dial' | 'folder';
  * Keeps a drop preview in the range a same-kind reorder can actually reach.
  * Root dials always render before folders, so a dial can never pass the first
  * folder and a folder can never land among the dials. Without this clamp the
- * preview shows a slot the committed position can never reproduce (B17, U10).
+ * preview shows a slot the committed position can never reproduce.
  */
 export function clampSlotForKind(
   cells: ReadonlyArray<{ kind: RootItemKind }>,

@@ -1,4 +1,6 @@
 import { sanitizeUrl } from '../data/doc';
+import { isObj } from '../data/util';
+import { extensionApi } from '../platform/index';
 import { TOMBSTONE_MAX_AGE_MS } from '../data/ops';
 import {
   canonicalStringify,
@@ -72,10 +74,6 @@ function canonicalBookmarkUrl(raw: unknown): string | null {
   }
 }
 
-function isObj(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
 function randomId(prefix: string): string {
   const bytes = new Uint8Array(8);
   if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(bytes);
@@ -84,8 +82,7 @@ function randomId(prefix: string): string {
 }
 
 export function getDefaultBookmarksApi(): BrowserBookmarksApi | null {
-  const g = globalThis as { chrome?: { bookmarks?: BrowserBookmarksApi }; browser?: { bookmarks?: BrowserBookmarksApi } };
-  return g.chrome?.bookmarks ?? g.browser?.bookmarks ?? null;
+  return extensionApi('bookmarks')?.bookmarks ?? null;
 }
 
 const memBookmarkMaps = new Map<string, LocalBookmarksMap>();
@@ -95,8 +92,7 @@ function getExtLocalStorage(): {
   set: (obj: Record<string, unknown>) => Promise<void>;
   remove: (k: string) => Promise<void>;
 } | null {
-  const g = globalThis as any;
-  return g.chrome?.storage?.local ?? g.browser?.storage?.local ?? null;
+  return extensionApi('storage')?.storage?.local ?? null;
 }
 
 function normalizeBookmarksMap(raw: unknown): LocalBookmarksMap {
@@ -162,14 +158,6 @@ export async function saveLocalBookmarksMap(map: LocalBookmarksMap): Promise<voi
     return;
   }
   memBookmarkMaps.set(SYNC_BOOKMARKS_MAP_KEY, structuredClone(clean));
-}
-
-export async function clearLocalBookmarksMap(): Promise<void> {
-  memBookmarkMaps.delete(SYNC_BOOKMARKS_MAP_KEY);
-  const st = getExtLocalStorage();
-  if (st) {
-    try { await st.remove(SYNC_BOOKMARKS_MAP_KEY); } catch { /* ignore */ }
-  }
 }
 
 interface DiscoveredRoots {
@@ -1137,7 +1125,7 @@ export async function applyBookmarksToBrowser(
   merged: SyncBookmarksPayload,
   localMap: LocalBookmarksMap,
   localBrowserIdBySyncedId: Record<string, string>,
-  mode: FirstSyncMode = 'merge',
+  _mode: FirstSyncMode = 'merge',
   adoptedIdMap?: Record<string, string>,
 ): Promise<LocalBookmarksMap> {
   const initialTree = await bookmarksApi.getTree();

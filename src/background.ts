@@ -1,7 +1,6 @@
-declare const chrome: any;
-declare const browser: any;
+import { extensionApi } from './platform/index';
 
-const api: any = (globalThis as any).browser ?? (globalThis as any).chrome ?? null;
+const api: any = extensionApi();
 
 async function refreshTodoBadge(): Promise<void> {
   if (!api) return;
@@ -12,7 +11,7 @@ async function refreshTodoBadge(): Promise<void> {
     if (api.action?.setBadgeText) {
       await api.action.setBadgeText({ text: open > 0 ? String(open) : '' });
       if (api.action.setBadgeBackgroundColor) {
-        await api.action.setBadgeBackgroundColor({ color: '#4F8DF7' });
+        await api.action.setBadgeBackgroundColor({ color: '#0f7688' });
       }
     }
   } catch {

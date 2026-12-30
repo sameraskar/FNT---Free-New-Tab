@@ -3,6 +3,7 @@ import { DEFAULT_GLOW_COLOR, DEFAULT_SETTINGS, createDefaultDoc, letterColor } f
 import { BUILTIN_ENGINES, validateTemplate } from './engines';
 import { SCHEMA_VERSION } from '../config';
 import { isValidDueDate } from './todos';
+import { DATA_IMAGE_RE, isObj } from './util';
 
 export interface ValidationResult {
   ok: boolean;
@@ -11,9 +12,6 @@ export interface ValidationResult {
   /** Present when ok: what the validator had to drop or replace to keep the document safe. */
   sanitized?: SanitizeCounts;
 }
-
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** What the validator had to remove or replace to keep a document safe. */
 export interface SanitizeCounts {
@@ -41,8 +39,6 @@ const COLOR_KEYWORD = /^[a-z]{3,24}$/i;
  * `data:image/svg+xml,%3Csvg...` and `data:image/png;name=a%20b.png;base64,...`,
  * so the parameter part must accept percent-encoding as well.
  */
-const DATA_IMAGE = /^data:image\/[a-z0-9.+-]+(?:;[^,]*)?,[\s\S]+$/i;
-
 const VALID_TOMBSTONE_KINDS = new Set<TombstoneKind>(['dial', 'folder', 'todo', 'note']);
 
 /** Only http and https survive: no javascript:, no file:, no protocol-relative. */
@@ -60,7 +56,7 @@ export function sanitizeUrl(value: unknown): string | null {
 /** Only inline data:image payloads survive; a remote URL is never kept as an icon. */
 export function sanitizeIconData(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  return DATA_IMAGE.test(value.trim()) ? value : null;
+  return DATA_IMAGE_RE.test(value.trim()) ? value : null;
 }
 
 /** A hex colour or one plain CSS colour keyword; anything else becomes the default. */

@@ -3,6 +3,7 @@ import { decodeBase64, encodeBase64 } from '../data/base64';
 import { sanitizeColor, sanitizeIconData, validateDoc } from '../data/doc';
 import { MAX_ICON_DATA_URL_CHARS } from '../data/icon-cap';
 import { migrateRawDoc } from '../data/migrate';
+import { isObj } from '../data/util';
 import {
   EMPTY_SYNC_ORDER_KEYS,
   SYNC_FORMAT_VERSION,
@@ -18,10 +19,6 @@ import {
 import { validateSyncBookmarksPayload } from './bookmarks';
 
 const ALLOWED_WALLPAPER_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-
-function isObj(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
 
 /** Deterministic JSON serialisation with sorted object keys. */
 export function canonicalStringify(value: unknown): string {

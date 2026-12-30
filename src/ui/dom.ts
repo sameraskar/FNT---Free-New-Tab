@@ -24,7 +24,6 @@ export function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 const ICONS: Record<string, string> = {
-  search: '<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/>',
   chevronLeft: '<path d="m14.5 6-6 6 6 6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   settings: '<circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.6 1.6 0 0 0 .32 1.77l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.6 1.6 0 0 0-1.77-.32 1.6 1.6 0 0 0-1 1.47V21a2 2 0 1 1-4 0v-.09a1.6 1.6 0 0 0-1.05-1.47 1.6 1.6 0 0 0-1.77.32l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.6 1.6 0 0 0 .32-1.77 1.6 1.6 0 0 0-1.47-1H3a2 2 0 1 1 0-4h.09A1.6 1.6 0 0 0 4.56 9a1.6 1.6 0 0 0-.32-1.77l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.6 1.6 0 0 0 9 4.72a1.6 1.6 0 0 0 1-1.47V3a2 2 0 1 1 4 0v.09a1.6 1.6 0 0 0 1 1.47 1.6 1.6 0 0 0 1.77-.32l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.6 1.6 0 0 0 19.28 9v.09a1.6 1.6 0 0 0 1.47 1H21a2 2 0 1 1 0 4h-.09a1.6 1.6 0 0 0-1.51 1Z"/>',
@@ -36,17 +35,10 @@ const ICONS: Record<string, string> = {
   notes: '<path d="M6 3.5h8l4 4V20a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 20V5A1.5 1.5 0 0 1 6.5 3.5Z"/><path d="M14 3.5V8h4"/><path d="M8.5 13h7M8.5 16.5h4.5"/>',
   weather: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.2 5.2l1.4 1.4M17.4 17.4l1.4 1.4M18.8 5.2l-1.4 1.4M6.6 17.4l-1.4 1.4"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
-  edit: '<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16Z"/><path d="m14 6 4 4"/>',
   trash: '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/>',
   folder: '<path d="M3.5 6.5A1.5 1.5 0 0 1 5 5h4l2 2.5h8A1.5 1.5 0 0 1 20.5 9v9A1.5 1.5 0 0 1 19 19.5H5A1.5 1.5 0 0 1 3.5 18Z"/>',
   grip: '<circle cx="9" cy="7" r="1.2"/><circle cx="15" cy="7" r="1.2"/><circle cx="9" cy="12" r="1.2"/><circle cx="15" cy="12" r="1.2"/><circle cx="9" cy="17" r="1.2"/><circle cx="15" cy="17" r="1.2"/>',
-  download: '<path d="M12 4v11"/><path d="m7.5 11 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/>',
-  upload: '<path d="M12 20V9"/><path d="m7.5 13 4.5-4.5 4.5 4.5"/><path d="M5 4h14"/>',
-  external: '<path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M19 14v4.5A1.5 1.5 0 0 1 17.5 20h-11A1.5 1.5 0 0 1 5 18.5v-11A1.5 1.5 0 0 1 6.5 6H11"/>',
-  refresh: '<path d="M20 11a8 8 0 0 0-14-5"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14 5"/><path d="M20 20v-5h-5"/>',
-  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   focus: '<path d="M4 9V5a1 1 0 0 1 1-1h4M20 9V5a1 1 0 0 0-1-1h-4M4 15v4a1 1 0 0 0 1 1h4M20 15v4a1 1 0 0 1-1 1h-4"/><circle cx="12" cy="12" r="2.2"/>',
-  searchX: '<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/><path d="m8.8 8.8 4.4 4.4M13.2 8.8l-4.4 4.4"/>',
 };
 
 export function icon(name: keyof typeof ICONS | string, extraClass?: string): SVGSVGElement {
@@ -143,7 +135,7 @@ export function showUndoToast(
   return { dismiss };
 }
 
-/** A persistent, dismiss-yourself dialog for a failed storage write (item 1). */
+/** A persistent dialog for a failed storage write. */
 export function showStorageError(err: unknown): void {
   const message = err instanceof Error ? err.message : 'An unknown storage error occurred.';
   openDialog({
@@ -153,7 +145,7 @@ export function showStorageError(err: unknown): void {
   });
 }
 
-/** A persistent, dismiss-yourself dialog for a save that conflicted with another tab (item 3). */
+/** A persistent dialog for a save that conflicted with another tab. */
 export function showConflictError(): void {
   openDialog({
     title: 'Your edit was not applied',

@@ -185,7 +185,7 @@ test('remembered key stores derived material only and clears cleanly', async () 
   assert.equal(after, null);
 });
 
-test('F-04 and F-14: no-op sync skips write/generation bump, and concurrent offline edits at same generation merge cleanly', async () => {
+test('no-op sync skips write/generation bump, and concurrent offline edits at same generation merge cleanly', async () => {
   const key = await getKey();
   let docA = createDefaultDoc(false);
   addDial(docA, 'https://shared.example/', 'Shared');
@@ -221,14 +221,14 @@ test('F-04 and F-14: no-op sync skips write/generation bump, and concurrent offl
   assert.equal(writes, 1);
   assert.equal(stateA.lastGeneration, 1);
 
-  // F-14: immediate second sync with no changes writes nothing and does not bump generation.
+  // Immediate second sync with no changes writes nothing and does not bump generation.
   const s2 = await coordA.runFileSync(key, 'file');
   assert.equal(s2.ok, true);
   assert.equal(s2.changed, false);
   assert.equal(writes, 1, 'no-op sync performed zero writes');
   assert.equal(stateA.lastGeneration, 1, 'no-op sync did not bump generation');
 
-  // F-04: real same-generation divergence (Device A already wrote gen 2; cloud keeps Device B gen 2).
+  // Same-generation divergence (Device A already wrote gen 2; cloud keeps Device B gen 2).
   let docB = structuredClone(docA);
   let stateB = structuredClone(stateA);
   addDial(docA, 'https://offline-a.example/', 'OfflineA');
@@ -249,7 +249,7 @@ test('F-04 and F-14: no-op sync skips write/generation bump, and concurrent offl
   assert.equal(stateA.lastGeneration, 3, 'advanced cleanly to generation 3');
 });
 
-test('N3 (P4): forgetting or rotating key in storage stops another tab from syncing with stale key', async () => {
+test('forgetting or rotating key in storage stops another tab from syncing with stale key', async () => {
   const { resetInMemorySessionKey } = await import('../.test-build/sync/state.js');
   const prevChrome = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
   const localStore = {};
@@ -361,7 +361,7 @@ test('N3 (P4): forgetting or rotating key in storage stops another tab from sync
   }
 });
 
-test('N7 (P8): Firefox manual export reconciles orderKeys and manual export/import share the running mutex', async () => {
+test('Firefox manual export reconciles orderKeys and manual export/import share the running mutex', async () => {
   const { reorderRootDial } = await import('../.test-build/data/ops.js');
   const key = await getKey();
   let docA = createDefaultDoc(false);
@@ -445,7 +445,7 @@ test('N7 (P8): Firefox manual export reconciles orderKeys and manual export/impo
   await runningPromise;
 });
 
-test('C-01: Firefox manual import does not poison ancestor base with unexported local entities', async () => {
+test('Firefox manual import does not poison ancestor base with unexported local entities', async () => {
   const key = await getKey();
 
   const makeEdgeSetup = () => {
@@ -548,7 +548,7 @@ test('C-01: Firefox manual import does not poison ancestor base with unexported 
   assert.ok(ffC.getDoc().dials.some((d) => d.id === ffC.ids.ffDial), 'control: ffDial still survives');
 });
 
-test('C-04: failed outbound file write leaves local doc, state.base and pendingUndo untouched with zero undo callbacks', async () => {
+test('failed outbound file write leaves local doc, state.base and pendingUndo untouched with zero undo callbacks', async () => {
   const key = await getKey();
   const baseDoc = createDefaultDoc(false);
   baseDoc.dials = [];

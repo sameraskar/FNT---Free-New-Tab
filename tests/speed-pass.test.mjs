@@ -108,7 +108,7 @@ test('dial images decode async and uncached folder preview favicons defer until 
   }
 });
 
-test('44-dial structured snapshot renders via DOM APIs only and records Group 0 marks', async () => {
+test('44-dial structured snapshot renders via DOM APIs only and records boot timing marks', async () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="grid"></div></body></html>');
   const prevDoc = globalThis.document;
   globalThis.document = dom.window.document;

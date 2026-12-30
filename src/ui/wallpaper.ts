@@ -303,8 +303,7 @@ export async function compressIcon(file: File): Promise<string> {
 }
 
 const ICON_RESIZE_TARGET = MAX_ICON_DIMENSION;
-/** Safety ceiling only -- in a real browser, decoding a small inline data URL is
- * fast; this exists so a stuck decode can never hang an import. */
+/** Safety ceiling so a stuck image decode can never hang an import. */
 const ICON_RESIZE_TIMEOUT_MS = 2000;
 
 /** Same jsdom-detection convention as `ui/icons.ts`'s `probesIconsHere`: jsdom's
@@ -325,7 +324,7 @@ function canvasResizeAvailable(): boolean {
  * downloaded bytes rather than a `File`. Injected into `data/icon-import.ts` as
  * its `resize` option, so that module can stay free of DOM/canvas code.
  *
- * Falls back to the original data URL -- never throws and never hangs -- when
+ * Falls back to the original data URL without throwing or hanging when
  * this environment cannot draw to a canvas (for example, a test runner's DOM
  * with no canvas backend), when decoding fails, or if nothing happens within
  * the safety timeout.

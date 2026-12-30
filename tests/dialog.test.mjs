@@ -82,7 +82,7 @@ function addOpener() {
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-test('M1: closing with the action button tears down once, leaving no live listener and no second onClose', async () => {
+test('closing a dialog with the action button tears down once, leaving no live listener and no second onClose', async () => {
   reset();
   const opener = addOpener();
   const tracker = trackDocumentKeydown();
@@ -116,7 +116,7 @@ test('M1: closing with the action button tears down once, leaving no live listen
   tracker.restore();
 });
 
-test('M1: closing with Escape tears down once, leaving no live listener and no second onClose', async () => {
+test('closing a dialog with Escape tears down once, leaving no live listener and no second onClose', async () => {
   reset();
   const opener = addOpener();
   const tracker = trackDocumentKeydown();
@@ -144,7 +144,7 @@ test('M1: closing with Escape tears down once, leaving no live listener and no s
   tracker.restore();
 });
 
-test('M1: a scrim click followed by Escape still produces one teardown', async () => {
+test('a scrim click followed by Escape still produces one teardown', async () => {
   reset();
   const tracker = trackDocumentKeydown();
   let closes = 0;
@@ -160,7 +160,7 @@ test('M1: a scrim click followed by Escape still produces one teardown', async (
   tracker.restore();
 });
 
-test('H1: the recovery screen offers download, retry and a start fresh that needs confirming', async () => {
+test('the recovery screen offers download, retry and a start fresh that needs confirming', async () => {
   reset();
   const grid = document.createElement('div');
   grid.id = 'grid';
@@ -201,7 +201,7 @@ test('H1: the recovery screen offers download, retry and a start fresh that need
   assert.equal(calls.fresh, 1, 'confirming is what starts fresh');
 });
 
-test('H2: the load-failed banner offers retry and replaces itself', async () => {
+test('the load-failed banner offers retry and replaces itself', async () => {
   reset();
   let retries = 0;
   const { showLoadFailedBanner } = await import('../.test-build/ui/recovery.js');
@@ -217,7 +217,7 @@ test('H2: the load-failed banner offers retry and replaces itself', async () => 
   assert.equal(retries, 1);
 });
 
-test('E26: the banner says the page is paused once, not twice', async () => {
+test('the banner says the page is paused once, not twice', async () => {
   reset();
   const { showLoadFailedBanner } = await import('../.test-build/ui/recovery.js');
   showLoadFailedBanner({ message: 'Could not read your saved page: storage read failed.', onRetry: () => undefined });
@@ -227,7 +227,7 @@ test('E26: the banner says the page is paused once, not twice', async () => {
   assert.match(text, /Could not read your saved page: storage read failed\./);
 });
 
-test('E24: an oversized import file is refused before it is read', async () => {
+test('an oversized import file is refused before it is read', async () => {
   reset();
   const { readImportFile, MAX_IMPORT_BYTES } = await import('../.test-build/ui/settings.js');
   let read = false;
@@ -253,7 +253,7 @@ test('E24: an oversized import file is refused before it is read', async () => {
   assert.equal(atLimit, '{"a":1}', 'a file at the limit is still read');
 });
 
-test('N4: import limit covers a full exported backup, the advice is honest, and an oversize export warns', async () => {
+test('import limit covers a full exported backup, the advice is honest, and an oversize export warns', async () => {
   reset();
   const { readImportFile, exportOversizeWarning, MAX_IMPORT_BYTES } = await import('../.test-build/ui/settings.js');
   assert.ok(MAX_IMPORT_BYTES >= 24 * 1024 * 1024, 'the limit covers a full stored document exported and encrypted');
@@ -278,7 +278,7 @@ test('N4: import limit covers a full exported backup, the advice is honest, and 
   assert.match(warning, /refuse to import/);
 });
 
-test('H4: the import report shows the safety counts of a sanitised document', () => {
+test('the import report shows the safety counts of a sanitised document', () => {
   reset();
   const safety = { dialsDropped: 3, iconsDropped: 1, colorsSanitised: 1 };
   assert.equal(

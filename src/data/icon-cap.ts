@@ -1,13 +1,13 @@
+import { DATA_IMAGE_RE } from './util';
+
 export const MAX_ICON_DIMENSION = 128;
 /** Maximum length of a stored icon data URL in characters (~24 KB raw binary). */
 export const MAX_ICON_DATA_URL_CHARS = 32_768;
 
-const DATA_IMAGE = /^data:image\/[a-z0-9.+-]+(?:;[^,]*)?,[\s\S]+$/i;
-
 export function isIconDataWithinCap(dataUrl: unknown, maxChars = MAX_ICON_DATA_URL_CHARS): dataUrl is string {
   if (typeof dataUrl !== 'string') return false;
   const trimmed = dataUrl.trim();
-  if (!DATA_IMAGE.test(trimmed)) return false;
+  if (!DATA_IMAGE_RE.test(trimmed)) return false;
   return trimmed.length <= maxChars;
 }
 
@@ -24,7 +24,7 @@ export async function enforceIconCap(
 ): Promise<string | null> {
   if (typeof dataUrl !== 'string') return null;
   const trimmed = dataUrl.trim();
-  if (!DATA_IMAGE.test(trimmed)) return null;
+  if (!DATA_IMAGE_RE.test(trimmed)) return null;
 
   let candidate = trimmed;
   if (candidate.length > maxChars) {
@@ -37,7 +37,7 @@ export async function enforceIconCap(
   } else if (resize) {
     try {
       const shrunk = await resize(trimmed);
-      if (DATA_IMAGE.test(shrunk.trim()) && shrunk.length < trimmed.length && shrunk.length <= maxChars) {
+      if (DATA_IMAGE_RE.test(shrunk.trim()) && shrunk.length < trimmed.length && shrunk.length <= maxChars) {
         candidate = shrunk;
       }
     } catch {

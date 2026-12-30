@@ -21,7 +21,6 @@ export interface RailHandle {
 }
 
 export const SIDEBAR_HIDE_DELAY = 500;
-export const SIDEBAR_HOT_ZONE = 14;
 
 const PANEL_META: Record<PanelKind, { title: string; icon: string; perm?: PermName; reason?: string }> = {
   bookmarks: { title: 'Bookmarks', icon: 'bookmark', perm: 'bookmarks', reason: 'Show your browser bookmarks in this panel.' },

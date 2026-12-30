@@ -13,7 +13,6 @@ import {
   GRADIENTS,
   PRESETS,
   averageColorForWallpaper,
-  compressImage,
   iconThumbFrom,
   resizeIconDataUrl,
 } from './wallpaper';
@@ -1308,7 +1307,7 @@ async function runLegacyImport(ctx: SettingsCtx, text: string, redraw: () => voi
       // Decide which URLs are worth fetching from the document right after the
       // import (an unrelated edit elsewhere doesn't change what this backup needs
       // downloaded), but attach the results to whatever the CURRENT document is
-      // when the downloads finish, matched by dial URL -- never the document as
+      // when the downloads finish, matched by dial URL, never the document as
       // it stood when the download started. That way an edit made in this tab,
       // or saved from another tab, while the download was in flight survives.
       const urls = pendingLegacyIconUrls(next, data);

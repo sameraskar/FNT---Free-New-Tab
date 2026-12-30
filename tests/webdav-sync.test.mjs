@@ -262,7 +262,7 @@ test('webdav app password stays in local config only and never enters envelopes,
   }
 });
 
-test('F-20: webdavGet and webdavPut abort on timeout with clear error and release coordinator lock', async () => {
+test('webdavGet and webdavPut abort on timeout with clear error and release coordinator lock', async () => {
   const hangingFetch = (_url, init) => new Promise((_resolve, reject) => {
     init.signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
   });
@@ -282,12 +282,12 @@ test('F-20: webdavGet and webdavPut abort on timeout with clear error and releas
   assert.match(putRes.error, /timed out/i);
 });
 
-test('F-07, F-13, F-15, F-16: session storage key, zero timers when disabled, AbortError picker, backupState on errors', async () => {
+test('session storage key, zero timers when disabled, AbortError picker, and backupState on errors', async () => {
   const { persistSyncKeyPreference, loadRememberedSyncKey, resetInMemorySessionKey, clearRememberedSyncKey, setSyncEnabledCache } = await import('../.test-build/sync/state.js');
   const { pickExistingSyncFile, createNewSyncFile } = await import('../.test-build/sync/file-route.js');
   const key = await getKey();
 
-  // F-07: storage.session keeps key across new tab without writing to storage.local.
+  // storage.session keeps key across new tab without writing to storage.local.
   const g = globalThis;
   const savedChrome = g.chrome;
   const savedOpen = g.showOpenFilePicker;
@@ -316,7 +316,7 @@ test('F-07, F-13, F-15, F-16: session storage key, zero timers when disabled, Ab
     assert.deepEqual(loaded, key, 'storage.session returned key for second tab');
     await clearRememberedSyncKey();
 
-    // F-15: AbortError resolves null cleanly.
+    // AbortError resolves null cleanly.
     g.showOpenFilePicker = async () => { throw Object.assign(new Error('Cancelled'), { name: 'AbortError' }); };
     g.showSaveFilePicker = async () => { throw Object.assign(new Error('Cancelled'), { name: 'AbortError' }); };
     assert.equal(await pickExistingSyncFile(), null);
@@ -327,7 +327,7 @@ test('F-07, F-13, F-15, F-16: session storage key, zero timers when disabled, Ab
     if (savedSave === undefined) delete g.showSaveFilePicker; else g.showSaveFilePicker = savedSave;
   }
 
-  // F-13: zero setTimeout scheduled when sync is disabled.
+  // Zero setTimeout scheduled when sync is disabled.
   let timersCreated = 0;
   const origSetTimeout = globalThis.setTimeout;
   globalThis.setTimeout = (...args) => { timersCreated += 1; return origSetTimeout(...args); };
@@ -344,7 +344,7 @@ test('F-07, F-13, F-15, F-16: session storage key, zero timers when disabled, Ab
     globalThis.setTimeout = origSetTimeout;
   }
 
-  // F-16: backupState updated when primary file sync fails during decrypt.
+  // backupState updated when primary file sync fails during decrypt.
   let state = {
     ...createEmptySyncState(),
     fileEnabled: true,
@@ -374,7 +374,7 @@ test('F-07, F-13, F-15, F-16: session storage key, zero timers when disabled, Ab
   assert.match(state.status.backupState ?? '', /not updated/i, 'backupState cleared/updated on decrypt failure');
 });
 
-test('N8 (P6): WebDAV backup mirror refreshes ETag on 412 and reencryptActiveTarget surfaces mirror failures', async () => {
+test('WebDAV backup mirror refreshes ETag on 412 and reencryptActiveTarget surfaces mirror failures', async () => {
   const key = await deriveMasterKey('mirror-412-passphrase-test!');
   const newKey = await deriveMasterKey('mirror-new-passphrase-test!');
   let doc = createDefaultDoc(false);
@@ -449,7 +449,7 @@ test('N8 (P6): WebDAV backup mirror refreshes ETag on 412 and reencryptActiveTar
   assert.match(state.status.backupState ?? '', /old passphrase/i);
 });
 
-test('N10: WebDAV GET timeout covers response body read and releases coordinator lock', async () => {
+test('WebDAV GET timeout covers response body read and releases coordinator lock', async () => {
   const hangingBodyFetch = async (_url, init = {}) => {
     const signal = init.signal;
     return {
@@ -474,7 +474,7 @@ test('N10: WebDAV GET timeout covers response body read and releases coordinator
   assert.equal(res.code, 'timeout');
 });
 
-test('N12: storage.onChanged refreshes cachedSyncEnabled immediately', async () => {
+test('storage.onChanged refreshes cachedSyncEnabled immediately', async () => {
   const { isSyncEnabledCached, loadSyncState, SYNC_STATE_KEY, setSyncEnabledCache } = await import('../.test-build/sync/state.js');
   const g = globalThis;
   const prevChrome = Object.getOwnPropertyDescriptor(g, 'chrome');
@@ -511,7 +511,7 @@ test('N12: storage.onChanged refreshes cachedSyncEnabled immediately', async () 
   }
 });
 
-test('M2: contended navigator.locks and thrown callback always reset running so later sync succeeds', async () => {
+test('contended navigator.locks and thrown callback always reset running so later sync succeeds', async () => {
   const key = await deriveMasterKey('m2-weblock-reset-passphrase!');
   const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   let lockBusy = true;
@@ -585,7 +585,7 @@ test('M2: contended navigator.locks and thrown callback always reset running so 
   }
 });
 
-test('M5: WebDAV mirror clears stale lastEtag when PUT returns 204 No Content with no ETag header', async () => {
+test('WebDAV mirror clears stale lastEtag when PUT returns 204 No Content with no ETag header', async () => {
   const key = await deriveMasterKey('m5-204-no-etag-passphrase!');
   let fileContent = '';
   const handle = {
@@ -645,7 +645,7 @@ test('M5: WebDAV mirror clears stale lastEtag when PUT returns 204 No Content wi
   assert.equal(status412Count, 0, 'follow-up mirror syncs avoid spurious 412 errors');
 });
 
-test('C-04: failed outbound WebDAV PUT (412) leaves local doc, state.base and pendingUndo untouched with zero undo callbacks', async () => {
+test('failed outbound WebDAV PUT (412) leaves local doc, state.base and pendingUndo untouched with zero undo callbacks', async () => {
   const key = await deriveMasterKey('c04-webdav-412-passphrase!');
   const baseDoc = createDefaultDoc(false);
   baseDoc.dials = [];
@@ -687,4 +687,74 @@ test('C-04: failed outbound WebDAV PUT (412) leaves local doc, state.base and pe
   assert.equal(coord.canUndo(), false, 'pendingUndo must stay empty on failed PUT');
   assert.deepEqual(doc.dials, preSyncDoc.dials, 'local doc dials remain untouched');
   assert.equal(state.base, null, 'state.base remains unchanged');
+});
+
+test('unified sync runner mirrors both dual-route directions on outbound write, fast-forward, and deletion propagation', async () => {
+  const key = await deriveMasterKey('Unified-Runner-Dual-Mirror-2026!');
+  const fileBox = { text: '' };
+  let davBody = '';
+  let davEtag = '';
+  let etagCounter = 0;
+
+  const makeHandle = () => ({
+    queryPermission: async () => 'granted',
+    getFile: async () => ({ size: fileBox.text.length, text: async () => fileBox.text }),
+    createWritable: async () => ({
+      write: async (d) => { fileBox.text = String(d); },
+      close: async () => {},
+    }),
+  });
+  const fetchImpl = async (_u, init = {}) => {
+    const m = (init.method ?? 'GET').toUpperCase();
+    if (m === 'GET') {
+      if (!davBody) return new Response(null, { status: 404 });
+      return new Response(davBody, { status: 200, headers: { ETag: davEtag } });
+    }
+    davBody = String(init.body ?? '');
+    davEtag = `"e-${++etagCounter}"`;
+    return new Response(null, { status: 204, headers: { ETag: davEtag } });
+  };
+
+  let doc = createDefaultDoc(false);
+  doc.dials = [];
+  const d1 = addDial(doc, 'https://alpha.example/', 'Alpha');
+  addDial(doc, 'https://beta.example/', 'Beta');
+  let state = { ...createEmptySyncState(), fileEnabled: true, webdavEnabled: true, primaryRoute: 'file' };
+  const coord = createSyncCoordinator({
+    getDoc: () => doc,
+    replaceDoc: async (next) => { doc = next; return true; },
+    getHandle: async () => makeHandle(),
+    loadState: async () => state,
+    saveState: async (next) => { state = next; },
+    getKeyMaterial: async () => key,
+    getWebDavConfig: async () => ({ url: 'https://dav.example.com/sync.json', username: 'u', appPassword: 'p' }),
+    fetchImpl,
+  });
+
+  // 1. File primary writes and mirrors to WebDAV.
+  const r1 = await coord.runSyncNow(key);
+  assert.equal(r1.ok, true, r1.message);
+  assert.ok(fileBox.text.length > 0 && davBody === fileBox.text, 'file primary mirrors identical envelope to WebDAV');
+  assert.match(state.status.backupState ?? '', /WebDAV backup updated/);
+
+  // 2. Switch primary to WebDAV, delete d1 locally, sync -> propagates deletion and mirrors back to file.
+  state = { ...state, primaryRoute: 'webdav' };
+  doc.dials = doc.dials.filter((d) => d.id !== d1.id);
+  doc.tombstones.push({ id: d1.id, kind: 'dial', deletedAt: Date.now() + 5 });
+  const r2 = await coord.runSyncNow(key);
+  assert.equal(r2.ok, true, r2.message);
+  assert.equal(fileBox.text, davBody, 'WebDAV primary mirrors deletion envelope back to file');
+  assert.match(state.status.backupState ?? '', /Sync file backup updated/);
+
+  // 3. Another device writes gen 3 directly to WebDAV; fast-forward updates local doc and mirrors gen 3 to file.
+  const remoteDoc = structuredClone(doc);
+  addDial(remoteDoc, 'https://gamma.example/', 'Gamma');
+  const packed3 = await packSyncEnvelope(remoteDoc, state, key);
+  davBody = packed3.envelopeText;
+  davEtag = `"e-${++etagCounter}"`;
+  const r3 = await coord.runSyncNow(key);
+  assert.equal(r3.ok, true, r3.message);
+  assert.ok(doc.dials.some((d) => d.title === 'Gamma'), 'fast-forward adopted Gamma');
+  assert.ok(!doc.dials.some((d) => d.id === d1.id), 'deleted Alpha stayed deleted');
+  assert.equal(fileBox.text, davBody, 'fast-forward mirrored gen 3 to file backup');
 });

@@ -241,7 +241,7 @@ test('merge matrix: add, edit, delete, delete vs edit, edit vs edit, reorder, to
   assert.equal(result.doc.settings.wallpaper.imageKey, 'local-wp-1');
   assert.deepEqual(result.doc.settings.wallpaper.storedKeys, ['local-wp-1']);
 
-  // Merge produced real changes relative to pre-merge local dials (coordinator undo is tested in F-09 / N2).
+  // Merge produced real changes relative to pre-merge local dials (coordinator undo is tested below).
   assert.equal(result.changed, true);
   assert.notEqual(canonicalStringify(local.dials), canonicalStringify(result.doc.dials));
 });
@@ -261,7 +261,7 @@ test('applyRemoteEnvelope rejects replayed older generation envelope', async () 
   assert.equal(replay.code, 'replay');
 });
 
-test('F-02: local reorderRootDial updates orderKeys through packSyncEnvelope and merges onto another device', async () => {
+test('local reorderRootDial updates orderKeys through packSyncEnvelope and merges onto another device', async () => {
   const keyMaterial = await getKeyMaterial();
   const baseDoc = createDefaultDoc(false);
   const a = addDial(baseDoc, 'https://a.example/', 'A');
@@ -303,7 +303,7 @@ test('F-02: local reorderRootDial updates orderKeys through packSyncEnvelope and
   assert.equal(mergedOrder[0], c.id, 'C stayed moved to front during concurrent edit');
 });
 
-test('F-03: stripped iconThumb does not cause phantom updates or conflicts on merge', async () => {
+test('stripped iconThumb does not cause phantom updates or conflicts on merge', async () => {
   const icon = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
   const local = createDefaultDoc(false);
   const d = addDial(local, 'https://icon.example/', 'IconDial');
@@ -331,7 +331,7 @@ test('F-03: stripped iconThumb does not cause phantom updates or conflicts on me
   assert.equal(merged.doc.dials[0].iconThumb, icon, 'local iconThumb preserved');
 });
 
-test('F-05: applyRemoteEnvelope explicitly handles allowSameGeneration=false vs true', async () => {
+test('applyRemoteEnvelope explicitly handles allowSameGeneration=false vs true', async () => {
   const keyMaterial = await getKeyMaterial();
   const docA = createDefaultDoc(false);
   addDial(docA, 'https://a.example/', 'A');
@@ -357,7 +357,7 @@ test('F-05: applyRemoteEnvelope explicitly handles allowSameGeneration=false vs 
   assert.ok(allowed.doc.dials.some((d) => d.title === 'B'));
 });
 
-test('F-06: vaultSalt mismatch returns error when key does not match envelope salt, passphrase unlocks cleanly', async () => {
+test('vaultSalt mismatch returns error when key does not match envelope salt, passphrase unlocks cleanly', async () => {
   const key1 = await deriveMasterKey(PASSPHRASE);
   const key2 = await deriveMasterKey(PASSPHRASE);
   assert.notEqual(key1.vaultSalt, key2.vaultSalt);
@@ -375,7 +375,7 @@ test('F-06: vaultSalt mismatch returns error when key does not match envelope sa
   assert.equal(withPass.keyMaterial.vaultSalt, key1.vaultSalt);
 });
 
-test('F-08: weatherCities triggers changed=true, delete-vs-edit retains tombstone, and deterministic now is used', async () => {
+test('weatherCities triggers changed=true, delete-vs-edit retains tombstone, and deterministic now is used', async () => {
   const baseDoc = createDefaultDoc(false);
   const d = addDial(baseDoc, 'https://dve.example/', 'DVE');
   d.createdAt = 1000;
@@ -410,7 +410,7 @@ test('F-08: weatherCities triggers changed=true, delete-vs-edit retains tombston
   assert.equal(m3.doc.tombstones[0].deletedAt, fixedNow, 'implicit tombstone uses passed now');
 });
 
-test('F-08: packSyncEnvelope rejects outbound envelope over 16 MB before writing', async () => {
+test('packSyncEnvelope rejects outbound envelope over 16 MB before writing', async () => {
   const key = await getKeyMaterial();
   const huge = createDefaultDoc(false);
   // Notes are not capped by icon cap; create enough text to push ciphertext over 16 MB base64 (~13 MB raw).
@@ -418,7 +418,7 @@ test('F-08: packSyncEnvelope rejects outbound envelope over 16 MB before writing
   await assert.rejects(() => packSyncEnvelope(huge, createEmptySyncState(), key), /16 MB/);
 });
 
-test('F-09: undoLastMerge restores pre-merge doc and keeps sync state consistent for follow-up sync', async () => {
+test('undoLastMerge restores pre-merge doc and keeps sync state consistent for follow-up sync', async () => {
   const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
   const key = await getKeyMaterial();
   let docA = createDefaultDoc(false);
@@ -476,7 +476,7 @@ test('F-09: undoLastMerge restores pre-merge doc and keeps sync state consistent
   assert.equal(parsed.doc.dials.some((d) => d.title === 'B'), false, 'follow-up sync removes B from remote envelope');
 });
 
-test('F-10: corrupted IV length and invalid base64 ciphertext report code corrupted distinct from wrong-passphrase', async () => {
+test('corrupted IV length and invalid base64 ciphertext report code corrupted distinct from wrong-passphrase', async () => {
   const key = await getKeyMaterial();
   const env = await encryptSyncPayload('{"ok":1}', key, { generation: 1, deviceId: 'dev-a' });
 
@@ -489,7 +489,7 @@ test('F-10: corrupted IV length and invalid base64 ciphertext report code corrup
   assert.equal(badB64.code, 'corrupted');
 });
 
-test('N1 (P1): same-generation diverged merge uses previousBase or null so local edits and additions survive', async () => {
+test('same-generation diverged merge uses previousBase or null so local edits and additions survive', async () => {
   const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
   const key = await getKeyMaterial();
 
@@ -593,7 +593,7 @@ test('N1 (P1): same-generation diverged merge uses previousBase or null so local
   assert.equal(sLeg.report?.conflicts.length, 1, 'edit-vs-edit conflict reported with null previousBase');
 });
 
-test('N2 (P2): pendingUndo expires on local mutation or next sync', async () => {
+test('pendingUndo expires on local mutation or next sync', async () => {
   const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
   const key = await getKeyMaterial();
   let docA = createDefaultDoc(false);
@@ -646,7 +646,7 @@ test('N2 (P2): pendingUndo expires on local mutation or next sync', async () => 
   assert.equal(coord.canUndo(), false, 'follow-up sync expires pendingUndo');
 });
 
-test('N9 (P7): weather city deletion syncs across devices and does not resurrect', async () => {
+test('weather city deletion syncs across devices and does not resurrect', async () => {
   const key = await getKeyMaterial();
   const baseDoc = createDefaultDoc(false);
   baseDoc.weatherCities = [
@@ -670,7 +670,7 @@ test('N9 (P7): weather city deletion syncs across devices and does not resurrect
   assert.equal(mergedB.changed, true);
 });
 
-test('M1a and M1b: multi-step and asymmetric offline divergence preserve local edits and additions', async () => {
+test('multi-step and asymmetric offline divergence preserve local edits and additions', async () => {
   const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
   const key = await getKeyMaterial();
 
@@ -685,7 +685,7 @@ test('M1a and M1b: multi-step and asymmetric offline divergence preserve local e
     },
   });
 
-  // M1a: Gen 1 -> A2 -> A3 vs Gen 1 -> B2 -> B3 (cloud keeps B3).
+  // Symmetric multi-step divergence: Gen 1 -> A2 -> A3 vs Gen 1 -> B2 -> B3 (cloud keeps B3).
   {
     const boxA = { text: '' };
     const boxB = { text: '' };
@@ -719,24 +719,24 @@ test('M1a and M1b: multi-step and asymmetric offline divergence preserve local e
     docA.dials[0].title = 'EditedInA2';
     docA.dials[0].updatedAt = 2000;
     addDial(docA, 'https://a1.example/', 'DialA1');
-    await cA.runFileSync(key, 'file'); // A2
+    await cA.runFileSync(key, 'file'); // gen 2 on A
     addDial(docA, 'https://a2.example/', 'DialA2');
-    await cA.runFileSync(key, 'file'); // A3 (previousBase = A2, not shared with B)
+    await cA.runFileSync(key, 'file'); // gen 3 on A (previousBase = gen 2, not shared with B)
 
     addDial(docB, 'https://b1.example/', 'DialB1');
-    await cB.runFileSync(key, 'file'); // B2
+    await cB.runFileSync(key, 'file'); // gen 2 on B
     addDial(docB, 'https://b2.example/', 'DialB2');
-    await cB.runFileSync(key, 'file'); // B3
+    await cB.runFileSync(key, 'file'); // gen 3 on B
 
     boxA.text = boxB.text;
     const res = await cA.runFileSync(key, 'file');
     assert.equal(res.ok, true);
-    assert.equal(docA.dials.find((d) => d.id === s.id)?.title, 'EditedInA2', 'M1a preserves A2 edit');
-    assert.ok(docA.dials.some((d) => d.title === 'DialA1'), 'M1a preserves DialA1');
-    assert.ok(docA.dials.some((d) => d.title === 'DialA2'), 'M1a preserves DialA2');
-    assert.ok(docA.dials.some((d) => d.title === 'DialB1'), 'M1a merges DialB1');
-    assert.ok(docA.dials.some((d) => d.title === 'DialB2'), 'M1a merges DialB2');
-    assert.equal(stateA.lastGeneration, 4, 'M1a writes merged Gen 4');
+    assert.equal(docA.dials.find((d) => d.id === s.id)?.title, 'EditedInA2', 'multi-step merge preserves local edit');
+    assert.ok(docA.dials.some((d) => d.title === 'DialA1'), 'multi-step merge preserves DialA1');
+    assert.ok(docA.dials.some((d) => d.title === 'DialA2'), 'multi-step merge preserves DialA2');
+    assert.ok(docA.dials.some((d) => d.title === 'DialB1'), 'multi-step merge includes DialB1');
+    assert.ok(docA.dials.some((d) => d.title === 'DialB2'), 'multi-step merge includes DialB2');
+    assert.equal(stateA.lastGeneration, 4, 'multi-step merge writes merged gen 4');
 
     // Device B syncs Gen 4 -> proven descendant, converges cleanly without losing any dial.
     boxB.text = boxA.text;
@@ -746,7 +746,7 @@ test('M1a and M1b: multi-step and asymmetric offline divergence preserve local e
     assert.equal(docB.dials.length, 5);
   }
 
-  // M1b: Gen 1 -> A2 vs Gen 1 -> B2 -> B3 (higher remote gen 3 > local gen 2; must NOT fast-forward).
+  // Asymmetric divergence: Gen 1 -> A2 vs Gen 1 -> B2 -> B3 (higher remote gen 3 > local gen 2; must not fast-forward).
   {
     const boxA = { text: '' };
     const boxB = { text: '' };
@@ -780,21 +780,21 @@ test('M1a and M1b: multi-step and asymmetric offline divergence preserve local e
     docA.dials[0].title = 'EditedInA2';
     docA.dials[0].updatedAt = 2000;
     addDial(docA, 'https://a1.example/', 'DialA1');
-    await cA.runFileSync(key, 'file'); // A2 (previousBase = Gen 1, which IS shared with B3)
+    await cA.runFileSync(key, 'file'); // gen 2 on A (previousBase = gen 1, shared with B)
 
     addDial(docB, 'https://b1.example/', 'DialB1');
-    await cB.runFileSync(key, 'file'); // B2
+    await cB.runFileSync(key, 'file'); // gen 2 on B
     addDial(docB, 'https://b2.example/', 'DialB2');
-    await cB.runFileSync(key, 'file'); // B3
+    await cB.runFileSync(key, 'file'); // gen 3 on B
 
     boxA.text = boxB.text;
     const res = await cA.runFileSync(key, 'file');
     assert.equal(res.ok, true);
-    assert.equal(docA.dials.find((d) => d.id === s.id)?.title, 'EditedInA2', 'M1b preserves A2 edit');
-    assert.ok(docA.dials.some((d) => d.title === 'DialA1'), 'M1b preserves DialA1');
-    assert.ok(docA.dials.some((d) => d.title === 'DialB1'), 'M1b merges DialB1');
-    assert.ok(docA.dials.some((d) => d.title === 'DialB2'), 'M1b merges DialB2');
-    assert.equal(stateA.lastGeneration, 4, 'M1b does not fast-forward to 3; writes merged Gen 4');
+    assert.equal(docA.dials.find((d) => d.id === s.id)?.title, 'EditedInA2', 'asymmetric merge preserves local edit');
+    assert.ok(docA.dials.some((d) => d.title === 'DialA1'), 'asymmetric merge preserves DialA1');
+    assert.ok(docA.dials.some((d) => d.title === 'DialB1'), 'asymmetric merge includes DialB1');
+    assert.ok(docA.dials.some((d) => d.title === 'DialB2'), 'asymmetric merge includes DialB2');
+    assert.equal(stateA.lastGeneration, 4, 'asymmetric merge does not fast-forward to 3; writes merged gen 4');
   }
 
   // Legacy 1.2.0 envelope without ancestorHashes decrypts and merges safely (no silent deletion).
@@ -824,7 +824,7 @@ test('M1a and M1b: multi-step and asymmetric offline divergence preserve local e
   }
 });
 
-test('M3: undoing a synced remote deletion bumps updatedAt and propagates cleanly to both devices', async () => {
+test('undoing a synced remote deletion bumps updatedAt and propagates cleanly to both devices', async () => {
   const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
   const key = await getKeyMaterial();
   const box = { text: '' };
@@ -884,7 +884,7 @@ test('M3: undoing a synced remote deletion bumps updatedAt and propagates cleanl
   assert.equal(docR.dials.some((d) => d.id === victim.id), true, 'R restored KeepMe after confirmed undo');
 });
 
-test('K2: undoLastMerge bumps target.updatedAt on a settings-only merge undo so it wins concurrent tie-breaks', async () => {
+test('undoLastMerge bumps target.updatedAt on a settings-only merge undo so it wins concurrent tie-breaks', async () => {
   const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
   const key = await getKeyMaterial();
   const box = { text: '' };
@@ -946,7 +946,7 @@ test('K2: undoLastMerge bumps target.updatedAt on a settings-only merge undo so 
   assert.equal(docB.settings.theme, 'light', 'bumped undo timestamp wins concurrent same-key tie-break');
 });
 
-test('C-02: 44-dial oversized 1.0.8 icons preserve iconData across sync out, remote reorder, and sync back', async () => {
+test('44-dial oversized 1.0.8 icons preserve iconData across sync out, remote reorder, and sync back', async () => {
   const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
   const { buildSyncPayload } = await import('../.test-build/sync/payload.js');
   const { reorderRootDial } = await import('../.test-build/data/ops.js');
@@ -1039,7 +1039,7 @@ test('C-02: 44-dial oversized 1.0.8 icons preserve iconData across sync out, rem
   await runCase(false);
 });
 
-test('C-03: per-setting merge preserves concurrent edits, merges custom engines, reports same-key conflicts, and keeps wallpaper device-local', async () => {
+test('per-setting merge preserves concurrent edits, merges custom engines, reports same-key conflicts, and keeps wallpaper device-local', async () => {
   const { computeBaseSnapshot, mergeDocuments } = await import('../.test-build/sync/merge.js');
 
   const baseDoc = createDefaultDoc(false);
@@ -1100,7 +1100,7 @@ test('C-03: per-setting merge preserves concurrent edits, merges custom engines,
   assert.equal(mergedWp.doc.settings.wallpaper.color, '#102030', 'wallpaper color stays device-local');
 });
 
-test('D-03: remote intentional switch from oversized upload icon to favicon wins and never reverts to upload', async () => {
+test('remote intentional switch from oversized upload icon to favicon wins and never reverts to upload', async () => {
   const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
   const key = await getKeyMaterial();
   const oversized = `data:image/png;base64,${'A'.repeat(44_000)}`;
@@ -1170,7 +1170,7 @@ test('D-03: remote intentional switch from oversized upload icon to favicon wins
   assert.equal(bSite.iconType, 'favicon', 'remote switch stays favicon after round-trip');
 });
 
-test('Group A: isUntouchedStarterDoc detects fresh starter installs vs user-edited profiles, and Replace + Undo restores exact local copy', async () => {
+test('isUntouchedStarterDoc detects fresh starter installs vs user-edited profiles, and Replace + Undo restores exact local copy', async () => {
   const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
   const { isUntouchedStarterDoc, shouldPromptFirstSyncChoice } = await import('../.test-build/sync/merge.js');
   const { addFolder, addTodo } = await import('../.test-build/data/ops.js');
@@ -1285,7 +1285,7 @@ test('Group A: isUntouchedStarterDoc detects fresh starter installs vs user-edit
   assert.equal(state.lastEnvelopeHash, null);
 });
 
-test('Group B: solid colour, preset, and <= 1.5 MB uploaded wallpaper sync with avgColor; > 1.5 MB skips with note; 1.2.0 envelope still merges', async () => {
+test('solid colour, preset, and <= 1.5 MB uploaded wallpaper sync with avgColor; > 1.5 MB skips with note; 1.2.0 envelope still merges', async () => {
   const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
   const { SYNC_MAX_WALLPAPER_BYTES } = await import('../.test-build/sync/types.js');
   const { encryptSyncPayload } = await import('../.test-build/sync/crypto.js');
@@ -1424,7 +1424,7 @@ test('Group B: solid colour, preset, and <= 1.5 MB uploaded wallpaper sync with 
   assert.equal(docB.settings.wallpaper.imageKey, bImageKeyBefore);
 });
 
-test('Fix 2: false settings conflicts never appear for identical settings, first-run defaults, timestamp-only changes, or single-side edits; real conflicts still report accurately', async (t) => {
+test('false settings conflicts never appear for identical settings, first-run defaults, timestamp-only changes, or single-side edits; real conflicts still report accurately', async (t) => {
   const { computeBaseSnapshot, mergeDocuments } = await import('../.test-build/sync/merge.js');
 
   await t.test('2a: two profiles with identical settings (even with different timestamps, onboardingCompleted, lastExportAt, or omitted defaults) produce zero settings conflicts', async () => {

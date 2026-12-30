@@ -275,7 +275,7 @@ test('an edit made while icon downloads are in flight survives their completion 
   const base = createDefaultDoc();
   const { doc: importedAtStart, report } = applyLegacyImport(parsed.data, base, 'merge');
   // Decide which URLs are worth fetching from the document as it stood right
-  // after the import -- this is unaffected by an unrelated edit made later.
+  // after the import; this is unaffected by an unrelated edit made later.
   const urls = pendingLegacyIconUrls(importedAtStart, parsed.data);
 
   // Before the (slow) downloads resolve, the CURRENT document changes: the user
@@ -294,7 +294,7 @@ test('an edit made while icon downloads are in flight survives their completion 
   assert.ok(currentDoc.dials.filter((d) => d.iconSource === 'backup').length === 44);
 });
 
-test('when every icon download fails, the report still records accurate counts from a throwaway clone -- this is the computation settings.ts uses instead of calling mutate', async () => {
+test('when every icon download fails, the report still records accurate counts from a throwaway clone instead of calling mutate', async () => {
   const parsed = parseLegacyBackup(fixture);
   const base = createDefaultDoc();
   const { doc: importedAtStart, report } = applyLegacyImport(parsed.data, base, 'merge');
@@ -309,7 +309,7 @@ test('when every icon download fails, the report still records accurate counts f
   // This mirrors exactly what settings.ts's runLegacyImport does in this
   // case: it does NOT call ctx.mutate (there is nothing to merge), but it
   // still runs applyLegacyIconsInPlace on a throwaway clone purely so the
-  // report's counts are accurate -- `before` proves that clone is never the
+  // report's counts are accurate; `before` proves that clone is never the
   // document that would be saved.
   const before = structuredClone(importedAtStart);
   applyLegacyIconsInPlace(structuredClone(importedAtStart), parsed.data, downloads, report);

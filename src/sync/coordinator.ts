@@ -36,6 +36,7 @@ import type {
   MergeReport,
   SyncBookmarksPayload,
   SyncKeyMaterial,
+  SyncRouteKind,
   SyncState,
   SyncWallpaperBlob,
 } from './types';
@@ -61,10 +62,6 @@ export interface SyncCoordinatorDeps {
   getKeyMaterial?: () => Promise<SyncKeyMaterial | null>;
   onStatusChange?: (state: SyncState) => void;
   onUndoAvailable?: (previousDoc: Doc, report: MergeReport, kind?: 'merge' | 'replace') => void;
-  /** Optional secondary mirror writer (used in Group E for dual-route backup). */
-  mirrorEnvelope?: (envelopeText: string, generation: number) => Promise<{ ok: boolean; detail: string }>;
-  /** Optional WebDAV primary runner (used in Group E when primaryRoute === 'webdav'). */
-  runWebDavPrimary?: (keyMaterial: SyncKeyMaterial) => Promise<SyncRunOutcome>;
   getWebDavConfig?: () => Promise<WebDavConfig | null>;
   fetchImpl?: typeof fetch;
   /** Synchronous check before scheduling a debounce timer (prevents timers when sync is off). */
@@ -73,7 +70,7 @@ export interface SyncCoordinatorDeps {
 
 export interface SyncRunOutcome {
   ok: boolean;
-  code?: 'ok' | 'no-key' | 'no-file' | 'permission' | 'partial' | 'conflict-copy' | 'replay' | 'wrong-passphrase' | 'error';
+  code?: 'ok' | 'no-key' | 'no-file' | 'permission' | 'partial' | 'replay' | 'wrong-passphrase' | 'error';
   message: string;
   wallpaperNote?: string | null;
   report?: MergeReport | null;
@@ -148,7 +145,7 @@ function docUndoFingerprint(doc: Doc): string {
 
 // Cross-tab lock helper using Web Locks when available.
 // Environments without navigator.locks (such as jsdom or older restricted contexts)
-// fall back to the per-tab running mutex plus N1 safe same-generation merge.
+// fall back to the per-tab running mutex plus safe same-generation merge.
 async function withCrossTabLock<T>(
   fn: () => Promise<T>,
   busyResult: T,
@@ -317,9 +314,9 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       return { ok: true, message: 'Reverted replace. Local copy restored.' };
     }
 
-    // M3: bump updatedAt and clear matching tombstones for items restored from
+    // Bump updatedAt and clear matching tombstones for items restored from
     // preMergeDoc that the undone merge had deleted or overwritten, so a confirmed
-    // cross-device undo actually propagates instead of being blocked by tombstones.
+    // cross-device undo propagates instead of being blocked by tombstones.
     const now = Date.now();
     const maxTombDeleted = new Map<string, number>();
     for (const t of cur.tombstones) {
@@ -351,7 +348,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     if (restoredKeys.size > 0) {
       target.tombstones = target.tombstones.filter((t) => !restoredKeys.has(`${t.kind}:${t.id}`));
     }
-    // K2: always bump document updatedAt above both now and cur.updatedAt so a
+    // Always bump document updatedAt above both now and cur.updatedAt so a
     // settings-only (or weatherCities-only) undo wins timestamp tie-breaks cleanly.
     const curUpdatedMs = Date.parse(cur.updatedAt || '');
     const targetUpdatedMs = Date.parse(target.updatedAt || '');
@@ -378,9 +375,6 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     envelopeText: string,
     generation: number,
   ): Promise<{ ok: boolean; detail: string; etag?: string | null }> => {
-    if (deps.mirrorEnvelope) {
-      return deps.mirrorEnvelope(envelopeText, generation);
-    }
     const cfg = await getWebDavConfig();
     if (!cfg) return { ok: false, detail: 'WebDAV is not configured.' };
     const put = await webdavPut(cfg, envelopeText, {
@@ -392,7 +386,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     if (put.code !== 'precondition') {
       return { ok: false, detail: put.error };
     }
-    // N8: refresh ETag on 412 and retry once if remote backup is not ahead of this generation.
+    // Refresh ETag on 412 and retry once if remote backup is not ahead of this generation.
     const fresh = await webdavGet(cfg, fetchImpl);
     if (!fresh.ok) return { ok: false, detail: fresh.error };
     if (!fresh.empty) {
@@ -466,8 +460,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         const key = await getKeyMaterial();
         if (!key) return;
         if (state.primaryRoute === 'webdav' && state.webdavEnabled) {
-          if (deps.runWebDavPrimary) await deps.runWebDavPrimary(key);
-          else await runWebDavSync(key);
+          await runWebDavSync(key);
           return;
         }
         if (state.fileEnabled) {
@@ -494,7 +487,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
 
   const busyOutcome: SyncRunOutcome = { ok: false, code: 'error', message: 'A sync is already running.' };
 
-  // M2: acquire and release `running` around the ENTIRE withCrossTabLock call so a
+  // Acquire and release `running` around the entire withCrossTabLock call so a
   // contended Web Lock (callback invoked with null) or thrown error never wedges sync.
   const runExclusiveSync = async (fn: () => Promise<SyncRunOutcome>): Promise<SyncRunOutcome> => {
     if (running) return busyOutcome;
@@ -506,9 +499,31 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     }
   };
 
-  const runFileSync = async (
+  interface PrimarySyncTransport {
+    route: 'file' | 'webdav';
+    routeLabel: SyncRouteKind | 'manual';
+    partialFallback: string;
+    localSaveFailMessage: string;
+    genericFailMessage: string;
+    replacedSummary: string;
+    plainSummary: string;
+    mergedSummaryPrefix: string;
+    readRemote: () => Promise<
+      | { ok: true; empty: boolean; text: string; etag?: string | null }
+      | { ok: false; code: 'no-file' | 'permission' | 'error'; message: string; needsReconnect?: boolean; includeBackupState?: boolean }
+    >;
+    writeRemote: (envelopeText: string, expectedGeneration: number, readEtag: string | null | undefined) => Promise<
+      | { ok: true; etag?: string | null }
+      | { ok: false; message: string }
+    >;
+    mirrorSecondary: (nextState: SyncState, envelopeText: string, generation: number) => Promise<string | null>;
+    applyReadEtag?: (nextState: SyncState, state: SyncState, etag: string | null | undefined) => void;
+    applyWriteEtag?: (nextState: SyncState, etag: string | null | undefined) => void;
+  }
+
+  const runTransportSync = async (
+    transport: PrimarySyncTransport,
     keyOverride?: SyncKeyMaterial,
-    routeLabel: 'file' | 'manual' = 'file',
     runOpts?: SyncRunOptions,
   ): Promise<SyncRunOutcome> => runExclusiveSync(async () => {
     try {
@@ -516,40 +531,21 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       const state = await loadState();
       const key = keyOverride ?? await getKeyMaterial();
       if (!key) {
-        await updateStatus(state, { route: routeLabel, result: 'Enter your sync passphrase to continue.' });
+        await updateStatus(state, { route: transport.routeLabel, result: 'Enter your sync passphrase to continue.' });
         return { ok: false, code: 'no-key', message: 'Enter your sync passphrase to continue.' };
       }
-      const handle = await getHandle();
-      if (!handle) {
-        await updateStatus(state, { route: routeLabel, result: 'No sync file selected yet.' });
-        return { ok: false, code: 'no-file', message: 'No sync file selected yet.' };
-      }
 
-      const read = await readSyncFileFromHandle(handle);
-      if (!read.ok) {
+      const remote = await transport.readRemote();
+      if (!remote.ok) {
         await updateStatus(state, {
-          route: routeLabel,
-          needsReconnect: read.code === 'permission',
-          backupState: backupStateWhenPrimaryFailed(state, 'file'),
-          result: read.error,
+          route: transport.routeLabel,
+          ...(remote.needsReconnect !== undefined ? { needsReconnect: remote.needsReconnect } : {}),
+          ...(remote.includeBackupState !== false
+            ? { backupState: backupStateWhenPrimaryFailed(state, transport.route) }
+            : {}),
+          result: remote.message,
         });
-        return {
-          ok: false,
-          code: read.code === 'permission' ? 'permission' : 'error',
-          message: read.error,
-        };
-      }
-
-      const check = await inspectSyncFileText(read.text, state.lastGeneration, state.lastEnvelopeHash);
-      if (check.kind === 'partial') {
-        const msg = check.reason ?? 'Sync file is incomplete; skipped merge.';
-        await updateStatus(state, { route: routeLabel, needsReconnect: false, backupState: backupStateWhenPrimaryFailed(state, 'file'), result: msg });
-        return { ok: false, code: 'partial', message: msg };
-      }
-      if (check.kind === 'conflict-copy') {
-        const msg = check.reason ?? 'Detected a conflict copy in the sync file.';
-        await updateStatus(state, { route: routeLabel, needsReconnect: false, backupState: backupStateWhenPrimaryFailed(state, 'file'), result: msg });
-        return { ok: false, code: 'conflict-copy', message: msg };
+        return { ok: false, code: remote.code, message: remote.message };
       }
 
       const localDoc = deps.getDoc();
@@ -576,208 +572,217 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       const bmLocalDirty = bmPrep.active ? await hasLocalBookmarkChanges(bmPrep.snap.payload, state.base) : false;
       const localDirty = docLocalDirty || bmLocalDirty;
       const forceReadRemoteForBookmarks = bmPrep.active && (!state.bookmarksInitialized || runOpts?.bookmarksFirstSyncMode !== undefined);
+      let divergedSameGen = false;
       let appliedDiverged = false;
       let mergedRemoteAncestors: string[] = [];
 
-      if (check.kind === 'empty') {
-        // Empty file: fall through to pack and write initial envelope.
-      } else if (check.kind === 'valid-envelope') {
-        const keyCheck = checkKeyMatchesEnvelope(key, read.text);
-        if (!keyCheck.ok) {
+      if (!remote.empty) {
+        const check = await inspectSyncFileText(remote.text, state.lastGeneration, state.lastEnvelopeHash);
+        if (check.kind === 'partial') {
+          const msg = check.reason ?? transport.partialFallback;
           await updateStatus(state, {
-            route: routeLabel,
+            route: transport.routeLabel,
             needsReconnect: false,
-            backupState: backupStateWhenPrimaryFailed(state, 'file'),
+            backupState: backupStateWhenPrimaryFailed(state, transport.route),
             wallpaperNote,
-            result: keyCheck.message,
+            result: msg,
           });
-          return { ok: false, code: 'wrong-passphrase', message: keyCheck.message, wallpaperNote };
+          return { ok: false, code: 'partial', message: msg, wallpaperNote };
         }
-        const isSameAsLast = state.lastEnvelopeHash !== null && check.hash === state.lastEnvelopeHash;
-        if (isSameAsLast && !localDirty && !forceReadRemoteForBookmarks) {
-          let backupState: string | null = state.status.backupState ?? null;
-          if (runOpts?.forceMirror && nextState.webdavEnabled) {
-            const mirrored = await mirrorToWebDav(nextState, read.text, state.lastGeneration);
-            if (mirrored.ok) nextState.lastEtag = mirrored.etag ?? null;
-            backupState = mirrored.ok ? `Backup mirror: ${mirrored.detail}.` : `Backup mirror failed: ${mirrored.detail}`;
-          }
-          const summary = 'Already up to date.';
-          nextState.status = {
-            ...state.status,
-            lastSyncedAt: new Date(now).toISOString(),
-            route: routeLabel,
-            result: summary,
-            backupState,
-            wallpaperNote,
-            needsReconnect: false,
-          };
-          await saveState(nextState);
-          deps.onStatusChange?.(nextState);
-          return { ok: true, code: 'ok', message: summary, wallpaperNote, report: null, changed: false };
-        }
-        if (isSameAsLast && localDirty && !forceReadRemoteForBookmarks && !bmPrep.active) {
-          // Preserve any remote bookmarks in the envelope when this browser has bookmarks sync OFF.
-          outboundBookmarks = await extractRemoteBookmarks(read.text, key);
-          if (outboundBookmarks) lastSeenRemoteBookmarks = outboundBookmarks;
-        }
-        if (!isSameAsLast || forceReadRemoteForBookmarks) {
-          const effectiveBmMode: FirstSyncMode | undefined =
-            runOpts?.bookmarksFirstSyncMode ?? (runOpts?.firstSyncMode === 'replace' ? 'replace' : undefined);
-          const applied = await applyRemoteEnvelope(
-            read.text,
-            localDoc,
-            state,
-            { keyMaterial: key },
-            {
-              now,
-              allowSameGeneration: true,
-              mode: runOpts?.firstSyncMode,
-              localWallpaperPrep: localWpPrep,
-              bookmarksEnabled: bmPrep.active,
-              localBookmarks: bmPrep.active ? bmPrep.snap.payload : undefined,
-              bookmarksMode: effectiveBmMode,
-            },
-          );
-          if (!applied.ok) {
+        if (check.kind === 'valid-envelope') {
+          const keyCheck = checkKeyMatchesEnvelope(key, remote.text);
+          if (!keyCheck.ok) {
             await updateStatus(state, {
-              route: routeLabel,
+              route: transport.routeLabel,
               needsReconnect: false,
-              backupState: backupStateWhenPrimaryFailed(state, 'file'),
+              backupState: backupStateWhenPrimaryFailed(state, transport.route),
               wallpaperNote,
-              result: applied.error,
+              result: keyCheck.message,
             });
-            return {
-              ok: false,
-              code: applied.code === 'replay' ? 'replay' : applied.code === 'wrong-passphrase' ? 'wrong-passphrase' : 'error',
-              message: applied.error,
-              wallpaperNote,
-            };
+            return { ok: false, code: 'wrong-passphrase', message: keyCheck.message, wallpaperNote };
           }
-          report = applied.report;
-          changed = applied.changed;
-          docChanged = applied.docChanged;
-          bookmarksChanged = applied.bookmarksChanged;
-          appliedDiverged = applied.diverged;
-          adoptedWallpaperBlob = applied.adoptedWallpaperBlob;
-          mergedRemoteAncestors = mergeAncestorHashes([applied.envelopeHash], applied.remoteAncestors);
-          nextDoc = applied.doc;
-          nextState = structuredClone(applied.nextState);
-          if (bmPrep.active && applied.mergedBookmarks) {
-            outboundBookmarks = applied.mergedBookmarks;
-            mergedBookmarksToApply = applied.mergedBookmarks;
-            adoptedBookmarkIds = applied.adoptedBookmarkIds;
-          } else if (!bmPrep.active && applied.remoteBookmarks) {
-            outboundBookmarks = applied.remoteBookmarks;
-            lastSeenRemoteBookmarks = applied.remoteBookmarks;
-          }
-          if (adoptedWallpaperBlob) {
-            outboundWpPrep = {
-              wallpaperSynced: true,
-              wallpaperBlob: adoptedWallpaperBlob,
-              blobHash: adoptedWallpaperBlob.hash,
-              oversized: false,
-              note: null,
-            };
-            wallpaperNote = null;
-          } else if (nextDoc.settings.wallpaper.mode !== 'image') {
-            outboundWpPrep = { wallpaperSynced: true, blobHash: null, oversized: false, note: null };
-            wallpaperNote = null;
-          }
-          const bmAdoptOnly =
-            effectiveBmMode === 'replace' &&
-            Boolean(applied.remoteBookmarks) &&
-            !docLocalDirty &&
-            !check.divergedSameGeneration &&
-            !appliedDiverged;
-          // C-04: fast-forward (no outbound write) or explicit first-sync Replace
-          // may commit locally right away without writing back over the remote copy.
-          // Outbound write branches defer replaceDoc, pendingUndo and onUndoAvailable
-          // until after writeSyncFileAtomic succeeds.
-          if (applied.replaced || bmAdoptOnly || (!localDirty && !forceReadRemoteForBookmarks && !check.divergedSameGeneration && !appliedDiverged)) {
-            let undoPreMerge: Doc | null = null;
-            const replaceBmUndo =
-              (applied.replaced || effectiveBmMode === 'replace') && bmPrep.active && mergedBookmarksToApply
-                ? { payload: structuredClone(bmPrep.snap.payload), map: structuredClone(bmPrep.localMap) }
-                : null;
-            if (docChanged) {
-              const preMerge = structuredClone(localDoc);
-              if (adoptedWallpaperBlob) {
-                const inst = await installSyncedWallpaperBlob(nextDoc, localDoc, adoptedWallpaperBlob, deps.putBlob, now);
-                if (inst.note) wallpaperNote = inst.note;
-              }
-              const saved = await deps.replaceDoc(nextDoc);
-              if (!saved) {
-                const msg = 'Could not save the merged document locally.';
-                await updateStatus(state, {
-                  route: routeLabel,
-                  needsReconnect: false,
-                  backupState: backupStateWhenPrimaryFailed(state, 'file'),
-                  wallpaperNote,
-                  result: msg,
-                });
-                return { ok: false, code: 'error', message: msg, wallpaperNote };
-              }
-              const afterDoc = deps.getDoc();
-              pendingUndo = {
-                preMergeDoc: structuredClone(preMerge),
-                postMergeRevision: afterDoc.revision,
-                postMergeHash: docUndoFingerprint(afterDoc),
-                at: new Date(now).toISOString(),
-                wasReplace: applied.replaced,
-                preState: applied.replaced ? structuredClone(state) : null,
-                preBookmarks: replaceBmUndo,
-              };
-              undoPreMerge = preMerge;
-            } else if (replaceBmUndo) {
-              const afterDoc = deps.getDoc();
-              pendingUndo = {
-                preMergeDoc: structuredClone(localDoc),
-                postMergeRevision: afterDoc.revision,
-                postMergeHash: docUndoFingerprint(afterDoc),
-                at: new Date(now).toISOString(),
-                wasReplace: true,
-                preState: structuredClone(state),
-                preBookmarks: replaceBmUndo,
-              };
-              undoPreMerge = structuredClone(localDoc);
+          divergedSameGen = Boolean(check.divergedSameGeneration);
+          const isSameAsLast = state.lastEnvelopeHash !== null && check.hash === state.lastEnvelopeHash;
+          if (isSameAsLast && !localDirty && !forceReadRemoteForBookmarks) {
+            let backupState: string | null = state.status.backupState ?? null;
+            if (runOpts?.forceMirror) {
+              const mirrored = await transport.mirrorSecondary(nextState, remote.text, state.lastGeneration);
+              if (mirrored !== null) backupState = mirrored;
             }
-            if (bmPrep.active && mergedBookmarksToApply) {
-              const nextBmMap = await applyBookmarksToBrowser(
-                bmPrep.bmApi,
-                mergedBookmarksToApply,
-                bmPrep.localMap,
-                bmPrep.snap.browserIdBySyncedId,
-                effectiveBmMode ?? 'merge',
-                adoptedBookmarkIds,
-              );
-              await saveBookmarksMap(nextBmMap);
-              nextState.bookmarksInitialized = true;
-            }
-            nextState.previousBase = state.base;
-            nextState.lastVaultSalt = key.vaultSalt;
-            nextState.lastKdfIterations = key.iterations;
-            const summary = applied.replaced
-              ? 'Replaced local copy with synced copy.'
-              : `Synced: +${report.added} added, ${report.updated} updated, ${report.deleted} deleted${report.conflicts.length ? `, ${report.conflicts.length} conflict(s)` : ''}.`;
-            let backupState: string | null = null;
-            if (nextState.webdavEnabled) {
-              const mirrored = await mirrorToWebDav(nextState, read.text, applied.generation);
-              if (mirrored.ok) nextState.lastEtag = mirrored.etag ?? null;
-              backupState = mirrored.ok ? `Backup mirror: ${mirrored.detail}.` : `Backup mirror failed: ${mirrored.detail}`;
-            }
+            const summary = 'Already up to date.';
+            transport.applyReadEtag?.(nextState, state, remote.etag);
             nextState.status = {
+              ...state.status,
               lastSyncedAt: new Date(now).toISOString(),
-              route: routeLabel,
-              result: summary,
+              route: transport.routeLabel,
               backupState,
               wallpaperNote,
+              result: summary,
               needsReconnect: false,
-              lastReport: report,
             };
             await saveState(nextState);
             deps.onStatusChange?.(nextState);
-            if (undoPreMerge) deps.onUndoAvailable?.(undoPreMerge, report, applied.replaced ? 'replace' : 'merge');
-            return { ok: true, code: 'ok', message: summary, wallpaperNote, report, changed, envelopeText: read.text };
+            return { ok: true, code: 'ok', message: summary, wallpaperNote, report: null, changed: false };
+          }
+          if (isSameAsLast && localDirty && !forceReadRemoteForBookmarks && !bmPrep.active) {
+            // Preserve any remote bookmarks in the envelope when this browser has bookmarks sync off.
+            outboundBookmarks = await extractRemoteBookmarks(remote.text, key);
+            if (outboundBookmarks) lastSeenRemoteBookmarks = outboundBookmarks;
+          }
+          if (!isSameAsLast || forceReadRemoteForBookmarks) {
+            const effectiveBmMode: FirstSyncMode | undefined =
+              runOpts?.bookmarksFirstSyncMode ?? (runOpts?.firstSyncMode === 'replace' ? 'replace' : undefined);
+            const applied = await applyRemoteEnvelope(
+              remote.text,
+              localDoc,
+              state,
+              { keyMaterial: key },
+              {
+                now,
+                allowSameGeneration: true,
+                mode: runOpts?.firstSyncMode,
+                localWallpaperPrep: localWpPrep,
+                bookmarksEnabled: bmPrep.active,
+                localBookmarks: bmPrep.active ? bmPrep.snap.payload : undefined,
+                bookmarksMode: effectiveBmMode,
+              },
+            );
+            if (!applied.ok) {
+              await updateStatus(state, {
+                route: transport.routeLabel,
+                needsReconnect: false,
+                backupState: backupStateWhenPrimaryFailed(state, transport.route),
+                wallpaperNote,
+                result: applied.error,
+              });
+              return {
+                ok: false,
+                code: applied.code === 'replay' ? 'replay' : applied.code === 'wrong-passphrase' ? 'wrong-passphrase' : 'error',
+                message: applied.error,
+                wallpaperNote,
+              };
+            }
+            report = applied.report;
+            changed = applied.changed;
+            docChanged = applied.docChanged;
+            bookmarksChanged = applied.bookmarksChanged;
+            appliedDiverged = applied.diverged;
+            adoptedWallpaperBlob = applied.adoptedWallpaperBlob;
+            mergedRemoteAncestors = mergeAncestorHashes([applied.envelopeHash], applied.remoteAncestors);
+            nextDoc = applied.doc;
+            nextState = structuredClone(applied.nextState);
+            if (bmPrep.active && applied.mergedBookmarks) {
+              outboundBookmarks = applied.mergedBookmarks;
+              mergedBookmarksToApply = applied.mergedBookmarks;
+              adoptedBookmarkIds = applied.adoptedBookmarkIds;
+            } else if (!bmPrep.active && applied.remoteBookmarks) {
+              outboundBookmarks = applied.remoteBookmarks;
+              lastSeenRemoteBookmarks = applied.remoteBookmarks;
+            }
+            if (adoptedWallpaperBlob) {
+              outboundWpPrep = {
+                wallpaperSynced: true,
+                wallpaperBlob: adoptedWallpaperBlob,
+                blobHash: adoptedWallpaperBlob.hash,
+                oversized: false,
+                note: null,
+              };
+              wallpaperNote = null;
+            } else if (nextDoc.settings.wallpaper.mode !== 'image') {
+              outboundWpPrep = { wallpaperSynced: true, blobHash: null, oversized: false, note: null };
+              wallpaperNote = null;
+            }
+            const bmAdoptOnly =
+              effectiveBmMode === 'replace' &&
+              Boolean(applied.remoteBookmarks) &&
+              !docLocalDirty &&
+              !divergedSameGen &&
+              !appliedDiverged;
+            // Fast-forward (no outbound write) or explicit first-sync Replace commits
+            // locally right away; outbound write paths defer replaceDoc and Undo until
+            // the remote write succeeds.
+            if (applied.replaced || bmAdoptOnly || (!localDirty && !forceReadRemoteForBookmarks && !divergedSameGen && !appliedDiverged)) {
+              let undoPreMerge: Doc | null = null;
+              const replaceBmUndo =
+                (applied.replaced || effectiveBmMode === 'replace') && bmPrep.active && mergedBookmarksToApply
+                  ? { payload: structuredClone(bmPrep.snap.payload), map: structuredClone(bmPrep.localMap) }
+                  : null;
+              if (docChanged) {
+                const preMerge = structuredClone(localDoc);
+                if (adoptedWallpaperBlob) {
+                  const inst = await installSyncedWallpaperBlob(nextDoc, localDoc, adoptedWallpaperBlob, deps.putBlob, now);
+                  if (inst.note) wallpaperNote = inst.note;
+                }
+                const saved = await deps.replaceDoc(nextDoc);
+                if (!saved) {
+                  const msg = 'Could not save the merged document locally.';
+                  await updateStatus(state, {
+                    route: transport.routeLabel,
+                    needsReconnect: false,
+                    backupState: backupStateWhenPrimaryFailed(state, transport.route),
+                    wallpaperNote,
+                    result: msg,
+                  });
+                  return { ok: false, code: 'error', message: msg, wallpaperNote };
+                }
+                const afterDoc = deps.getDoc();
+                pendingUndo = {
+                  preMergeDoc: structuredClone(preMerge),
+                  postMergeRevision: afterDoc.revision,
+                  postMergeHash: docUndoFingerprint(afterDoc),
+                  at: new Date(now).toISOString(),
+                  wasReplace: applied.replaced,
+                  preState: applied.replaced ? structuredClone(state) : null,
+                  preBookmarks: replaceBmUndo,
+                };
+                undoPreMerge = preMerge;
+              } else if (replaceBmUndo) {
+                const afterDoc = deps.getDoc();
+                pendingUndo = {
+                  preMergeDoc: structuredClone(localDoc),
+                  postMergeRevision: afterDoc.revision,
+                  postMergeHash: docUndoFingerprint(afterDoc),
+                  at: new Date(now).toISOString(),
+                  wasReplace: true,
+                  preState: structuredClone(state),
+                  preBookmarks: replaceBmUndo,
+                };
+                undoPreMerge = structuredClone(localDoc);
+              }
+              if (bmPrep.active && mergedBookmarksToApply) {
+                const nextBmMap = await applyBookmarksToBrowser(
+                  bmPrep.bmApi,
+                  mergedBookmarksToApply,
+                  bmPrep.localMap,
+                  bmPrep.snap.browserIdBySyncedId,
+                  effectiveBmMode ?? 'merge',
+                  adoptedBookmarkIds,
+                );
+                await saveBookmarksMap(nextBmMap);
+                nextState.bookmarksInitialized = true;
+              }
+              nextState.previousBase = state.base;
+              nextState.lastVaultSalt = key.vaultSalt;
+              nextState.lastKdfIterations = key.iterations;
+              transport.applyReadEtag?.(nextState, state, remote.etag);
+              const backupState = await transport.mirrorSecondary(nextState, remote.text, applied.generation);
+              const summary = applied.replaced
+                ? transport.replacedSummary
+                : `${transport.mergedSummaryPrefix}: +${report.added} added, ${report.updated} updated, ${report.deleted} deleted${report.conflicts.length ? `, ${report.conflicts.length} conflict(s)` : ''}.`;
+              nextState.status = {
+                lastSyncedAt: new Date(now).toISOString(),
+                route: transport.routeLabel,
+                result: summary,
+                backupState,
+                wallpaperNote,
+                needsReconnect: false,
+                lastReport: report,
+              };
+              await saveState(nextState);
+              deps.onStatusChange?.(nextState);
+              if (undoPreMerge) deps.onUndoAvailable?.(undoPreMerge, report, applied.replaced ? 'replace' : 'merge');
+              return { ok: true, code: 'ok', message: summary, wallpaperNote, report, changed, envelopeText: remote.text };
+            }
           }
         }
       }
@@ -792,9 +797,18 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         outboundWpPrep,
         outboundBookmarks,
       );
-      await writeSyncFileAtomic(handle, packed.envelopeText);
-      const envHash = await sha256Hex(packed.envelopeText);
-      // C-04: commit merged doc and offer Undo only after outbound write succeeds.
+      const written = await transport.writeRemote(packed.envelopeText, nextState.lastGeneration, remote.etag);
+      if (!written.ok) {
+        await updateStatus(state, {
+          route: transport.routeLabel,
+          backupState: backupStateWhenPrimaryFailed(state, transport.route),
+          wallpaperNote,
+          result: written.message,
+        });
+        return { ok: false, code: 'error', message: written.message, wallpaperNote };
+      }
+
+      // Commit merged doc and offer Undo only after outbound write succeeds.
       if (docChanged && report) {
         const preMerge = structuredClone(localDoc);
         if (adoptedWallpaperBlob) {
@@ -803,15 +817,14 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         }
         const saved = await deps.replaceDoc(nextDoc);
         if (!saved) {
-          const msg = 'Synced file was updated, but could not save the merged document locally.';
           await updateStatus(state, {
-            route: routeLabel,
+            route: transport.routeLabel,
             needsReconnect: false,
-            backupState: backupStateWhenPrimaryFailed(state, 'file'),
+            backupState: backupStateWhenPrimaryFailed(state, transport.route),
             wallpaperNote,
-            result: msg,
+            result: transport.localSaveFailMessage,
           });
-          return { ok: false, code: 'error', message: msg, wallpaperNote };
+          return { ok: false, code: 'error', message: transport.localSaveFailMessage, wallpaperNote };
         }
         const afterDoc = deps.getDoc();
         pendingUndo = {
@@ -841,6 +854,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         }
         nextState.bookmarksInitialized = true;
       }
+
+      const envHash = await sha256Hex(packed.envelopeText);
       nextState.previousBase = nextPreviousBase(state, packed.generation);
       nextState.lastGeneration = packed.generation;
       nextState.lastEnvelopeHash = envHash;
@@ -848,6 +863,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       nextState.lastVaultSalt = key.vaultSalt;
       nextState.lastKdfIterations = key.iterations;
       nextState.lastKeyVerifier = nextState.rememberKey ? await computeKeyVerifier(key) : null;
+      transport.applyWriteEtag?.(nextState, written.etag);
       nextState.base = {
         ...(await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys, outboundWpPrep.blobHash)),
         envelopeHash: envHash,
@@ -856,19 +872,13 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         await attachBookmarksToBase(nextState.base, outboundBookmarks);
       }
 
-      let backupState: string | null = null;
-      if (nextState.webdavEnabled) {
-        const mirrored = await mirrorToWebDav(nextState, packed.envelopeText, packed.generation);
-        if (mirrored.ok) nextState.lastEtag = mirrored.etag ?? null;
-        backupState = mirrored.ok ? `Backup mirror: ${mirrored.detail}.` : `Backup mirror failed: ${mirrored.detail}`;
-      }
-
+      const backupState = await transport.mirrorSecondary(nextState, packed.envelopeText, packed.generation);
       const summary = report
-        ? `Synced: +${report.added} added, ${report.updated} updated, ${report.deleted} deleted${report.conflicts.length ? `, ${report.conflicts.length} conflict(s)` : ''}.`
-        : 'Synced.';
+        ? `${transport.mergedSummaryPrefix}: +${report.added} added, ${report.updated} updated, ${report.deleted} deleted${report.conflicts.length ? `, ${report.conflicts.length} conflict(s)` : ''}.`
+        : transport.plainSummary;
       nextState.status = {
         lastSyncedAt: new Date(now).toISOString(),
-        route: routeLabel,
+        route: transport.routeLabel,
         result: summary,
         backupState,
         wallpaperNote,
@@ -879,16 +889,60 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       deps.onStatusChange?.(nextState);
       return { ok: true, code: 'ok', message: summary, wallpaperNote, report, changed: changed || bookmarksChanged, envelopeText: packed.envelopeText };
     } catch (err) {
-      const msg = (err as Error).message || 'Sync failed.';
+      const msg = (err as Error).message || transport.genericFailMessage;
       const state = await loadState();
       await updateStatus(state, {
-        route: routeLabel,
-        backupState: backupStateWhenPrimaryFailed(state, 'file'),
+        route: transport.routeLabel,
+        backupState: backupStateWhenPrimaryFailed(state, transport.route),
         result: msg,
       });
       return { ok: false, code: 'error', message: msg };
     }
   });
+
+  const runFileSync = async (
+    keyOverride?: SyncKeyMaterial,
+    routeLabel: 'file' | 'manual' = 'file',
+    runOpts?: SyncRunOptions,
+  ): Promise<SyncRunOutcome> => {
+    let activeHandle: SyncFileHandleLike | null = null;
+    return runTransportSync({
+      route: 'file',
+      routeLabel,
+      partialFallback: 'Sync file is incomplete; skipped merge.',
+      localSaveFailMessage: 'Synced file was updated, but could not save the merged document locally.',
+      genericFailMessage: 'Sync failed.',
+      replacedSummary: 'Replaced local copy with synced copy.',
+      plainSummary: 'Synced.',
+      mergedSummaryPrefix: 'Synced',
+      readRemote: async () => {
+        activeHandle = await getHandle();
+        if (!activeHandle) {
+          return { ok: false, code: 'no-file', message: 'No sync file selected yet.', includeBackupState: false };
+        }
+        const read = await readSyncFileFromHandle(activeHandle);
+        if (!read.ok) {
+          return {
+            ok: false,
+            code: read.code === 'permission' ? 'permission' : 'error',
+            message: read.error,
+            needsReconnect: read.code === 'permission',
+          };
+        }
+        return { ok: true, empty: read.text.trim().length === 0, text: read.text };
+      },
+      writeRemote: async (envelopeText) => {
+        await writeSyncFileAtomic(activeHandle!, envelopeText);
+        return { ok: true };
+      },
+      mirrorSecondary: async (nextState, envelopeText, generation) => {
+        if (!nextState.webdavEnabled) return null;
+        const mirrored = await mirrorToWebDav(nextState, envelopeText, generation);
+        if (mirrored.ok) nextState.lastEtag = mirrored.etag ?? null;
+        return mirrored.ok ? `Backup mirror: ${mirrored.detail}.` : `Backup mirror failed: ${mirrored.detail}`;
+      },
+    }, keyOverride, runOpts);
+  };
 
   const exportManualEnvelope = async (keyOverride?: SyncKeyMaterial): Promise<SyncRunOutcome> => runExclusiveSync(async () => {
     try {
@@ -900,7 +954,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       const doc = deps.getDoc();
       const wpPrep = await prepareLocalWallpaperForSync(doc, deps.getBlob);
       const bmPrep = await prepareBookmarksForRun(state, now);
-      // N7: reconcile current local order keys before packing manual export.
+      // Reconcile current local order keys before packing manual export.
       const currentKeys = reconcileOrderKeys(doc, state.base?.orderKeys);
       const packed = await packSyncEnvelope(
         doc,
@@ -968,9 +1022,6 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       const check = await inspectSyncFileText(text, state.lastGeneration, state.lastEnvelopeHash);
       if (check.kind === 'empty') return { ok: false, code: 'partial', message: 'The selected sync file is empty.' };
       if (check.kind === 'partial') return { ok: false, code: 'partial', message: check.reason ?? 'Sync file is incomplete.' };
-      if (check.kind === 'conflict-copy') {
-        return { ok: false, code: 'conflict-copy', message: check.reason ?? 'Conflict copy detected.' };
-      }
       const localDoc = deps.getDoc();
       const now = Date.now();
       const localWpPrep = await prepareLocalWallpaperForSync(localDoc, deps.getBlob);
@@ -1065,7 +1116,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         lastVaultSalt: key.vaultSalt,
         lastKdfIterations: key.iterations,
         lastKeyVerifier: state.rememberKey ? await computeKeyVerifier(key) : null,
-        // C-01: tag check.hash ONLY with what actually existed in the remote envelope,
+        // Tag check.hash only with what actually existed in the remote envelope,
         // never with unexported local entities from the merged document.
         base: applied.remoteBase,
         status: {
@@ -1100,392 +1151,50 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
   const runWebDavSync = async (
     keyOverride?: SyncKeyMaterial,
     runOpts?: SyncRunOptions,
-  ): Promise<SyncRunOutcome> => runExclusiveSync(async () => {
-    try {
-      pendingUndo = null;
-      const state = await loadState();
-      const key = keyOverride ?? await getKeyMaterial();
-      if (!key) {
-        await updateStatus(state, { route: 'webdav', result: 'Enter your sync passphrase to continue.' });
-        return { ok: false, code: 'no-key', message: 'Enter your sync passphrase to continue.' };
-      }
-      const cfg = await getWebDavConfig();
-      if (!cfg) {
-        await updateStatus(state, {
-          route: 'webdav',
-          backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
-          result: 'WebDAV is not configured yet.',
+  ): Promise<SyncRunOutcome> => {
+    let activeCfg: WebDavConfig | null = null;
+    return runTransportSync({
+      route: 'webdav',
+      routeLabel: 'webdav',
+      partialFallback: 'Remote WebDAV file could not be safely merged.',
+      localSaveFailMessage: 'Remote sync succeeded, but could not save the merged document locally.',
+      genericFailMessage: 'WebDAV sync failed.',
+      replacedSummary: 'Replaced local copy with synced copy (WebDAV).',
+      plainSummary: 'Synced (WebDAV).',
+      mergedSummaryPrefix: 'Synced (WebDAV)',
+      readRemote: async () => {
+        activeCfg = await getWebDavConfig();
+        if (!activeCfg) {
+          return { ok: false, code: 'error', message: 'WebDAV is not configured yet.' };
+        }
+        const got = await webdavGet(activeCfg, fetchImpl);
+        if (!got.ok) {
+          return { ok: false, code: 'error', message: got.error };
+        }
+        return { ok: true, empty: got.empty, text: got.text, etag: got.etag };
+      },
+      writeRemote: async (envelopeText, expectedGeneration, readEtag) => {
+        const put = await webdavPut(activeCfg!, envelopeText, {
+          etag: readEtag,
+          expectedGeneration,
+          fetchImpl,
         });
-        return { ok: false, code: 'error', message: 'WebDAV is not configured yet.' };
-      }
-
-      const got = await webdavGet(cfg, fetchImpl);
-      if (!got.ok) {
-        await updateStatus(state, {
-          route: 'webdav',
-          backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
-          result: got.error,
-        });
-        return { ok: false, code: 'error', message: got.error };
-      }
-
-      const localDoc = deps.getDoc();
-      const now = Date.now();
-      const localWpPrep = await prepareLocalWallpaperForSync(localDoc, deps.getBlob);
-      const bmPrep = await prepareBookmarksForRun(state, now);
-      let wallpaperNote: string | null = localWpPrep.note;
-      let outboundWpPrep: LocalWallpaperPrep = localWpPrep;
-      let outboundBookmarks: SyncBookmarksPayload | undefined = bmPrep.active ? bmPrep.snap.payload : undefined;
-      let mergedBookmarksToApply: SyncBookmarksPayload | undefined;
-      let adoptedBookmarkIds: Record<string, string> | undefined;
-      let bookmarksChanged = false;
-      let docChanged = false;
-      let nextDoc = localDoc;
-      let nextState = structuredClone(state);
-      let report: MergeReport | null = null;
-      let changed = false;
-      let adoptedWallpaperBlob: SyncWallpaperBlob | undefined;
-      const currentLocalKeys = reconcileOrderKeys(localDoc, state.base?.orderKeys);
-      const docLocalDirty = await hasLocalChangesSinceBase(localDoc, state.base, currentLocalKeys, {
-        blobHash: localWpPrep.blobHash,
-        oversized: localWpPrep.oversized,
-      });
-      const bmLocalDirty = bmPrep.active ? await hasLocalBookmarkChanges(bmPrep.snap.payload, state.base) : false;
-      const localDirty = docLocalDirty || bmLocalDirty;
-      const forceReadRemoteForBookmarks = bmPrep.active && (!state.bookmarksInitialized || runOpts?.bookmarksFirstSyncMode !== undefined);
-      let divergedSameGen = false;
-      let appliedDiverged = false;
-      let mergedRemoteAncestors: string[] = [];
-
-      if (!got.empty) {
-        const check = await inspectSyncFileText(got.text, state.lastGeneration, state.lastEnvelopeHash);
-        if (check.kind === 'partial' || check.kind === 'conflict-copy') {
-          const msg = check.reason ?? 'Remote WebDAV file could not be safely merged.';
-          await updateStatus(state, {
-            route: 'webdav',
-            backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
-            wallpaperNote,
-            result: msg,
-          });
-          return { ok: false, code: check.kind, message: msg, wallpaperNote };
-        }
-        const keyCheck = checkKeyMatchesEnvelope(key, got.text);
-        if (!keyCheck.ok) {
-          await updateStatus(state, {
-            route: 'webdav',
-            backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
-            wallpaperNote,
-            result: keyCheck.message,
-          });
-          return { ok: false, code: 'wrong-passphrase', message: keyCheck.message, wallpaperNote };
-        }
-        divergedSameGen = Boolean(check.divergedSameGeneration);
-        const isSameAsLast = state.lastEnvelopeHash !== null && check.hash === state.lastEnvelopeHash;
-        if (isSameAsLast && !localDirty && !forceReadRemoteForBookmarks) {
-          let backupState: string | null = state.status.backupState ?? null;
-          if (runOpts?.forceMirror && nextState.fileEnabled) {
-            const mirrored = await mirrorToFile(got.text);
-            backupState = mirrored.ok ? `Backup mirror: ${mirrored.detail}.` : `Backup mirror failed: ${mirrored.detail}`;
-          }
-          const summary = 'Already up to date.';
-          nextState.lastEtag = got.etag ?? state.lastEtag;
-          nextState.status = {
-            ...state.status,
-            lastSyncedAt: new Date(now).toISOString(),
-            route: 'webdav',
-            backupState,
-            wallpaperNote,
-            result: summary,
-            needsReconnect: false,
-          };
-          await saveState(nextState);
-          deps.onStatusChange?.(nextState);
-          return { ok: true, code: 'ok', message: summary, wallpaperNote, report: null, changed: false };
-        }
-        if (isSameAsLast && localDirty && !forceReadRemoteForBookmarks && !bmPrep.active) {
-          outboundBookmarks = await extractRemoteBookmarks(got.text, key);
-          if (outboundBookmarks) lastSeenRemoteBookmarks = outboundBookmarks;
-        }
-        if (!isSameAsLast || forceReadRemoteForBookmarks) {
-          const effectiveBmMode: FirstSyncMode | undefined =
-            runOpts?.bookmarksFirstSyncMode ?? (runOpts?.firstSyncMode === 'replace' ? 'replace' : undefined);
-          const applied = await applyRemoteEnvelope(
-            got.text,
-            localDoc,
-            state,
-            { keyMaterial: key },
-            {
-              now,
-              allowSameGeneration: true,
-              mode: runOpts?.firstSyncMode,
-              localWallpaperPrep: localWpPrep,
-              bookmarksEnabled: bmPrep.active,
-              localBookmarks: bmPrep.active ? bmPrep.snap.payload : undefined,
-              bookmarksMode: effectiveBmMode,
-            },
-          );
-          if (!applied.ok) {
-            await updateStatus(state, {
-              route: 'webdav',
-              backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
-              wallpaperNote,
-              result: applied.error,
-            });
-            return {
-              ok: false,
-              code: applied.code === 'replay' ? 'replay' : applied.code === 'wrong-passphrase' ? 'wrong-passphrase' : 'error',
-              message: applied.error,
-              wallpaperNote,
-            };
-          }
-          report = applied.report;
-          changed = applied.changed;
-          docChanged = applied.docChanged;
-          bookmarksChanged = applied.bookmarksChanged;
-          appliedDiverged = applied.diverged;
-          adoptedWallpaperBlob = applied.adoptedWallpaperBlob;
-          mergedRemoteAncestors = mergeAncestorHashes([applied.envelopeHash], applied.remoteAncestors);
-          nextDoc = applied.doc;
-          nextState = structuredClone(applied.nextState);
-          if (bmPrep.active && applied.mergedBookmarks) {
-            outboundBookmarks = applied.mergedBookmarks;
-            mergedBookmarksToApply = applied.mergedBookmarks;
-            adoptedBookmarkIds = applied.adoptedBookmarkIds;
-          } else if (!bmPrep.active && applied.remoteBookmarks) {
-            outboundBookmarks = applied.remoteBookmarks;
-            lastSeenRemoteBookmarks = applied.remoteBookmarks;
-          }
-          if (adoptedWallpaperBlob) {
-            outboundWpPrep = {
-              wallpaperSynced: true,
-              wallpaperBlob: adoptedWallpaperBlob,
-              blobHash: adoptedWallpaperBlob.hash,
-              oversized: false,
-              note: null,
-            };
-            wallpaperNote = null;
-          } else if (nextDoc.settings.wallpaper.mode !== 'image') {
-            outboundWpPrep = { wallpaperSynced: true, blobHash: null, oversized: false, note: null };
-            wallpaperNote = null;
-          }
-          const bmAdoptOnly =
-            effectiveBmMode === 'replace' &&
-            Boolean(applied.remoteBookmarks) &&
-            !docLocalDirty &&
-            !divergedSameGen &&
-            !appliedDiverged;
-          // C-04: fast-forward (no outbound write) or explicit first-sync Replace
-          // may commit locally right away. Outbound write branches defer replaceDoc,
-          // pendingUndo and onUndoAvailable until after webdavPut succeeds.
-          if (applied.replaced || bmAdoptOnly || (!localDirty && !forceReadRemoteForBookmarks && !divergedSameGen && !appliedDiverged)) {
-            let undoPreMerge: Doc | null = null;
-            const replaceBmUndo =
-              (applied.replaced || effectiveBmMode === 'replace') && bmPrep.active && mergedBookmarksToApply
-                ? { payload: structuredClone(bmPrep.snap.payload), map: structuredClone(bmPrep.localMap) }
-                : null;
-            if (docChanged) {
-              const preMerge = structuredClone(localDoc);
-              if (adoptedWallpaperBlob) {
-                const inst = await installSyncedWallpaperBlob(nextDoc, localDoc, adoptedWallpaperBlob, deps.putBlob, now);
-                if (inst.note) wallpaperNote = inst.note;
-              }
-              const saved = await deps.replaceDoc(nextDoc);
-              if (!saved) {
-                const msg = 'Could not save the merged document locally.';
-                await updateStatus(state, {
-                  route: 'webdav',
-                  backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
-                  wallpaperNote,
-                  result: msg,
-                });
-                return { ok: false, code: 'error', message: msg, wallpaperNote };
-              }
-              const afterDoc = deps.getDoc();
-              pendingUndo = {
-                preMergeDoc: structuredClone(preMerge),
-                postMergeRevision: afterDoc.revision,
-                postMergeHash: docUndoFingerprint(afterDoc),
-                at: new Date(now).toISOString(),
-                wasReplace: applied.replaced,
-                preState: applied.replaced ? structuredClone(state) : null,
-                preBookmarks: replaceBmUndo,
-              };
-              undoPreMerge = preMerge;
-            } else if (replaceBmUndo) {
-              const afterDoc = deps.getDoc();
-              pendingUndo = {
-                preMergeDoc: structuredClone(localDoc),
-                postMergeRevision: afterDoc.revision,
-                postMergeHash: docUndoFingerprint(afterDoc),
-                at: new Date(now).toISOString(),
-                wasReplace: true,
-                preState: structuredClone(state),
-                preBookmarks: replaceBmUndo,
-              };
-              undoPreMerge = structuredClone(localDoc);
-            }
-            if (bmPrep.active && mergedBookmarksToApply) {
-              const nextBmMap = await applyBookmarksToBrowser(
-                bmPrep.bmApi,
-                mergedBookmarksToApply,
-                bmPrep.localMap,
-                bmPrep.snap.browserIdBySyncedId,
-                effectiveBmMode ?? 'merge',
-                adoptedBookmarkIds,
-              );
-              await saveBookmarksMap(nextBmMap);
-              nextState.bookmarksInitialized = true;
-            }
-            nextState.previousBase = state.base;
-            nextState.lastVaultSalt = key.vaultSalt;
-            nextState.lastKdfIterations = key.iterations;
-            nextState.lastEtag = got.etag ?? state.lastEtag;
-            let backupState: string | null = null;
-            if (nextState.fileEnabled) {
-              const mirrored = await mirrorToFile(got.text);
-              backupState = mirrored.ok ? `Backup mirror: ${mirrored.detail}.` : `Backup mirror failed: ${mirrored.detail}`;
-            }
-            const summary = applied.replaced
-              ? 'Replaced local copy with synced copy (WebDAV).'
-              : `Synced (WebDAV): +${report.added} added, ${report.updated} updated, ${report.deleted} deleted${report.conflicts.length ? `, ${report.conflicts.length} conflict(s)` : ''}.`;
-            nextState.status = {
-              lastSyncedAt: new Date(now).toISOString(),
-              route: 'webdav',
-              result: summary,
-              backupState,
-              wallpaperNote,
-              needsReconnect: false,
-              lastReport: report,
-            };
-            await saveState(nextState);
-            deps.onStatusChange?.(nextState);
-            if (undoPreMerge) deps.onUndoAvailable?.(undoPreMerge, report, applied.replaced ? 'replace' : 'merge');
-            return { ok: true, code: 'ok', message: summary, wallpaperNote, report, changed, envelopeText: got.text };
-          }
-        }
-      }
-
-      const nextKeys = report ? nextState.base?.orderKeys : currentLocalKeys;
-      const packed = await packSyncEnvelope(
-        nextDoc,
-        nextState,
-        key,
-        nextKeys,
-        mergeAncestorHashes([state.lastEnvelopeHash], state.knownAncestors, mergedRemoteAncestors),
-        outboundWpPrep,
-        outboundBookmarks,
-      );
-      const put = await webdavPut(cfg, packed.envelopeText, {
-        etag: got.etag,
-        expectedGeneration: nextState.lastGeneration,
-        fetchImpl,
-      });
-      if (!put.ok) {
-        await updateStatus(state, {
-          route: 'webdav',
-          backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
-          wallpaperNote,
-          result: put.error,
-        });
-        return { ok: false, code: 'error', message: put.error, wallpaperNote };
-      }
-
-      // C-04: commit merged doc and offer Undo only after outbound PUT succeeds.
-      if (docChanged && report) {
-        const preMerge = structuredClone(localDoc);
-        if (adoptedWallpaperBlob) {
-          const inst = await installSyncedWallpaperBlob(nextDoc, localDoc, adoptedWallpaperBlob, deps.putBlob, now);
-          if (inst.note) wallpaperNote = inst.note;
-        }
-        const saved = await deps.replaceDoc(nextDoc);
-        if (!saved) {
-          const msg = 'Remote sync succeeded, but could not save the merged document locally.';
-          await updateStatus(state, {
-            route: 'webdav',
-            backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
-            wallpaperNote,
-            result: msg,
-          });
-          return { ok: false, code: 'error', message: msg, wallpaperNote };
-        }
-        const afterDoc = deps.getDoc();
-        pendingUndo = {
-          preMergeDoc: structuredClone(preMerge),
-          postMergeRevision: afterDoc.revision,
-          postMergeHash: docUndoFingerprint(afterDoc),
-          at: new Date(now).toISOString(),
-          wasReplace: false,
-          preState: null,
-        };
-        deps.onUndoAvailable?.(preMerge, report, 'merge');
-      }
-      if (bmPrep.active) {
-        if (mergedBookmarksToApply) {
-          const bmMode = runOpts?.bookmarksFirstSyncMode ?? 'merge';
-          const nextBmMap = await applyBookmarksToBrowser(
-            bmPrep.bmApi,
-            mergedBookmarksToApply,
-            bmPrep.localMap,
-            bmPrep.snap.browserIdBySyncedId,
-            bmMode,
-            adoptedBookmarkIds,
-          );
-          await saveBookmarksMap(nextBmMap);
-        } else {
-          await commitLocalBookmarksMapOnly(bmPrep);
-        }
-        nextState.bookmarksInitialized = true;
-      }
-
-      const envHash = await sha256Hex(packed.envelopeText);
-      nextState.previousBase = nextPreviousBase(state, packed.generation);
-      nextState.lastGeneration = packed.generation;
-      nextState.lastEnvelopeHash = envHash;
-      nextState.knownAncestors = mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors, mergedRemoteAncestors);
-      nextState.lastVaultSalt = key.vaultSalt;
-      nextState.lastKdfIterations = key.iterations;
-      nextState.lastKeyVerifier = nextState.rememberKey ? await computeKeyVerifier(key) : null;
-      nextState.lastEtag = put.etag;
-      nextState.base = {
-        ...(await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys, outboundWpPrep.blobHash)),
-        envelopeHash: envHash,
-      };
-      if (bmPrep.active && outboundBookmarks) {
-        await attachBookmarksToBase(nextState.base, outboundBookmarks);
-      }
-
-      let backupState: string | null = null;
-      if (nextState.fileEnabled) {
-        const mirrored = await mirrorToFile(packed.envelopeText);
-        backupState = mirrored.ok ? `Backup mirror: ${mirrored.detail}.` : `Backup mirror failed: ${mirrored.detail}`;
-      }
-
-      const summary = report
-        ? `Synced (WebDAV): +${report.added} added, ${report.updated} updated, ${report.deleted} deleted${report.conflicts.length ? `, ${report.conflicts.length} conflict(s)` : ''}.`
-        : 'Synced (WebDAV).';
-      nextState.status = {
-        lastSyncedAt: new Date(now).toISOString(),
-        route: 'webdav',
-        result: summary,
-        backupState,
-        wallpaperNote,
-        needsReconnect: false,
-        lastReport: report ?? state.status.lastReport ?? null,
-      };
-      await saveState(nextState);
-      deps.onStatusChange?.(nextState);
-      return { ok: true, code: 'ok', message: summary, wallpaperNote, report, changed: changed || bookmarksChanged, envelopeText: packed.envelopeText };
-    } catch (err) {
-      const msg = (err as Error).message || 'WebDAV sync failed.';
-      const state = await loadState();
-      await updateStatus(state, {
-        route: 'webdav',
-        backupState: backupStateWhenPrimaryFailed(state, 'webdav'),
-        result: msg,
-      });
-      return { ok: false, code: 'error', message: msg };
-    }
-  });
+        if (!put.ok) return { ok: false, message: put.error };
+        return { ok: true, etag: put.etag };
+      },
+      mirrorSecondary: async (nextState, envelopeText) => {
+        if (!nextState.fileEnabled) return null;
+        const mirrored = await mirrorToFile(envelopeText);
+        return mirrored.ok ? `Backup mirror: ${mirrored.detail}.` : `Backup mirror failed: ${mirrored.detail}`;
+      },
+      applyReadEtag: (nextState, state, etag) => {
+        nextState.lastEtag = etag ?? state.lastEtag;
+      },
+      applyWriteEtag: (nextState, etag) => {
+        nextState.lastEtag = etag ?? null;
+      },
+    }, keyOverride, runOpts);
+  };
 
   const runSyncNow = async (keyOverride?: SyncKeyMaterial, runOpts?: SyncRunOptions): Promise<SyncRunOutcome> => {
     const state = await loadState();
@@ -1498,7 +1207,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     if (state.webdavEnabled) {
       return runWebDavSync(keyOverride, runOpts);
     }
-    return { ok: false, code: 'no-file', message: 'Turn on Route 1 (sync file) or Route 2 (WebDAV) first.' };
+    return { ok: false, code: 'no-file', message: 'Turn on Synced folder or WebDAV server first.' };
   };
 
   const reencryptActiveTarget = async (

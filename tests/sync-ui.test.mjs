@@ -104,7 +104,7 @@ async function withSyncUiEnv(perms, fetchFn, fn) {
   }
 }
 
-test('F-18 and F-19 and F-21: WebDAV presets, steps, error persistence, and no plaintext password in DOM value', async () => {
+test('WebDAV presets, steps, error persistence, and no plaintext password in DOM value', async () => {
   await withSyncUiEnv(
     { grantOrigin: true },
     async () => new Response('', { status: 401 }),
@@ -121,7 +121,7 @@ test('F-18 and F-19 and F-21: WebDAV presets, steps, error persistence, and no p
       });
       document.body.append(section);
 
-      // F-19: Koofr preselected, exact prefilled URL, numbered steps, links open in new tab.
+      // Koofr preselected, exact prefilled URL, numbered steps, links open in new tab.
       const provider = await waitFor(() => section.querySelector('select[aria-label="WebDAV provider"]'), 2000, 'provider select');
       assert.equal(provider.value, 'koofr');
       const urlInput = section.querySelector('input[aria-label="WebDAV file URL"]');
@@ -158,7 +158,7 @@ test('F-18 and F-19 and F-21: WebDAV presets, steps, error persistence, and no p
       provider.dispatchEvent(new dom.window.Event('change'));
       assert.equal(urlInput.value, 'https://custom.example.org/dav/my-sync.json');
 
-      // F-18: Enable WebDAV with 401 keeps error visible after render and keeps webdavEnabled false.
+      // Enable WebDAV with 401 keeps error visible after render and keeps webdavEnabled false.
       const enableBtn = [...section.querySelectorAll('button')].find((b) => b.textContent === 'Enable WebDAV');
       enableBtn.click();
       const alertEl = await waitFor(
@@ -172,7 +172,7 @@ test('F-18 and F-19 and F-21: WebDAV presets, steps, error persistence, and no p
       assert.match(alertEl.textContent, /app password/i);
       assert.equal(localStore['sync.state.v1']?.webdavEnabled ?? false, false, 'WebDAV stays disabled on probe failure');
 
-      // F-21: Saved app password is never written into the HTML value attribute.
+      // Saved app password is never written into the HTML value attribute.
       await saveWebDavConfig({
         url: 'https://custom.example.org/dav/my-sync.json',
         username: 'alice@koofr.eu',
@@ -230,7 +230,7 @@ test('passphrase creation dialog enforces warning, type-twice, strength, saved g
   });
 });
 
-test('F-01 and F-06: locked session and vaultSalt mismatch open Unlock sync passphrase (never Create) and decrypt existing file', async () => {
+test('locked session and vaultSalt mismatch open Unlock sync passphrase (never Create) and decrypt existing file', async () => {
   await withSyncUiEnv({ grantOrigin: false }, null, async ({ localStore }) => {
     const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
     const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
@@ -278,7 +278,7 @@ test('F-01 and F-06: locked session and vaultSalt mismatch open Unlock sync pass
       });
       document.body.append(section);
 
-      // F-01: click Sync now with locked session -> MUST open Unlock, NOT Create.
+      // Click Sync now with locked session -> opens Unlock, not Create.
       const syncBtn = await waitFor(
         () => [...section.querySelectorAll('button')].find((b) => b.textContent === 'Sync now'),
         2000,
@@ -294,7 +294,7 @@ test('F-01 and F-06: locked session and vaultSalt mismatch open Unlock sync pass
       await waitFor(() => doc.dials.some((d) => d.title === 'FromEdge'), 3000, 'FromEdge merged after unlock');
       assert.equal('sync.key.v1' in localStore, false, 'unticked remember did not persist to local storage');
 
-      // F-06: set a mismatched session key (different vaultSalt), click Sync now -> MUST prompt Unlock with mismatch note.
+      // Set a mismatched session key (different vaultSalt), click Sync now -> prompts Unlock with mismatch note.
       const otherKey = await deriveMasterKey('another passphrase completely!');
       await persistSyncKeyPreference(otherKey, false);
       syncBtn.click();
@@ -310,7 +310,7 @@ test('F-01 and F-06: locked session and vaultSalt mismatch open Unlock sync pass
   });
 });
 
-test('F-09 and F-27: inline Undo last merge inside Settings restores pre-merge doc', async () => {
+test('inline Undo last merge inside Settings restores pre-merge doc', async () => {
   await withSyncUiEnv({ grantOrigin: false }, null, async () => {
     const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
     const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
@@ -382,7 +382,7 @@ test('F-09 and F-27: inline Undo last merge inside Settings restores pre-merge d
       assert.ok(doc.dials.some((d) => d.title === 'RemoteDial'));
       undoBtn.click();
 
-      // N6 (P3): confirmation dialog warns plainly that undo affects other synced browsers.
+      // Confirmation dialog warns plainly that undo affects other synced browsers.
       const confirmDlg = await waitFor(() => document.querySelector('.dialog[aria-label="Undo last sync merge?"]'), 2000, 'undo confirm dialog');
       assert.match(confirmDlg.textContent, /other synced browsers/i);
       // Cancel keeps merged doc intact.
@@ -438,7 +438,7 @@ test('Firefox manual mode UI labels manual export and import accurately and requ
   });
 });
 
-test('F-23: saveSyncState quota failure is caught and reported cleanly without unhandled rejection', async () => {
+test('saveSyncState quota failure is caught and reported cleanly without unhandled rejection', async () => {
   await withSyncUiEnv({ grantOrigin: false }, null, async () => {
     globalThis.chrome.storage.local.set = async () => {
       const err = new Error('QUOTA_BYTES exceeded');
@@ -451,7 +451,7 @@ test('F-23: saveSyncState quota failure is caught and reported cleanly without u
   });
 });
 
-test('F-01 Reconnect sync file after restart prompts Unlock (not Create) and F-12 coordinator mutex blocks concurrent runs', async () => {
+test('Reconnect sync file after restart prompts Unlock (not Create) and coordinator mutex blocks concurrent runs', async () => {
   await withSyncUiEnv({ grantOrigin: false }, null, async () => {
     const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
     const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
@@ -520,7 +520,7 @@ test('F-01 Reconnect sync file after restart prompts Unlock (not Create) and F-1
         'reconnect sync finished',
       );
 
-      // F-12: concurrent calls on one shared coordinator serialize via running mutex.
+      // Concurrent calls on one shared coordinator serialize via running mutex.
       let releaseRead;
       const slowHandle = {
         ...handle,
@@ -550,7 +550,7 @@ test('F-01 Reconnect sync file after restart prompts Unlock (not Create) and F-1
   });
 });
 
-test('N4 (P5): Change passphrase reloads post-sync WebDAV ETag/generation and rolls back cleanly on failure', async () => {
+test('Change passphrase reloads post-sync WebDAV ETag/generation and rolls back cleanly on failure', async () => {
   const { deriveMasterKey, decryptSyncEnvelope } = await import('../.test-build/sync/crypto.js');
   const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
   const { addDial } = await import('../.test-build/data/ops.js');
@@ -745,7 +745,7 @@ test('N4 (P5): Change passphrase reloads post-sync WebDAV ETag/generation and ro
   });
 });
 
-test('N5: Create sync file, Enable WebDAV, and Firefox Export prompt Unlock when another route/passphrase exists and preserve primaryRoute', async () => {
+test('Create sync file, Enable WebDAV, and Firefox Export prompt Unlock when another route/passphrase exists and preserve primaryRoute', async () => {
   const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
   const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
   const { createEmptySyncState } = await import('../.test-build/sync/types.js');
@@ -841,7 +841,7 @@ test('N5: Create sync file, Enable WebDAV, and Firefox Export prompt Unlock when
   );
 });
 
-test('N13: cancelling passphrase on Enable WebDAV leaves WebDAV disabled with clear inline note', async () => {
+test('cancelling passphrase on Enable WebDAV leaves WebDAV disabled with clear inline note', async () => {
   await withSyncUiEnv(
     { grantOrigin: true },
     async () => new Response('', { status: 404 }),
@@ -879,7 +879,7 @@ test('N13: cancelling passphrase on Enable WebDAV leaves WebDAV disabled with cl
   );
 });
 
-test('F-12 remainder: openSettings wires ctx.syncCoordinator into buildSyncSection', async () => {
+test('openSettings wires ctx.syncCoordinator into buildSyncSection', async () => {
   const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
   const { createEmptySyncState } = await import('../.test-build/sync/types.js');
   const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
@@ -952,7 +952,7 @@ test('F-12 remainder: openSettings wires ctx.syncCoordinator into buildSyncSecti
   });
 });
 
-test('F-23 remainder: clicking Forget key when storage.local.set hits QuotaExceededError renders error cleanly', async () => {
+test('clicking Forget key when storage.local.set hits QuotaExceededError renders error cleanly', async () => {
   const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
   const { persistSyncKeyPreference } = await import('../.test-build/sync/state.js');
   await withSyncUiEnv({ grantOrigin: false }, null, async () => {
@@ -986,7 +986,7 @@ test('F-23 remainder: clicking Forget key when storage.local.set hits QuotaExcee
   });
 });
 
-test('M4a and M4b: locked passphrase button opens Unlock, and lastKeyVerifier rejects typos on offline Export', async () => {
+test('locked passphrase button opens Unlock, and lastKeyVerifier rejects typos on offline Export', async () => {
   const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
   const { createEmptySyncState } = await import('../.test-build/sync/types.js');
   const { computeKeyVerifier, saveSyncState, clearRememberedSyncKey, loadRememberedSyncKey } = await import('../.test-build/sync/state.js');
@@ -996,7 +996,7 @@ test('M4a and M4b: locked passphrase button opens Unlock, and lastKeyVerifier re
   const verifier = await computeKeyVerifier(realKey);
 
   await withSyncUiEnv({ grantOrigin: false }, null, async () => {
-    // M4a: locked session with fileEnabled: true -> button says "Unlock passphrase" and opens Unlock (not Create).
+    // Locked session with fileEnabled: true -> button says "Unlock passphrase" and opens Unlock (not Create).
     await saveSyncState({
       ...createEmptySyncState(),
       fileEnabled: true,
@@ -1022,10 +1022,10 @@ test('M4a and M4b: locked passphrase button opens Unlock, and lastKeyVerifier re
       'Unlock passphrase button when locked with active target',
     );
     unlockBtn.click();
-    const dlg = await waitFor(() => document.querySelector('.dialog'), 2000, 'unlock dialog on M4a');
+    const dlg = await waitFor(() => document.querySelector('.dialog'), 2000, 'unlock dialog when locked');
     assert.equal(dlg.getAttribute('aria-label'), 'Unlock sync passphrase');
 
-    // M4b: wrong passphrase (single typo) is rejected by lastKeyVerifier and never saved.
+    // Wrong passphrase (single typo) is rejected by lastKeyVerifier and never saved.
     dlg.querySelector('input[type="password"]').value = 'm4-real-passphrase-valuX!';
     [...dlg.querySelectorAll('button')].find((b) => b.textContent === 'Unlock').click();
     await waitFor(
@@ -1050,7 +1050,7 @@ test('M4a and M4b: locked passphrase button opens Unlock, and lastKeyVerifier re
   });
 });
 
-test('N5 (M7): Enable WebDAV on empty remote (404) while Route 1 has an envelope opens Unlock and preserves primaryRoute', async () => {
+test('Enable WebDAV on empty remote (404) while Synced folder has an envelope opens Unlock and preserves primaryRoute', async () => {
   const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
   const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
   const { createEmptySyncState } = await import('../.test-build/sync/types.js');
@@ -1123,7 +1123,7 @@ test('N5 (M7): Enable WebDAV on empty remote (404) while Route 1 has an envelope
   );
 });
 
-test('K3: lastKeyVerifier never persists when rememberKey is false and Forget key clears it', async () => {
+test('lastKeyVerifier never persists when rememberKey is false and Forget key clears it', async () => {
   const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
   const { createEmptySyncState } = await import('../.test-build/sync/types.js');
   const {
@@ -1190,7 +1190,7 @@ test('K3: lastKeyVerifier never persists when rememberKey is false and Forget ke
   });
 });
 
-test('C-07: offline Firefox manual export with rememberKey false requires double-entry confirmation and optional file verification', async () => {
+test('offline Firefox manual export with rememberKey false requires double-entry confirmation and optional file verification', async () => {
   const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
   const { createEmptySyncState } = await import('../.test-build/sync/types.js');
   const { SYNC_KEY_STORAGE_KEY, SYNC_STATE_KEY, saveSyncState } = await import('../.test-build/sync/state.js');
@@ -1202,7 +1202,7 @@ test('C-07: offline Firefox manual export with rememberKey false requires double
   const existingEnv = await packSyncEnvelope(createDefaultDoc(false), createEmptySyncState(), key);
 
   await withSyncUiEnv({ isFirefox: true, grantOrigin: false }, null, async () => {
-    // Remember off: lastKeyVerifier must remain null (K3), session key cleared (restart simulation).
+    // Remember off: lastKeyVerifier must remain null, session key cleared (restart simulation).
     await saveSyncState({
       ...createEmptySyncState(),
       lastGeneration: 1,
@@ -1212,7 +1212,7 @@ test('C-07: offline Firefox manual export with rememberKey false requires double
       lastKeyVerifier: null,
     });
     const rawState = (await globalThis.chrome.storage.local.get(SYNC_STATE_KEY))[SYNC_STATE_KEY];
-    assert.equal(rawState.lastKeyVerifier, null, 'K3: no verifier stored when rememberKey is false');
+    assert.equal(rawState.lastKeyVerifier, null, 'no verifier stored when rememberKey is false');
     await globalThis.chrome.storage.local.remove(SYNC_KEY_STORAGE_KEY);
     await globalThis.chrome.storage.session?.remove?.(SYNC_KEY_STORAGE_KEY);
 
@@ -1279,7 +1279,7 @@ test('C-07: offline Firefox manual export with rememberKey false requires double
   });
 });
 
-test('D-05: unreadable, pending, or oversized verification file blocks Unlock honestly instead of silently bypassing', async () => {
+test('unreadable, pending, or oversized verification file blocks Unlock honestly instead of silently bypassing', async () => {
   const { openUnlockPassphraseDialog } = await import('../.test-build/ui/sync-modals.js');
   const { SYNC_MAX_ENVELOPE_BYTES } = await import('../.test-build/sync/types.js');
 
@@ -1360,7 +1360,7 @@ test('D-05: unreadable, pending, or oversized verification file blocks Unlock ho
   });
 });
 
-test('Group A UI: first connect shows Merge/Replace dialog, Merge keeps both, Replace confirms counts and Undo restores, starter-only defaults Replace, second sync shows no dialog', async () => {
+test('first connect UI shows Merge/Replace dialog, Merge keeps both, Replace confirms counts and Undo restores, starter-only defaults Replace, second sync shows no dialog', async () => {
   const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
   const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
   const { addDial, addFolder, addNote, addTodo } = await import('../.test-build/data/ops.js');
@@ -1620,7 +1620,7 @@ test('Group A UI: first connect shows Merge/Replace dialog, Merge keeps both, Re
   });
 });
 
-test('Group B UI: small uploaded wallpaper syncs and paints via applyWallpaper, and oversized (> 1.5 MB) shows plain note in Settings', async () => {
+test('small uploaded wallpaper syncs and paints via applyWallpaper, and oversized (> 1.5 MB) shows plain note in Settings', async () => {
   const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
   const { createEmptySyncState, SYNC_MAX_WALLPAPER_BYTES } = await import('../.test-build/sync/types.js');
   const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
@@ -1746,7 +1746,7 @@ test('Group B UI: small uploaded wallpaper syncs and paints via applyWallpaper, 
   });
 });
 
-test('Group C UI: Also sync bookmarks toggle is off by default, requests bookmarks permission on enable, shows Merge/Replace when remote has bookmarks, and turning off deletes nothing', async () => {
+test('Also sync bookmarks toggle is off by default, requests bookmarks permission on enable, shows Merge/Replace when remote has bookmarks, and turning off deletes nothing', async () => {
   const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
   const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
   const { createEmptySyncState } = await import('../.test-build/sync/types.js');

@@ -182,7 +182,7 @@ export function pendingLegacyIconUrls(doc: Doc, parsed: ParsedLegacy): string[] 
  * URL against the backup's remote icon links, same matching rule as
  * `pendingLegacyIconUrls`. Mutates `doc` directly, so it can be used as a
  * `DocStore` mutator and applied against whichever document is current at
- * completion time -- never a document snapshot captured when the download
+ * completion time, never a document snapshot captured when the download
  * started.
  */
 export function applyLegacyIconsInPlace(

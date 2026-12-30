@@ -1,4 +1,5 @@
 import { SYNC_MAX_ENVELOPE_BYTES } from './types';
+import { extensionApi } from '../platform/index';
 
 export const WEBDAV_CONFIG_KEY = 'sync.webdav.v1';
 export const DEFAULT_WEBDAV_TIMEOUT_MS = 20_000;
@@ -10,16 +11,12 @@ export interface WebDavConfig {
   appPassword: string;
 }
 
-declare const chrome: any;
-declare const browser: any;
-
 function getExtStorage(): {
   get: (k: string) => Promise<Record<string, unknown>>;
   set: (obj: Record<string, unknown>) => Promise<void>;
   remove: (k: string) => Promise<void>;
 } | null {
-  const g = globalThis as any;
-  return g.chrome?.storage?.local ?? g.browser?.storage?.local ?? null;
+  return extensionApi('storage')?.storage?.local ?? null;
 }
 
 let memoryConfig: WebDavConfig | null = null;

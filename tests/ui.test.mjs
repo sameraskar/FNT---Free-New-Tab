@@ -225,7 +225,7 @@ test('folders keep their boxed preview in icon-only mode', async () => {
   container.remove();
 });
 
-test('D18: deleting a dial from its menu asks first and only removes it on confirm', async () => {
+test('deleting a dial from its menu asks first and only removes it on confirm', async () => {
   bindAppGlobals();
   const { renderGrid } = await import('../.test-build/ui/grid.js');
   const doc = dom.window.document;
@@ -273,7 +273,7 @@ test('D18: deleting a dial from its menu asks first and only removes it on confi
   container.remove();
 });
 
-test('D19: renaming a dial keeps the icon and its source, so Refresh icons can still update it', async () => {
+test('renaming a dial keeps the icon and its source, so Refresh icons can still update it', async () => {
   bindAppGlobals();
   const { openDialEditor } = await import('../.test-build/ui/grid.js');
   const doc = dom.window.document;
@@ -521,7 +521,7 @@ test('import report states how many icons downloaded and names the dials that fa
   await waitFor(() => !doc.querySelector('.dialog.wide'), 2000, 'report dismissed');
 });
 
-test('B8: the folder overlay follows a rename, moves a dial out, and closes on Escape', async () => {
+test('the folder overlay follows a rename, moves a dial out, and closes on Escape', async () => {
   bindAppGlobals();
   await bootApp();
   const doc = dom.window.document;
@@ -827,7 +827,7 @@ test('sidebar defaults to auto-hide: rail hidden at rest, hot zone and summon re
   assert.equal(summon.getAttribute('aria-expanded'), 'false');
   assert.ok(css.includes('body[data-sidebar="auto"] .rail:not(.open)'), 'auto mode slides the rail away in CSS');
   assert.ok(/\.rail-hotzone\s*\{[^}]*width:\s*14px/.test(css), 'hot zone is the last 14 px');
-  assert.ok(css.includes('body[data-sidebar="always"] .shell'), 'D22: page padding for the rail applies only in Always mode');
+  assert.ok(css.includes('body[data-sidebar="always"] .shell'), 'page padding for the rail applies only in Always mode');
   assert.equal(/(^|\n)\s*\.shell\s*\{\s*padding-right/.test(css), false, 'the page never reserves rail width in every mode');
 
   fire(hotzone, 'pointerenter');
@@ -997,17 +997,17 @@ test('the dark theme styles native form chrome: color-scheme plus readable selec
 
 test('dial labels carry no underline, get a readable text-shadow, and the rail/header icon buttons share one shape with matching focus rings', () => {
   const dialBlock = css.match(/^\.dial\s*\{([^}]*)\}/m)?.[1] ?? '';
-  assert.match(dialBlock, /text-decoration:\s*none/, '.dial resets the anchor default underline at its own level (D1)');
+  assert.match(dialBlock, /text-decoration:\s*none/, '.dial resets the anchor default underline at its own level');
 
   const dialLabelBlock = css.match(/^\.dial-label\s*\{([^}]*)\}/m)?.[1] ?? '';
   assert.match(dialLabelBlock, /text-shadow:\s*0\s+1px\s+3px\s+rgba\(0,\s*0,\s*0,\s*0\.5\)/, 'dial labels get a readable text-shadow over a bright wallpaper');
   assert.match(dialLabelBlock, /color:\s*rgba\(242, 244, 246, 0\.82\)/, 'dark label colour stays readable');
 
   const railItemBlock = css.match(/^\.rail-item\s*\{([^}]*)\}/m)?.[1] ?? '';
-  assert.match(railItemBlock, /border-radius:\s*50%/, '.rail-item is now circular, matching .icon-btn (D3)');
+  assert.match(railItemBlock, /border-radius:\s*50%/, '.rail-item is circular, matching .icon-btn');
   assert.doesNotMatch(railItemBlock, /border-radius:\s*10px/, 'the old rounded-square radius is gone');
 
-  // D4: the shape-matched focus-ring rule groups these selectors together.
+  // Shape-matched focus-ring rule groups circular controls together.
   const focusRingMatch = css.match(/\.icon-btn:focus-visible[^{]*\{([^}]*)\}/);
   assert.ok(focusRingMatch, 'a focus-visible rule exists for .icon-btn');
   for (const selector of ['.icon-btn:focus-visible', '.rail-item:focus-visible', '.rail-summon:focus-visible', '.page-dot:focus-visible']) {
@@ -1015,12 +1015,12 @@ test('dial labels carry no underline, get a readable text-shadow, and the rail/h
   }
   assert.match(focusRingMatch[1], /border-radius:\s*50%/, 'the shape-matched ring uses a circular radius, not the flat 6px default');
 
-  // D6: a large desktop icon size is capped on narrow screens.
+  // A large desktop icon size is capped on narrow screens.
   const mobileBlock = css.match(/@media \(max-width: 720px\) \{([\s\S]*?)\n\}/)?.[1] ?? '';
-  assert.match(mobileBlock, /--icon-size:\s*56px\s*!important/, 'a large desktop --icon-size is capped inside the mobile media query (D6)');
+  assert.match(mobileBlock, /--icon-size:\s*56px\s*!important/, 'a large desktop --icon-size is capped inside the mobile media query');
 });
 
-test('A2: Export downloads the file even when the save that records it fails', async () => {
+test('Export downloads the file even when the save that records it fails', async () => {
   bindAppGlobals();
   await bootApp();
   const doc = dom.window.document;
@@ -1051,7 +1051,7 @@ test('A2: Export downloads the file even when the save that records it fails', a
   assert.equal(doc.querySelector('.dialog'), null, 'every dialog is closed');
 });
 
-test('N2: the folder overlay menu uses the positioned ctx-menu class', () => {
+test('the folder overlay menu uses the positioned ctx-menu class', () => {
   const rule = css.match(/\.ctx-menu\s*\{([^}]*)\}/);
   assert.ok(rule, '.ctx-menu has a rule in styles.css');
   assert.match(rule[1], /position:\s*fixed/, '.ctx-menu is positioned fixed');
@@ -1064,7 +1064,7 @@ test('N2: the folder overlay menu uses the positioned ctx-menu class', () => {
   assert.equal(source.includes("'context-menu'"), false, 'no element uses the old unstyled class');
 });
 
-test('N6: Escape over a dialog opened from the folder overlay closes only the dialog', async () => {
+test('Escape over a dialog opened from the folder overlay closes only the dialog', async () => {
   bindAppGlobals();
   await bootApp();
   const doc = dom.window.document;
@@ -1085,7 +1085,7 @@ test('N6: Escape over a dialog opened from the folder overlay closes only the di
   await waitFor(() => !doc.querySelector('.folder-panel'), 2000, 'second Escape closes the overlay');
 });
 
-test('N6: Escape over a dialog on a rail panel closes only the dialog', async () => {
+test('Escape over a dialog on a rail panel closes only the dialog', async () => {
   bindAppGlobals();
   await bootApp();
   const doc = dom.window.document;
@@ -1101,7 +1101,7 @@ test('N6: Escape over a dialog on a rail panel closes only the dialog', async ()
   await waitFor(() => !doc.querySelector('.panel.open'), 2000, 'second Escape closes the panel');
 });
 
-test('A3: the recovery screen reports a failed copy and holds Start fresh until a download succeeds', async () => {
+test('the recovery screen reports a failed copy and holds Start fresh until a download succeeds', async () => {
   bindAppGlobals();
   const { showRecoveryScreen } = await import('../.test-build/ui/recovery.js');
   const doc = dom.window.document;
@@ -1141,7 +1141,7 @@ test('A3: the recovery screen reports a failed copy and holds Start fresh until 
 });
 
 
-test('B10: rendering the grid repeatedly keeps one context-menu listener', async () => {
+test('rendering the grid repeatedly keeps one context-menu listener', async () => {
   bindAppGlobals();
   const doc = dom.window.document;
   const { renderGrid } = await import('../.test-build/ui/grid.js');
@@ -1172,7 +1172,7 @@ test('B10: rendering the grid repeatedly keeps one context-menu listener', async
   container.remove();
 });
 
-test('B11: retried boots add no duplicate document listeners and keep one external-change subscription', async () => {
+test('retried boots add no duplicate document listeners and keep one external-change subscription', async () => {
   bindAppGlobals();
   await bootApp();
   await new Promise((resolve) => setTimeout(resolve, 40));
@@ -1211,7 +1211,7 @@ function dirtyLoadDoc(revision) {
   };
 }
 
-test('N5: a load that replaced values keeps the raw copy once, stores the cleaned document, and reports once', async () => {
+test('a load that replaced values keeps the raw copy once, stores the cleaned document, and reports once', async () => {
   bindAppGlobals();
   const doc = dom.window.document;
   const { boot } = await import('../.test-build/app.js');
@@ -1238,7 +1238,7 @@ test('N5: a load that replaced values keeps the raw copy once, stores the cleane
   assert.equal(incidentKeys().length, 1, 'still one kept raw copy');
 });
 
-test('N5: when keeping the raw copy fails the notice says so and is not repeated for the same revision', async () => {
+test('when keeping the raw copy fails the notice says so and is not repeated for the same revision', async () => {
   bindAppGlobals();
   const doc = dom.window.document;
   const { boot } = await import('../.test-build/app.js');
@@ -1323,7 +1323,7 @@ test('boot: a save before the authoritative load is refused and a failed copy re
   }
 });
 
-test('N8: a recovery download of a valid document is written in the backup envelope', async () => {
+test('a recovery download of a valid document is written in the backup envelope', async () => {
   bindAppGlobals();
   await bootApp();
   const { recoveryFileText } = await import('../.test-build/app.js');
@@ -1337,7 +1337,7 @@ test('N8: a recovery download of a valid document is written in the backup envel
   assert.equal(bare, JSON.stringify({ nonsense: true }, null, 2), 'a non-document raw value is written as-is');
 });
 
-test('N10: the Settings recovery row counts every kept copy and its total size', async () => {
+test('the Settings recovery row counts every kept copy and its total size', async () => {
   bindAppGlobals();
   const { boot } = await import('../.test-build/app.js');
   for (const k of Object.keys(store)) delete store[k];
@@ -1359,7 +1359,7 @@ test('N10: the Settings recovery row counts every kept copy and its total size',
   await waitFor(() => !dom.window.document.querySelector('.scrim'), 2000, 'settings closed');
 });
 
-test('N12: a clean boot adopts the snapshot without rewriting or re-reading it', async () => {
+test('a clean boot adopts the snapshot without rewriting or re-reading it', async () => {
   bindAppGlobals();
   const doc = dom.window.document;
   const { boot } = await import('../.test-build/app.js');
@@ -1399,7 +1399,7 @@ test('N12: a clean boot adopts the snapshot without rewriting or re-reading it',
   assert.ok(doc.querySelector('#grid'), 'the page rendered');
 });
 
-test('item 12: custom colour picker popup stages preview and saves only on OK', async () => {
+test('custom colour picker popup stages preview and saves only on OK', async () => {
   bindAppGlobals();
   const domDoc = dom.window.document;
   const { boot } = await import('../.test-build/app.js');
@@ -1427,7 +1427,7 @@ test('item 12: custom colour picker popup stages preview and saves only on OK', 
   await waitFor(() => !domDoc.querySelector('.scrim'), 2000, 'settings closed');
 });
 
-test('item 11: a to-do message is sent only when to-dos change', async () => {
+test('a to-do message is sent only when to-dos change', async () => {
   bindAppGlobals();
   const doc = dom.window.document;
   const { boot } = await import('../.test-build/app.js');
@@ -1476,7 +1476,7 @@ test('item 11: a to-do message is sent only when to-dos change', async () => {
   }
 });
 
-test('U5: page shortcuts ignore keys while a dialog or the folder overlay is open', async () => {
+test('page shortcuts ignore keys while a dialog or the folder overlay is open', async () => {
   bindAppGlobals();
   const domDoc = dom.window.document;
   const { boot } = await import('../.test-build/app.js');
@@ -1514,7 +1514,7 @@ test('U5: page shortcuts ignore keys while a dialog or the folder overlay is ope
   await waitFor(() => !domDoc.querySelector('.folder-panel'), 2000, 'overlay closed');
 });
 
-test('U8: the load-failed banner sits above the narrow bottom rail', () => {
+test('the load-failed banner sits above the narrow bottom rail', () => {
   const start = css.lastIndexOf('@media', css.indexOf('height: 58px'));
   const block = css.slice(start, css.indexOf('.rail-spacer', start));
   assert.match(block, /height:\s*58px/, 'the narrow layout docks a 58px rail at the bottom');
@@ -1523,7 +1523,7 @@ test('U8: the load-failed banner sits above the narrow bottom rail', () => {
   assert.ok(Number(match[1]) >= 58, 'the banner clears the rail instead of covering it');
 });
 
-test('U9: the dial editor stays quiet when the storage error was already shown', async () => {
+test('the dial editor stays quiet when the storage error was already shown', async () => {
   const domDoc = dom.window.document;
   const gridMod = await import('../.test-build/ui/grid.js');
   const { StorageWriteError } = await import('../.test-build/data/store.js');
@@ -1550,7 +1550,7 @@ test('U9: the dial editor stays quiet when the storage error was already shown',
   await waitFor(() => !domDoc.querySelector('.scrim'), 1000, 'dial editor closed');
 });
 
-test('U11: a keyboard-opened context menu anchors to the focused tile instead of the corner', async () => {
+test('a keyboard-opened context menu anchors to the focused tile instead of the corner', async () => {
   const domDoc = dom.window.document;
   const gridMod = await import('../.test-build/ui/grid.js');
   const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
@@ -1570,7 +1570,7 @@ test('U11: a keyboard-opened context menu anchors to the focused tile instead of
   container.remove();
 });
 
-test('N13: cancelling the colour picker restores the saved swatch and value', async () => {
+test('cancelling the colour picker restores the saved swatch and value', async () => {
   bindAppGlobals();
   const domDoc = dom.window.document;
   const { boot } = await import('../.test-build/app.js');
@@ -1593,7 +1593,7 @@ test('N13: cancelling the colour picker restores the saved swatch and value', as
   await waitFor(() => !domDoc.querySelector('.scrim'), 2000, 'settings closed');
 });
 
-test('Group B: custom in-page colour picker popup for background and glow colours', async () => {
+test('custom in-page colour picker popup for background and glow colours', async () => {
   bindAppGlobals();
   const domDoc = dom.window.document;
   const { boot } = await import('../.test-build/app.js');
@@ -1727,7 +1727,7 @@ test('Group B: custom in-page colour picker popup for background and glow colour
   await waitFor(() => !domDoc.querySelector('.scrim'), 2000, 'settings closed');
 });
 
-test('N14: folder previews paint stored icon data and primed favicon hints', async () => {
+test('folder previews paint stored icon data and primed favicon hints', async () => {
   const domDoc = dom.window.document;
   const gridMod = await import('../.test-build/ui/grid.js');
   const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
@@ -1751,13 +1751,13 @@ test('N14: folder previews paint stored icon data and primed favicon hints', asy
   container.remove();
 });
 
-test('N15: README privacy text matches what Firefox actually contacts', () => {
+test('README privacy text matches what Firefox actually contacts', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   assert.match(readme, /Firefox has no such endpoint and skips that step/, 'README says Firefox skips the favicon cache step');
   assert.equal(/then the browser's favicon service/.test(readme), false, 'the old unconditional favicon service wording is gone');
 });
 
-test('N16: internal audit notes are ignored by git', async () => {
+test('internal notes and tool directories are ignored by git', async () => {
   const { execFileSync } = await import('node:child_process');
   const ignore = readFileSync(new URL('../.gitignore', import.meta.url), 'utf8');
   for (const entry of [
@@ -1794,7 +1794,7 @@ test('N16: internal audit notes are ignored by git', async () => {
   assert.deepEqual(leaked, [], 'zero internal reports or session dumps are tracked in git');
 });
 
-test('U6: restoring a backup while saves are paused succeeds and saves resume', async () => {
+test('restoring a backup while saves are paused succeeds and saves resume', async () => {
   bindAppGlobals();
   const domDoc = dom.window.document;
   const { boot } = await import('../.test-build/app.js');
@@ -1847,7 +1847,7 @@ test('U6: restoring a backup while saves are paused succeeds and saves resume', 
   }
 });
 
-test('F-28 remainder: folder overlay traps context menu keyboard focus and header Delete opens confirmation dialog', async () => {
+test('folder overlay traps context menu keyboard focus and header Delete opens confirmation dialog', async () => {
   bindAppGlobals();
   const domDoc = dom.window.document;
   const { openFolderOverlay } = await import('../.test-build/app.js');
@@ -1905,7 +1905,7 @@ test('F-28 remainder: folder overlay traps context menu keyboard focus and heade
   void openFolderOverlay;
 });
 
-test('C-11 and C-16: outside click on .scrim closes only .color-popover, and 4/8-digit hex parses cleanly', async () => {
+test('outside click on .scrim closes only .color-popover, and 4/8-digit hex parses cleanly', async () => {
   bindAppGlobals();
   const domDoc = dom.window.document;
   const { boot } = await import('../.test-build/app.js');
@@ -1925,7 +1925,7 @@ test('C-11 and C-16: outside click on .scrim closes only .color-popover, and 4/8
   const scrim = domDoc.querySelector('.scrim');
   assert.ok(scrim, 'settings scrim exists');
   scrim.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-  // D-02: realistic human hold between pointer/mouse press and release + click.
+  // Realistic human hold between pointer/mouse press and release + click.
   await new Promise((r) => setTimeout(r, 25));
   scrim.dispatchEvent(new dom.window.MouseEvent('mouseup', { bubbles: true, cancelable: true }));
   scrim.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
@@ -1951,8 +1951,8 @@ test('C-11 and C-16: outside click on .scrim closes only .color-popover, and 4/8
   host.remove();
 });
 
-test('C-15: openUrl swallows rejected tabs.create promises and downloadText does not keep Node alive', async () => {
-  // D-07: bind globals locally so this test passes standalone under --test-name-pattern.
+test('openUrl swallows rejected tabs.create promises and downloadText does not keep Node alive', async () => {
+  // Bind globals locally so this test passes standalone under --test-name-pattern.
   bindAppGlobals();
   const { openUrl } = await import('../.test-build/platform/index.js');
   const prevTabs = globalThis.chrome?.tabs;
@@ -1994,7 +1994,7 @@ test('C-15: openUrl swallows rejected tabs.create promises and downloadText does
   assert.ok(elapsed < 4000, `downloadText timer must be unref'd (exited in ${elapsed}ms)`);
 });
 
-test('C-09: early mutation before afterPaint completes still triggers auto-sync once coordinator warms', async () => {
+test('early mutation before afterPaint completes still triggers auto-sync once coordinator warms', async () => {
   bindAppGlobals();
   const domDoc = dom.window.document;
   const { createDefaultDoc } = await import('../.test-build/data/defaults.js');

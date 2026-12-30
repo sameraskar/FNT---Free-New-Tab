@@ -129,15 +129,18 @@ async function build(kind) {
     stdio: 'inherit',
   });
 
+  const jsFiles = walk(BUILD).filter((f) => f.endsWith('.js'));
+  for (const file of jsFiles) {
+    fixSpecifiers(file);
+    const stamped = readFileSync(file, 'utf8').split('__APP_VERSION__').join(APP_VERSION);
+    writeFileSync(file, stamped);
+  }
+
   for (const browser of browsers) {
     const out = join(DIST, browser);
     mkdirSync(out, { recursive: true });
 
-    const jsFiles = walk(BUILD).filter((f) => f.endsWith('.js'));
     for (const file of jsFiles) {
-      fixSpecifiers(file);
-      const stamped = readFileSync(file, 'utf8').split('__APP_VERSION__').join(APP_VERSION);
-      writeFileSync(file, stamped);
       const rel = file.slice(BUILD.length + 1);
       mkdirSync(dirname(join(out, rel)), { recursive: true });
       cpSync(file, join(out, rel));

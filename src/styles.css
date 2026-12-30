@@ -67,12 +67,7 @@ button {
   outline-offset: 2px;
   border-radius: 6px;
 }
-/*
- * Shape-matched focus rings (D4): a circular or otherwise non-rectangular
- * control should keep its own shape when focused, not the flat 6px radius
- * above. Add a selector here for any future round/pill control; width,
- * colour and offset are untouched, only the ring's own corner radius.
- */
+/* Keep circular controls with circular focus rings. */
 .icon-btn:focus-visible,
 .rail-item:focus-visible,
 .rail-summon:focus-visible,
@@ -89,7 +84,7 @@ button {
   white-space: nowrap;
 }
 
-/* ---------- wallpaper ---------- */
+/* Wallpaper */
 #wallpaper {
   position: fixed;
   inset: 0;
@@ -112,7 +107,7 @@ button {
   transition: opacity 240ms var(--ease);
 }
 
-/* ---------- shell ---------- */
+/* Shell */
 /* Reserve room for the rail only when it is always visible. In auto and hidden
    modes the rail overlays the page or is absent, so the page keeps the space. */
 @media (min-width: 721px) {
@@ -153,7 +148,7 @@ button {
 .icon-btn:hover { color: var(--fg); border-color: var(--line); background: rgba(255, 255, 255, 0.04); }
 .icon-btn svg { width: 17px; height: 17px; }
 
-/* ---------- search ---------- */
+/* Search */
 .search {
   margin: 0;
   width: min(620px, 100%);
@@ -239,7 +234,7 @@ button {
 }
 .engine-menu button:hover, .engine-menu button[aria-selected="true"] { background: rgba(255, 255, 255, 0.06); color: var(--fg); }
 
-/* ---------- dial grid ---------- */
+/* Dial grid */
 main { flex: 1; }
 .grid-wrap { margin: 24px auto 0; width: min(1040px, 100%); padding-bottom: 64px; }
 .btn {
@@ -509,7 +504,7 @@ main { flex: 1; }
   font-size: 14px;
 }
 
-/* ---------- data recovery ---------- */
+/* Data recovery */
 .recovery-screen {
   grid-column: 1 / -1;
   max-width: 640px;
@@ -576,7 +571,7 @@ main { flex: 1; }
   .load-failed .btn { min-height: 44px; }
 }
 
-/* ---------- rail ---------- */
+/* Rail */
 .rail {
   position: fixed;
   top: 0;
@@ -637,8 +632,6 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
   position: relative;
   width: 36px;
   height: 36px;
-  /* Circular, matching .icon-btn and .rail-summon: one icon-button shape
-     language across the header and the rail rather than two (D3). */
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -679,7 +672,7 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
 }
 .rail-item:hover .rail-tip, .rail-item:focus-visible .rail-tip { opacity: 1; transform: none; }
 
-/* ---------- panel ---------- */
+/* Panel */
 .panel {
   position: fixed;
   top: 0;
@@ -807,7 +800,7 @@ button.list-row {
 .forecast-day strong { display: block; color: var(--fg); font-size: 13px; font-weight: 600; margin-top: 4px; }
 .city-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; font-size: 12px; color: var(--muted); margin: 0 6px 6px 0; }
 
-/* ---------- dialogs ---------- */
+/* Dialogs */
 .scrim {
   position: fixed;
   inset: 0;
@@ -1164,7 +1157,7 @@ button.list-row {
   overflow-y: auto;
 }
 
-/* ---------- light theme override (keeps :root dark tokens intact) ---------- */
+/* Light theme */
 :root[data-theme="light"] {
   color-scheme: light;
   --bg: #f4f5f7;
@@ -1396,7 +1389,7 @@ button.list-row {
   background: rgba(180, 35, 24, 0.08);
 }
 
-/* ---------- focus mode ---------- */
+/* Focus mode */
 body[data-focus-mode="true"] .rail,
 body[data-focus-mode="true"] .rail-hotzone,
 body[data-focus-mode="true"] .rail-summon,
@@ -1409,7 +1402,7 @@ body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
   pointer-events: none;
 }
 
-/* ---------- todo due dates & reorder ---------- */
+/* To-do due dates and reorder */
 .todo-add-meta {
   display: flex;
   align-items: center;
@@ -1505,7 +1498,7 @@ body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
 }
 .todo-completed-toggle:hover { background: rgba(255, 255, 255, 0.05); color: var(--fg); }
 
-/* ---------- wallpaper library & backup nudge ---------- */
+/* Wallpaper library and backup nudge */
 .stored-wp-list {
   display: flex;
   flex-wrap: wrap;
@@ -1555,7 +1548,7 @@ body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
   cursor: pointer;
 }
 
-/* ---------- sync ---------- */
+/* Sync */
 .sync-warning-box {
   margin: 0 0 14px;
   padding: 10px 12px;
@@ -1717,12 +1710,7 @@ body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
   .search { margin-top: 0; }
   .grid-wrap { margin-top: 20px; }
   .grid { --cols: 4 !important; gap: 18px 12px; }
-  /* D6: --icon-size (up to 96px on desktop) is set inline on <html>, so a
-     plain reference to var(--icon-size) here would self-reference this same
-     declaration and be treated as invalid at computed-value time -- falling
-     back to plain inheritance and silently NOT capping anything. A fixed cap
-     avoids that trap: no icon on a phone-width grid can exceed 56px, well
-     under the 84px dial width, regardless of what was chosen on desktop. */
+  /* Cap desktop icon sizes on narrow viewports so tiles stay under 84px width. */
   .grid { --icon-size: 56px !important; }
   .dial { max-width: 84px; }
   .dial-label { font-size: 11px; }
@@ -1741,7 +1729,7 @@ body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
     padding: 6px 8px;
     gap: 0;
   }
-  /* U8: with the rail docked at the bottom, the banner sits above its 58px bar. */
+  /* Keep the load-failed banner above the bottom mobile rail. */
   .load-failed { bottom: 70px; }
   .rail-spacer { display: none; }
   .rail-tip { display: none; }
@@ -1787,7 +1775,7 @@ body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
   }
 }
 
-/* ---------- live reorder ---------- */
+/* Live reorder */
 .dial-placeholder {
   width: 100%;
   border-radius: var(--radius-sm);
@@ -1806,7 +1794,7 @@ body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
 .dial-dragging:hover { background: transparent; }
 body.is-reordering { cursor: grabbing; user-select: none; }
 
-/* ---------- hover glow ---------- */
+/* Hover glow */
 /* Dedicated pre-promoted under-layer: the foreground icon never changes filter,
    opacity, transform or animation on hover, eliminating compositor layer blink. */
 .dial-glow {

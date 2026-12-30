@@ -11,6 +11,7 @@ import { letterColor } from './defaults';
 import { EMPTY_SANITIZE_COUNTS, validateDoc } from './doc';
 import { BUILTIN_ENGINES } from './engines';
 import { MAX_ICON_DATA_URL_CHARS } from './icon-cap';
+import { clamp, isObj, uid as makeUid } from './util';
 
 export interface ParsedLegacy {
   dials: Dial[];
@@ -30,18 +31,7 @@ export interface LegacyParseResult {
   error?: string;
 }
 
-const uid = (): string => {
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
-  return `id-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
-};
-
-function isObj(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
-function clamp(n: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, n));
-}
+const uid = (): string => makeUid('id');
 
 function rgbaToHex(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -210,7 +200,6 @@ export function parseLegacyBackup(raw: string): LegacyParseResult {
   const layout = isObj(setting.layout) ? setting.layout : {};
   const icon = isObj(setting.icon) ? setting.icon : {};
   const search = isObj(setting.search) ? setting.search : {};
-  const view = isObj(setting.view) ? setting.view : {};
   const v1 = isObj(setting._v1Setting) ? setting._v1Setting : {};
 
   const colValue = finite(layout.col) ? layout.col : null;
@@ -336,7 +325,7 @@ export function applyLegacyImport(
     doc.settings = { ...doc.settings, ...parsed.settingsPatch };
     doc.settings.dialStyle = 'icon';
   } else {
-    // C-08: merge folders by normalized title and remap child dial folderIds.
+    // Merge folders by normalized title and remap child dial folderIds.
     const existingFolderByTitle = new Map<string, string>();
     const existingFolderIds = new Set<string>();
     for (const f of doc.folders) {

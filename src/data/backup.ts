@@ -1,6 +1,6 @@
 import type { Doc } from '../types';
 import { APP_NAME, SCHEMA_VERSION } from '../config';
-import { validateDoc, EMPTY_SANITIZE_COUNTS, type SanitizeCounts } from './doc';
+import { validateDoc, type SanitizeCounts } from './doc';
 import { migrateRawDoc } from './migrate';
 import { encodeBase64 as toB64, decodeBase64 as fromB64 } from './base64';
 

@@ -3,6 +3,7 @@ import { DB_NAME, SCHEMA_VERSION } from '../config';
 import { createDefaultDoc } from './defaults';
 import { validateDoc, normalizeForCompare, type SanitizeCounts } from './doc';
 import { migrateRawDoc, PRE_MIGRATION_BACKUP_PREFIX } from './migrate';
+import { extensionApi } from '../platform/index';
 
 const STORAGE_KEY = 'doc.v1';
 /** Where an unreadable stored document is copied, verbatim, before anything else happens. */
@@ -196,7 +197,7 @@ function changePreserved(before: unknown, after: unknown, actual: unknown): bool
  * Options for `DocStore.save()`.
  *
  * `acceptNoChange`: declares that this mutator doing nothing is itself a
- * successful outcome, not a conflict -- use it only when "nothing changed" is
+ * successful outcome, not a conflict. Use it only when "nothing changed" is
  * a legitimate result for the operation (for example, a completion step that
  * discovers there is nothing left to merge). When a save is reconciled
  * against a newer document written by another tab and replaying the mutator
@@ -209,13 +210,7 @@ export interface SaveOptions {
   acceptNoChange?: boolean;
 }
 
-declare const chrome: any;
-declare const browser: any;
-
-const ext = () => {
-  const g = globalThis as any;
-  return g.chrome?.storage?.local ? g.chrome : g.browser ?? null;
-};
+const ext = () => extensionApi('storage');
 
 let dbConnection: Promise<IDBDatabase> | null = null;
 

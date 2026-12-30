@@ -1,7 +1,4 @@
-/**
- * Shared base64 helpers. Previously `backup.ts` and `icon-import.ts` each had their
- * own implementation; this is the single place both now use.
- */
+/** Base64 encoding and decoding helpers for binary payloads. */
 
 export function encodeBase64(bytes: Uint8Array): string {
   const buf = (globalThis as { Buffer?: { from(b: Uint8Array): { toString(encoding: string): string } } }).Buffer;

@@ -27,7 +27,7 @@ function contrastRatio(hexA, hexB) {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
-test('F-25 and F-26: dark primary buttons and light danger/error text meet WCAG AA 4.5:1 contrast', () => {
+test('dark primary buttons and light danger/error text meet WCAG AA 4.5:1 contrast', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 
   const darkBtnHex = css.match(/--accent-btn:\s*(#[0-9a-f]{6})/i)?.[1];
@@ -37,7 +37,7 @@ test('F-25 and F-26: dark primary buttons and light danger/error text meet WCAG 
   assert.match(css, /\.btn-primary\s*\{[^}]*var\(--accent-btn\)/);
   assert.match(css, /\.search-submit\s*\{[^}]*var\(--accent-btn\)/);
 
-  const lightBlock = css.slice(css.indexOf(':root[data-theme="light"]'), css.indexOf('/* ---------- focus mode ---------- */'));
+  const lightBlock = css.slice(css.indexOf(':root[data-theme="light"]'), css.indexOf('body[data-focus-mode="true"]'));
   const lightBtnHex = lightBlock.match(/--accent-btn:\s*(#[0-9a-f]{6})/i)?.[1];
   assert.ok(lightBtnHex, 'light --accent-btn token defined');
   assert.ok(contrastRatio('#ffffff', lightBtnHex) >= 4.5, 'light primary button >= 4.5');
@@ -62,7 +62,7 @@ test('F-25 and F-26: dark primary buttons and light danger/error text meet WCAG 
   assert.doesNotMatch(gridSrc, /color:#ff9d94/i);
 });
 
-test('F-29: focus mode collapses hidden topbar actions on mobile while preserving focus toggle', () => {
+test('focus mode collapses hidden topbar actions on mobile while preserving focus toggle', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   const mobileBlock = css.slice(css.indexOf('@media (max-width: 720px)'));
   assert.match(
@@ -73,7 +73,7 @@ test('F-29: focus mode collapses hidden topbar actions on mobile while preservin
   assert.doesNotMatch(mobileBlock, /focus-toggle[\s\S]{0,60}display:\s*none/, 'focus toggle remains visible');
 });
 
-test('F-28: folder overlay traps context menu focus and confirms delete with keep/delete choices', () => {
+test('folder overlay traps context menu focus and confirms delete with keep/delete choices', () => {
   const appSrc = readFileSync(new URL('../src/app.ts', import.meta.url), 'utf8');
   assert.match(appSrc, /if \(menu\) \{[\s\S]*menuBtns[\s\S]*preventDefault\(\)/, 'context menu traps Tab focus');
   assert.match(appSrc, /closeMenu\(true\)/, 'Escape restores focus to opener dial');
@@ -136,7 +136,7 @@ test('Light theme chrome surfaces and icons meet WCAG AA 4.5:1 on light and dark
   assert.equal(readCustomProp(darkRoot, '--surface-solid'), '#181b1f', 'dark --surface-solid unchanged');
 
   const lightStart = css.indexOf(':root[data-theme="light"]');
-  const lightBlock = css.slice(lightStart, css.indexOf('/* ---------- focus mode ---------- */'));
+  const lightBlock = css.slice(lightStart, css.indexOf('body[data-focus-mode="true"]'));
   const lightVars = lightBlock.slice(0, lightBlock.indexOf('}') + 1);
 
   const bg = parseCssColor(readCustomProp(lightVars, '--bg'));
@@ -211,7 +211,7 @@ test('Light theme chrome surfaces and icons meet WCAG AA 4.5:1 on light and dark
 test('Light theme regression guard fails if light chrome foreground returns to a light colour', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   const lightStart = css.indexOf(':root[data-theme="light"]');
-  const lightBlock = css.slice(lightStart, css.indexOf('/* ---------- focus mode ---------- */'));
+  const lightBlock = css.slice(lightStart, css.indexOf('body[data-focus-mode="true"]'));
   const lightVars = lightBlock.slice(0, lightBlock.indexOf('}') + 1);
 
   assert.equal(isDarkForeground(readCustomProp(lightVars, '--fg')), true, 'actual --fg is dark');
@@ -227,7 +227,7 @@ test('Light theme regression guard fails if light chrome foreground returns to a
   assert.doesNotMatch(withoutPrimary, /(^|[;{\s])color:\s*(#f[0-9a-f]{2,5}|rgba\(\s*242\s*,\s*244\s*,\s*246)/im);
 });
 
-test('C-12: .rail-item .badge meets WCAG AA 4.5:1 contrast in both dark and light themes', () => {
+test('.rail-item .badge meets WCAG AA 4.5:1 contrast in both dark and light themes', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   const badgeRule = css.match(/\.rail-item\s+\.badge\s*\{([^}]*)\}/)?.[1] ?? '';
   const bgMatch = badgeRule.match(/background:\s*var\((--[a-z-]+)\)/i)?.[1];

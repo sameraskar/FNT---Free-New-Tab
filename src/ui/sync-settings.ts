@@ -128,8 +128,6 @@ export interface SyncSettingsCtx {
   coordinator?: ReturnType<typeof createSyncCoordinator>;
   scheduleAutoSync?: () => void;
   cancelAutoSync?: () => void;
-  /** Optional extension hook. */
-  renderWebDavRoute?: (container: HTMLElement, state: SyncState, redraw: () => void) => void;
 }
 
 function routeLabel(route: SyncState['status']['route']): string {
@@ -181,7 +179,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
   const content = el('div', { class: 'hint', text: 'Loading sync settings...' });
   wrap.append(content);
 
-  // Share the app-level coordinator so auto-sync and manual Sync now share one mutex (F-12).
+  // Share the app-level coordinator so auto-sync and manual Sync now share one mutex.
   const coordinator: ReturnType<typeof createSyncCoordinator> = ctx.coordinator ?? createSyncCoordinator({
     getDoc: ctx.getDoc,
     replaceDoc: ctx.replaceDoc,
@@ -280,10 +278,10 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
 
     if (existing) return existing;
 
-    // N5: never offer Create when a passphrase already exists in state.
+    // Never offer Create when a passphrase already exists in state.
     const st = await loadSyncState();
     if (st.lastGeneration > 0 && st.lastVaultSalt) {
-      // C-07: when rememberKey is off, storage.local keeps no verifier (K3).
+      // When rememberKey is off, storage.local keeps no verifier.
       // Require double-entry confirmation and offer optional verification against
       // an existing sync file so single-keystroke typos cannot slip into exports.
       const unlocked = await openUnlockPassphraseDialog(
@@ -299,14 +297,14 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
             },
       );
       if (!unlocked) return null;
-      // D-05: reuse keyMaterial derived during file verification to avoid a second 600k PBKDF2 run.
+      // Reuse keyMaterial derived during file verification to avoid a second 600k PBKDF2 run.
       const derived = unlocked.verifiedKey ?? await deriveMasterKey(
         unlocked.passphrase,
         decodeBase64(st.lastVaultSalt),
         st.lastKdfIterations ?? SYNC_PBKDF2_ITERATIONS,
       );
       const verifier = await computeKeyVerifier(derived);
-      // M4b: verify derived key against stored non-secret verifier so typos cannot be saved or exported.
+      // Verify derived key against stored non-secret verifier so typos cannot be saved or exported.
       if (st.lastKeyVerifier && verifier !== st.lastKeyVerifier) {
         toast('Wrong passphrase. Check your spelling and try again.');
         return null;
@@ -629,7 +627,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
             try {
               const cur = await loadSyncState();
               const hasActiveTarget = cur.fileEnabled || cur.webdavEnabled;
-              // M4a: when locked with an existing target/passphrase, unlock instead of offering Create.
+              // When locked with an existing target/passphrase, unlock instead of offering Create.
               if (!key && (hasActiveTarget || cur.lastGeneration > 0 || cur.lastVaultSalt)) {
                 const existingText = await readAnyActiveEnvelopeText(cur);
                 const unlocked = await ensureKeyForFile(existingText);
@@ -656,7 +654,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               }
               const created = await openCreatePassphraseDialog();
               if (!created) return;
-              // N4: reload state AFTER pre-sync so we never overwrite advanced ETag/generation.
+              // Reload state after pre-sync so we never overwrite advanced ETag/generation.
               const postSyncState = await loadSyncState();
               await persistSyncKeyPreference(created.keyMaterial, created.rememberOnDevice);
               const newVerifier = await computeKeyVerifier(created.keyMaterial);
@@ -726,7 +724,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
             })
           : null));
 
-    // Status line (inline Undo button added in Group C for F-09/F-27)
+    // Status line with inline Undo and merge report actions
     const lastTime = state.status.lastSyncedAt ? new Date(state.status.lastSyncedAt).toLocaleString() : 'Never';
     const lastReport: MergeReport | null | undefined = state.status.lastReport;
     const statusBox = el('div', { class: 'sync-status-line', role: 'status' },
@@ -800,7 +798,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           },
         })));
 
-    // Route 2: WebDAV (optional extra), directly below Route 1 (F-18, F-19, F-21)
+    // WebDAV route card (below Synced folder)
     const providerSelect = el('select', {
       class: 'select',
       'aria-label': 'WebDAV provider',
@@ -838,7 +836,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
       draftUsername = userInput.value;
     });
 
-    // F-21: never place the stored app password in the HTML value attribute.
+    // Never place the stored app password in the HTML value attribute.
     const passInput = el('input', {
       class: 'input',
       type: 'password',
@@ -1144,7 +1142,6 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
       bookmarksToggle);
 
     content.append(route1, route2, bookmarksRow, ...(primaryRow ? [primaryRow] : []), keyRow, statusBox);
-    if (ctx.renderWebDavRoute) ctx.renderWebDavRoute(content, state, () => void render());
   };
 
   void render();

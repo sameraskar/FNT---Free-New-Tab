@@ -207,7 +207,7 @@ test('reorderRootDial is a stable pure operation', () => {
 });
 
 
-test('U10/B17: a dial preview clamps before the first folder and the commit follows it', () => {
+test('a dial preview clamps before the first folder and the commit follows it', () => {
   const cells = [
     { kind: 'dial', id: 'd1' }, { kind: 'dial', id: 'd2' }, { kind: 'dial', id: 'd3' },
     { kind: 'folder', id: 'f1' }, { kind: 'folder', id: 'f2' },
@@ -220,7 +220,7 @@ test('U10/B17: a dial preview clamps before the first folder and the commit foll
   assert.equal(commit, 2, 'the dial lands after both remaining root dials');
 });
 
-test('U10/B17: a folder preview clamps after the last dial and the commit follows it', () => {
+test('a folder preview clamps after the last dial and the commit follows it', () => {
   const cells = [
     { kind: 'dial', id: 'd1' }, { kind: 'dial', id: 'd2' },
     { kind: 'folder', id: 'f1' }, { kind: 'folder', id: 'f2' },

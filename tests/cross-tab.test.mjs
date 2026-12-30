@@ -98,7 +98,7 @@ test('a save that cannot be reapplied cleanly against a newer document is report
     d.folders = d.folders.filter((f) => f.id !== folder.id);
   });
 
-  // Tab B, unaware, tries to rename the folder A just deleted -- this mutator
+  // Tab B, unaware, tries to rename the folder A just deleted; this mutator
   // has no effect once reapplied against the fresher document.
   await assert.rejects(
     () => storeB.save((d) => {
@@ -158,7 +158,7 @@ test('a declared no-op mutator (acceptNoChange) replayed over a newer document r
   const revisionBeforeB = backing.current().revision;
 
   // Tab B's mutator would have no effect against the newer document (the
-  // folder it would touch is already gone) -- but it declares that outcome
+  // folder it would touch is already gone), declaring that outcome
   // as acceptable, so this must NOT raise SaveConflictError.
   const result = await storeB.save((d) => {
     const f = d.folders.find((x) => x.id === folder.id);
@@ -177,7 +177,7 @@ test('acceptNoChange does not change behaviour on the normal path (no newer docu
   await store.save(() => {}, { acceptNoChange: true });
   const before = store.get().revision;
   // An ordinary, effective edit still writes and bumps the revision normally,
-  // whether or not acceptNoChange is set -- it only changes what happens when
+  // whether or not acceptNoChange is set; it only changes what happens when
   // a replay against a NEWER document turns out to have no effect.
   await store.save((d) => addDial(d, 'https://a.example/', 'A'), { acceptNoChange: true });
   assert.equal(store.get().revision, before + 1);
@@ -185,7 +185,7 @@ test('acceptNoChange does not change behaviour on the normal path (no newer docu
 });
 
 // Contrast case for the test above: a mutator that does NOT declare
-// acceptNoChange keeps the exact existing behaviour -- a no-effect replay
+// acceptNoChange keeps the existing behaviour: a no-effect replay
 // against a newer document is still a genuine, reported conflict. See
 // 'a save that cannot be reapplied cleanly against a newer document is
 // reported as a conflict, not silently dropped' earlier in this file.
@@ -208,7 +208,7 @@ function plainAdapter(handlers) {
   };
 }
 
-test('N3: two tabs writing the same revision: the loser detects the overwrite and reports a conflict', async () => {
+test('two tabs writing the same revision: the loser detects the overwrite and reports a conflict', async () => {
   const base = createDefaultDoc();
   let stored = structuredClone(base);
   const aWrote = deferred();
@@ -254,7 +254,7 @@ test('N3: two tabs writing the same revision: the loser detects the overwrite an
   assert.ok(stored.dials.some((d) => d.title === 'B'), 'B is the document in storage');
 });
 
-test('N3: a third tab that built on top of this write is adopted without a false conflict', async () => {
+test('a third tab that built on top of this write is adopted without a false conflict', async () => {
   const base = createDefaultDoc();
   let stored = structuredClone(base);
   let gets = 0;
@@ -280,7 +280,7 @@ test('N3: a third tab that built on top of this write is adopted without a false
   assert.equal(storeA.get().revision, base.revision + 2);
 });
 
-test('N3: a replace that another tab overwrote at the same revision is reported, and the stored document is adopted', async () => {
+test('a replace that another tab overwrote at the same revision is reported, and the stored document is adopted', async () => {
   const base = createDefaultDoc();
   let stored = structuredClone(base);
   const rWrote = deferred();

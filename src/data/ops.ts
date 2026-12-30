@@ -250,7 +250,7 @@ export function openTodoCount(doc: Doc): number {
   return doc.todos.filter((t) => !t.done).length;
 }
 
-// ---------- Undo capture & restore helpers for all 4 entity types ----------
+/* Undo capture and restore helpers for all four entity types. */
 
 export interface DialUndoSnapshot {
   dial: Dial;

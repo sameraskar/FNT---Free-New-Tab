@@ -6,10 +6,12 @@ import {
   type SyncState,
 } from './types';
 import { sha256Hex } from './payload';
+import { isObj } from '../data/util';
+import { extensionApi } from '../platform/index';
 
 /**
  * Computes a non-secret one-way verifier tag for checking typed passphrases
- * when no readable remote envelope is currently available (M4b).
+ * when no readable remote envelope is currently available.
  */
 export async function computeKeyVerifier(key: SyncKeyMaterial): Promise<string> {
   return sha256Hex(`fnt-key-verifier:v1:${key.vaultSalt}:${key.masterKeyB64}`);
@@ -19,24 +21,16 @@ export const SYNC_STATE_KEY = 'sync.state.v1';
 export const SYNC_KEY_STORAGE_KEY = 'sync.key.v1';
 export const SYNC_KEY_EPOCH_KEY = 'sync.keyEpoch.v1';
 
-declare const chrome: any;
-declare const browser: any;
-
 function getExtStorage(): { get: (k: string | string[]) => Promise<Record<string, unknown>>; set: (obj: Record<string, unknown>) => Promise<void>; remove: (k: string) => Promise<void> } | null {
-  const g = globalThis as any;
-  const api = g.chrome?.storage?.local ?? g.browser?.storage?.local ?? null;
-  return api ?? null;
+  return extensionApi('storage')?.storage?.local ?? null;
 }
 
 function getExtSessionStorage(): { get: (k: string) => Promise<Record<string, unknown>>; set: (obj: Record<string, unknown>) => Promise<void>; remove: (k: string) => Promise<void> } | null {
-  const g = globalThis as any;
-  const api = g.chrome?.storage?.session ?? g.browser?.storage?.session ?? null;
-  return api ?? null;
+  return extensionApi('storage')?.storage?.session ?? null;
 }
 
 function getExtStorageOnChanged(): { addListener: (fn: (changes: Record<string, { newValue?: unknown; oldValue?: unknown }>, area: string) => void) => void; removeListener?: (fn: (changes: Record<string, { newValue?: unknown; oldValue?: unknown }>, area: string) => void) => void } | null {
-  const g = globalThis as any;
-  return g.chrome?.storage?.onChanged ?? g.browser?.storage?.onChanged ?? null;
+  return extensionApi('storage')?.storage?.onChanged ?? null;
 }
 
 const memStore = new Map<string, unknown>();
@@ -105,10 +99,6 @@ function toFriendlyStorageError(err: unknown, fallback: string): Error {
     return new Error('Browser storage is full. Free up space (for example, remove a wallpaper or large icons) and try again.');
   }
   return new Error(msg || fallback);
-}
-
-function isObj(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 function isValidKeyMaterial(v: unknown): v is SyncKeyMaterial {
@@ -187,14 +177,6 @@ export async function saveSyncState(state: SyncState): Promise<void> {
     memStore.set(SYNC_STATE_KEY, structuredClone(clean));
   }
   cachedSyncEnabled = clean.fileEnabled || clean.webdavEnabled;
-}
-
-export function getSessionSyncKey(): SyncKeyMaterial | null {
-  return sessionKey;
-}
-
-export function setSessionSyncKey(key: SyncKeyMaterial | null): void {
-  sessionKey = key ? { ...key } : null;
 }
 
 export async function loadRememberedSyncKey(): Promise<SyncKeyMaterial | null> {
