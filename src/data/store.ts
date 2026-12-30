@@ -149,20 +149,45 @@ function changePreserved(before: unknown, after: unknown, actual: unknown): bool
   if (deepEqual(before, after)) return true;
   if (deepEqual(actual, after)) return true;
   if (Array.isArray(before) && Array.isArray(after) && Array.isArray(actual)) {
-    return after.every((item, i) => {
+    const keptAdditionsAndEdits = after.every((item, i) => {
       const prev = before[i];
       if (deepEqual(prev, item)) return true;
-      if (isObj(item) && isObj(prev) && typeof item.id === 'string' && prev.id === item.id) {
+      if (isObj(item) && typeof item.id === 'string') {
+        const beforeMatch = before.find((b) => isObj(b) && b.id === item.id);
         const kept = actual.find((a) => isObj(a) && a.id === item.id);
-        return kept !== undefined && changePreserved(prev, item, kept);
+        if (beforeMatch !== undefined) return kept !== undefined && changePreserved(beforeMatch, item, kept);
+        return kept !== undefined && deepEqual(kept, item);
       }
       return actual.some((a) => deepEqual(a, item));
+    });
+    if (!keptAdditionsAndEdits) return false;
+    // Also verify deletions from `before` did not reappear in `actual`.
+    return before.every((prev) => {
+      if (isObj(prev) && typeof prev.id === 'string') {
+        const stillInAfter = after.some((a) => isObj(a) && a.id === prev.id);
+        if (stillInAfter) return true;
+        return !actual.some((a) => isObj(a) && a.id === prev.id);
+      }
+      const beforeCount = before.filter((x) => deepEqual(x, prev)).length;
+      const afterCount = after.filter((x) => deepEqual(x, prev)).length;
+      if (afterCount >= beforeCount) return true;
+      const actualCount = actual.filter((x) => deepEqual(x, prev)).length;
+      return actualCount <= afterCount;
     });
   }
   if (isObj(before) && isObj(after) && isObj(actual)) {
     if (Array.isArray(before) || Array.isArray(after) || Array.isArray(actual)) return false;
-    return Object.keys(after).every((k) =>
-      META_KEYS.has(k) || deepEqual(before[k], after[k]) || changePreserved(before[k], after[k], actual[k]));
+    const allKeys = new Set([...Object.keys(before), ...Object.keys(after)]);
+    for (const k of allKeys) {
+      if (META_KEYS.has(k)) continue;
+      if (!(k in after)) {
+        if (k in actual) return false;
+        continue;
+      }
+      if (deepEqual(before[k], after[k])) continue;
+      if (!changePreserved(before[k], after[k], actual[k])) return false;
+    }
+    return true;
   }
   return false;
 }
@@ -529,6 +554,7 @@ export class DocStore {
       // Ignore a stale event and this tab's own write echoed back to it.
       if (incoming.revision <= this.doc.revision) return;
       this.doc = structuredClone(incoming);
+      this.listeners.forEach((l) => l(this.doc));
       this.onExternalUpdate?.(this.doc, 'adopted');
     });
     return () => {
@@ -586,6 +612,7 @@ export class DocStore {
         if (normalizeForCompare(reapplied) === normalizeForCompare(freshBase)) {
           this.doc = freshBase;
           this.persisted();
+          this.listeners.forEach((l) => l(this.doc));
           if (options?.acceptNoChange) {
             // The caller declared that nothing-to-do is a legitimate outcome
             // here, not a conflict: adopt the newer document silently and

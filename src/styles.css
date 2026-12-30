@@ -232,7 +232,7 @@ button {
   background: transparent;
   padding: 8px 4px;
   font-size: 15px;
-  outline: none;
+  outline: 2px solid transparent;
 }
 .search input::placeholder { color: var(--faint); }
 .search-submit {
@@ -324,7 +324,7 @@ main { flex: 1; }
   /* .dial is an <a> for a real dial, and a <button> for a folder/add tile; the
      anchor's default underline would otherwise show on its label text. */
   text-decoration: none;
-  touch-action: none;
+  touch-action: pan-y;
   user-select: none;
   -webkit-user-drag: none;
   transition: transform 160ms var(--ease), background 160ms var(--ease);
@@ -348,7 +348,7 @@ main { flex: 1; }
   backdrop-filter: blur(8px);
 }
 .dial-tile > img { width: 58%; height: 58%; object-fit: contain; }
-.dial-tile .letter { font-size: calc(var(--icon-size, 64px) * 0.4); font-weight: 600; color: #fff; }
+.dial-tile .letter { font-size: calc(var(--icon-size, 64px) * 0.4); font-weight: 600; color: var(--tile-color, #fff); }
 /* Placeholder tiles: only shown when no snapshot exists and the load passed 1 s. */
 .dial-skeleton { pointer-events: none; }
 .dial-skeleton .dial-tile {
@@ -499,19 +499,22 @@ main { flex: 1; }
   transition: color 160ms var(--ease), border-color 160ms var(--ease), background 160ms var(--ease);
 }
 .dial-add:hover .dial-tile { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
-.dial-add:focus-visible { outline: none; }
+.dial-add:focus-visible { outline: 2px solid transparent; }
 .dial-add:focus-visible .dial-tile { outline: 2px solid var(--accent); outline-offset: 3px; }
 .add-plus { font-size: calc(var(--icon-size, 64px) * 0.46); line-height: 1; font-weight: 300; }
 .page-dots {
   position: fixed;
   left: 0;
-  right: 56px;
+  right: 0;
   bottom: 18px;
   display: flex;
   justify-content: center;
   align-items: center;
   gap: 2px;
   z-index: 6;
+}
+@media (min-width: 721px) {
+  body[data-sidebar="always"]:not([data-focus-mode="true"]) .page-dots { right: 56px; }
 }
 .page-dots[hidden] { display: none; }
 .page-dot {
@@ -763,7 +766,7 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
   border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.03);
   font-size: 13px;
-  outline: none;
+  outline: 2px solid transparent;
 }
 .input:focus, .select:focus, .textarea:focus { border-color: var(--accent); }
 .select { color-scheme: inherit; }
@@ -773,14 +776,28 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
 .list-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 6px;
+  gap: 6px;
+  padding: 4px 6px;
   border-bottom: 1px solid rgba(242, 244, 246, 0.06);
   font-size: 13px;
   border-radius: 8px;
   width: 100%;
   text-align: left;
   color: var(--fg);
+}
+.list-row-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  padding: 5px 0;
+  text-align: left;
+  color: inherit;
+}
+button.list-row {
+  padding: 9px 6px;
+  gap: 10px;
 }
 .list-row:hover { background: rgba(255, 255, 255, 0.04); }
 .list-row .row-main { flex: 1; min-width: 0; }
@@ -811,7 +828,7 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
 .todo-add .input { flex: 1; }
 .todo-row { display: flex; align-items: center; gap: 10px; padding: 8px 6px; border-bottom: 1px solid rgba(242,244,246,0.06); }
 .todo-row .todo-text { flex: 1; font-size: 13px; background: none; border: 0; min-width: 0; color: inherit; padding: 2px 0; }
-.todo-row .todo-text:focus { border-bottom: 1px solid var(--accent); outline: none; }
+.todo-row .todo-text:focus { border-bottom: 1px solid var(--accent); outline: 2px solid transparent; }
 .todo-row.done .todo-text { text-decoration: line-through; color: var(--faint); }
 .todo-actions { display: flex; gap: 2px; }
 .mini-btn { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; color: var(--faint); }
@@ -1272,6 +1289,10 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
   background: color-mix(in srgb, var(--tile-color, #1a56c4) 18%, rgba(255, 255, 255, 0.88));
   border: 1px solid color-mix(in srgb, var(--tile-color, #1a56c4) 38%, rgba(17, 20, 24, 0.16));
 }
+:root[data-theme="light"] .grid[data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add) .dial-tile .letter {
+  background: none;
+  border: 0;
+}
 :root[data-theme="light"] .dial-folder .mini { background: rgba(17, 20, 24, 0.08); }
 :root[data-theme="light"] .dial-folder .mini { color: var(--fg); }
 :root[data-theme="light"] .dial-folder .mini.mini-empty { background: rgba(17, 20, 24, 0.04); }
@@ -1482,12 +1503,15 @@ body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
   font-weight: 600;
 }
 .todo-date-inline {
-  width: 28px;
+  width: auto;
+  min-width: 112px;
   height: 26px;
-  padding: 0;
-  border: 0;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
   background: transparent;
-  color: var(--faint);
+  color: var(--muted);
+  font-size: 11px;
   cursor: pointer;
 }
 .todo-row.dragging { opacity: 0.4; }

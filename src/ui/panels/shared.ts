@@ -15,19 +15,18 @@ export function panelRow(
   iconSrc?: string | null,
   trailing?: HTMLElement,
 ): HTMLElement {
-  const btn = el('button', { class: 'list-row', type: 'button', onclick: onClick });
+  const mainBtn = el('button', { class: 'list-row-btn', type: 'button', onclick: onClick });
   if (iconSrc) {
     const img = el('img', { class: 'row-icon', src: iconSrc, alt: '', decoding: 'async' });
     img.addEventListener('error', () => img.remove());
-    btn.append(img);
+    mainBtn.append(img);
   } else {
-    btn.append(el('span', { class: 'row-icon', style: 'background:rgba(255,255,255,.08);border-radius:50%' }));
+    mainBtn.append(el('span', { class: 'row-icon', style: 'background:rgba(255,255,255,.08);border-radius:50%' }));
   }
-  btn.append(
+  mainBtn.append(
     el('span', { class: 'row-main' },
       el('span', { class: 'row-title', text: title }),
       sub ? el('span', { class: 'row-sub', text: sub }) : null),
   );
-  if (trailing) btn.append(trailing);
-  return btn;
+  return el('div', { class: 'list-row', role: 'listitem' }, mainBtn, trailing ?? null);
 }

@@ -35,10 +35,16 @@ export const GRADIENTS: GradientDef[] = [
   { id: 'graphite', name: 'Graphite', css: 'linear-gradient(135deg,#24272b 0%,#0e1013 80%)', avgColor: '#191c1f' },
 ];
 
-export function averageColorForWallpaper(wp: Settings['wallpaper']): string {
+export function averageColorForWallpaper(
+  wp: Settings['wallpaper'],
+  flags?: Pick<Settings, 'dailyWallpaper' | 'randomWallpaper'>,
+): string {
   if (wp.mode === 'color') return wp.color || '#121417';
   if (wp.mode === 'preset') {
-    return (PRESETS.find((p) => p.id === wp.presetId) ?? PRESETS[0]).avgColor;
+    let presetId = wp.presetId;
+    if (flags?.dailyWallpaper) presetId = presetForDate().id;
+    if (flags?.randomWallpaper) presetId = randomPreset().id;
+    return (PRESETS.find((p) => p.id === presetId) ?? PRESETS[0]).avgColor;
   }
   if (wp.mode === 'gradient') {
     return (GRADIENTS.find((g) => g.id === wp.gradientId) ?? GRADIENTS[0]).avgColor;
@@ -98,6 +104,19 @@ export function randomPreset(): Preset {
 }
 
 let objectUrlCache: Map<string, string> = new Map();
+let wallpaperApplySeq = 0;
+
+export function revokeWallpaperUrl(key: string): void {
+  const url = objectUrlCache.get(key);
+  if (url) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      /* ignore */
+    }
+    objectUrlCache.delete(key);
+  }
+}
 
 export function resolveSyncWallpaper(settings: Settings): { image?: string; color?: string } | null {
   const wp = settings.wallpaper;
@@ -149,13 +168,14 @@ export async function resolveWallpaperBackground(
 }
 
 export async function applyWallpaper(settings: Settings, adapter: StorageAdapter): Promise<void> {
+  const seq = ++wallpaperApplySeq;
   const root = document.getElementById('wallpaper');
   if (!root) return;
   const layer = root.querySelector<HTMLElement>('.wp-layer');
   const dim = root.querySelector<HTMLElement>('.wp-dim');
   if (!layer || !dim) return;
   // First paint uses the stored average colour synchronously before any IndexedDB blob resolves.
-  const avgColor = averageColorForWallpaper(settings.wallpaper);
+  const avgColor = averageColorForWallpaper(settings.wallpaper, settings);
   root.dataset.wallpaperMode = settings.wallpaper.mode;
   root.style.backgroundColor = avgColor;
   layer.style.backgroundColor = avgColor;
@@ -176,7 +196,9 @@ export async function applyWallpaper(settings: Settings, adapter: StorageAdapter
   // Defer IndexedDB wallpaper blob read off frame 1 so it never blocks dials
   // or contends with the authoritative chrome.storage.local read.
   await new Promise((r) => setTimeout(r, 0));
+  if (seq !== wallpaperApplySeq) return;
   const resolved = await resolveWallpaperBackground(settings, adapter);
+  if (seq !== wallpaperApplySeq) return;
   const flatColor = !resolved.image;
   root.dataset.wallpaperFlat = String(flatColor);
   layer.style.backgroundImage = flatColor ? 'none' : (resolved.image as string);
@@ -186,21 +208,25 @@ export async function applyWallpaper(settings: Settings, adapter: StorageAdapter
 
 export async function compressImage(file: File): Promise<Blob> {
   const bitmap = await createImageBitmap(file);
-  const maxW = 1920;
-  const scale = Math.min(1, maxW / bitmap.width);
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas not available');
-  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  return new Promise((resolve, reject) => {
-    canvas.toBlob(
-      (blob) => (blob ? resolve(blob) : reject(new Error('Could not compress image'))),
-      'image/jpeg',
-      0.82,
-    );
-  });
+  try {
+    const maxW = 1920;
+    const scale = Math.min(1, maxW / bitmap.width);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas not available');
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (blob) => (blob ? resolve(blob) : reject(new Error('Could not compress image'))),
+        'image/jpeg',
+        0.82,
+      );
+    });
+  } finally {
+    bitmap.close?.();
+  }
 }
 
 function encodeSquareWithinCap(
@@ -236,11 +262,15 @@ function encodeSquareWithinCap(
 
 export async function compressIcon(file: File): Promise<string> {
   const bitmap = await createImageBitmap(file);
-  const encoded = encodeSquareWithinCap(bitmap, bitmap.width, bitmap.height, MAX_ICON_DIMENSION);
-  if (encoded.length > MAX_ICON_DATA_URL_CHARS) {
-    throw new Error('Could not shrink this icon under the size limit.');
+  try {
+    const encoded = encodeSquareWithinCap(bitmap, bitmap.width, bitmap.height, MAX_ICON_DIMENSION);
+    if (encoded.length > MAX_ICON_DATA_URL_CHARS) {
+      throw new Error('Could not shrink this icon under the size limit.');
+    }
+    return encoded;
+  } finally {
+    bitmap.close?.();
   }
-  return encoded;
 }
 
 const ICON_RESIZE_TARGET = MAX_ICON_DIMENSION;

@@ -1,5 +1,6 @@
 import type { Dial, Doc, Folder, Note, Todo, TombstoneKind } from '../types';
 import { letterColor } from './defaults';
+import { isValidDueDate } from './todos';
 
 export const TOMBSTONE_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 export const TOMBSTONE_MAX_COUNT = 500;
@@ -33,12 +34,17 @@ export function removeTombstone(doc: Doc, kind: TombstoneKind, id: string): void
 
 export function normalizeUrl(input: string): string | null {
   const trimmed = input.trim();
-  if (!trimmed) return null;
-  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  const hasExplicitHttp = /^https?:\/\//i.test(trimmed);
+  if (!hasExplicitHttp && /^[a-z][a-z0-9+.-]*:(?!\d+(?:\/|$))/i.test(trimmed)) return null;
+  const withScheme = hasExplicitHttp ? trimmed : `https://${trimmed}`;
   try {
     const url = new URL(withScheme);
-    if (!['http:', 'https:'].includes(url.protocol)) return null;
-    if (!url.hostname.includes('.')) return null;
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    if (!url.hostname) return null;
+    if (!hasExplicitHttp && !url.hostname.includes('.') && url.hostname !== 'localhost' && !url.hostname.startsWith('[')) {
+      return null;
+    }
     return url.toString();
   } catch {
     return null;
@@ -197,7 +203,7 @@ export function addTodo(doc: Doc, text: string, dueDate?: string | null): Todo |
     position: doc.todos.length,
     createdAt: now,
     updatedAt: now,
-    dueDate: dueDate && /^\d{4}-\d{2}-\d{2}$/.test(dueDate) ? dueDate : null,
+    dueDate: isValidDueDate(dueDate) ? dueDate : null,
   };
   doc.todos.push(todo);
   return todo;

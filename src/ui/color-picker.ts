@@ -482,9 +482,14 @@ export function createColorPickerControl(opts: ColorPickerOpts): HTMLElement {
       if (closed) return;
       const finalHex = currentHex;
       cleanup();
-      saved = finalHex;
       swatchBtn.style.background = finalHex;
-      await opts.onCommit(finalHex);
+      try {
+        await opts.onCommit(finalHex);
+        saved = finalHex;
+      } catch {
+        swatchBtn.style.background = saved;
+        opts.onRevert();
+      }
       focusTrigger();
     };
 

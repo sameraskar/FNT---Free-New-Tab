@@ -35,7 +35,7 @@ export function showRecoveryScreen(opts: RecoveryOptions): void {
     if (!copyInHand) {
       copyInHand = await opts.onDownload();
       if (!copyInHand) {
-        status.textContent = 'No copy of your data could be made, so Start fresh stays paused. Try again, or use Try again later.';
+        status.textContent = 'No copy of your data could be made, so Start fresh stays paused. Reload this tab or try again later.';
         return;
       }
     }

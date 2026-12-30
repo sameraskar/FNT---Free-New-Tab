@@ -43,8 +43,8 @@ export function matchEnginePrefix(
   requireTrailingSpace = true,
 ): { engine: SearchEngine; remainder: string } | null {
   const m = requireTrailingSpace
-    ? input.match(/^([a-z0-9]+)\s+(.*)$/i)
-    : input.match(/^([a-z0-9]+)(?:\s+(.*))?$/i);
+    ? input.match(/^!([a-z0-9]+)\s+(.*)$/i)
+    : input.match(/^!([a-z0-9]+)(?:\s+(.*))?$/i);
   if (!m) return null;
   const token = m[1].toLowerCase();
   const remainder = m[2] ?? '';

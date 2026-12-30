@@ -97,7 +97,27 @@ export function createSearch(
     menu.style.left = `${Math.min(rect.left, window.innerWidth - 210)}px`;
     menu.style.top = `${rect.bottom + 8}px`;
     menu.style.position = 'fixed';
-    menu.querySelector<HTMLButtonElement>('button')?.focus();
+    const selected = menu.querySelector<HTMLButtonElement>('button[aria-selected="true"]');
+    (selected ?? menu.querySelector<HTMLButtonElement>('button'))?.focus();
+  });
+
+  menu.addEventListener('keydown', (e) => {
+    const items = [...menu.querySelectorAll<HTMLButtonElement>('button')];
+    if (items.length === 0) return;
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      items[(idx + 1) % items.length].focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(idx - 1 + items.length) % items.length].focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      items[0].focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      items[items.length - 1].focus();
+    }
   });
 
   searchDocClose = (target) => {
@@ -122,16 +142,10 @@ export function createSearch(
   });
 
   input.addEventListener('keydown', (e) => {
-    if (e.key !== 'Tab' || input.value.length === 0) return;
+    if (!e.altKey || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
     e.preventDefault();
-    const matched = matchEnginePrefix(input.value, getSettings().customEngines, false);
-    if (matched) {
-      onEngineChange(matched.engine.id);
-      input.value = matched.remainder;
-      toast(`Search engine: ${matched.engine.name}`);
-      return;
-    }
-    const next = cycleEngine(getSettings().searchEngineId, getSettings().customEngines, e.shiftKey ? -1 : 1);
+    const delta: 1 | -1 = e.key === 'ArrowDown' ? 1 : -1;
+    const next = cycleEngine(getSettings().searchEngineId, getSettings().customEngines, delta);
     onEngineChange(next.id);
     toast(`Search engine: ${next.name}`);
   });

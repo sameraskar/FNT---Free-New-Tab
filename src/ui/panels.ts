@@ -115,7 +115,7 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
     }
   }
 
-  const panel = el('section', { class: 'panel', 'aria-label': 'Panel', 'aria-hidden': 'true' });
+  const panel = el('section', { class: 'panel', 'aria-label': 'Panel', 'aria-hidden': 'true', inert: true });
   const head = el('div', { class: 'panel-head' });
   const titleEl = el('h2', {});
   const closeBtn = el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close panel', onclick: () => close() }, icon('close'));
@@ -126,6 +126,8 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
 
   const buttons = new Map<PanelKind, HTMLElement>();
   let lastTrigger: HTMLElement | null = null;
+  let lastTriggerKind: PanelKind | null = null;
+  let panelRenderSeq = 0;
   const renderRail = () => {
     rail.replaceChildren();
     for (const kind of order) {
@@ -137,6 +139,7 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
         'aria-current': String(active === kind),
         onclick: (e: Event) => {
           lastTrigger = e.currentTarget as HTMLElement;
+          lastTriggerKind = kind;
           if (active === kind) close();
           else open(kind);
         },
@@ -162,11 +165,22 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
 
   function close() {
     const hadFocus = panel.contains(document.activeElement);
+    const prevKind = active ?? lastTriggerKind;
     active = null;
+    panelRenderSeq += 1;
     panel.classList.remove('open');
     panel.setAttribute('aria-hidden', 'true');
+    panel.toggleAttribute('inert', true);
     renderRail();
-    if (hadFocus && lastTrigger?.isConnected) lastTrigger.focus();
+    if (hadFocus) {
+      if (mode === 'auto' && !hovering && summon.isConnected) {
+        summon.focus({ preventScroll: true });
+      } else {
+        const target = (prevKind ? buttons.get(prevKind) : null) ?? (lastTrigger?.isConnected ? lastTrigger : null);
+        if (target?.isConnected && !rail.hasAttribute('inert')) target.focus();
+        else if (summon.isConnected) summon.focus();
+      }
+    }
     if (!hovering) scheduleHide();
   }
 
@@ -178,20 +192,25 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
       return;
     }
     active = kind;
+    lastTriggerKind = kind;
     panel.classList.add('open');
     panel.setAttribute('aria-hidden', 'false');
+    panel.toggleAttribute('inert', false);
     void renderPanel(kind);
     renderRail();
     buttons.get(kind)?.setAttribute('aria-current', 'true');
     closeBtn.focus();
   }
 
-  async function gate(perm: PermName, reason: string): Promise<boolean> {
+  async function gate(perm: PermName, reason: string, seq: number): Promise<boolean> {
     if (!api?.permissions) {
-      body.replaceChildren(el('p', { class: 'panel-empty', text: 'This browser does not expose a permissions API, so this panel cannot be opened here.' }));
+      if (seq === panelRenderSeq) {
+        body.replaceChildren(el('p', { class: 'panel-empty', text: 'This browser does not expose a permissions API, so this panel cannot be opened here.' }));
+      }
       return false;
     }
     if (await hasPermission(perm)) return true;
+    if (seq !== panelRenderSeq) return false;
     const panelKind = (Object.keys(PANEL_META) as Array<keyof typeof PANEL_META>).find(
       (k) => PANEL_META[k].perm === perm,
     );
@@ -204,6 +223,10 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
       allowed.addEventListener('click', async () => {
         const { requestPermission } = await import('../platform/index');
         const granted = await requestPermission(perm);
+        if (seq !== panelRenderSeq || active !== panelKind) {
+          resolve(false);
+          return;
+        }
         if (granted && panelKind) {
           active = panelKind;
           void renderPanel(panelKind);
@@ -218,44 +241,56 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
   }
 
   async function renderPanel(kind: Exclude<PanelKind, 'weather'>) {
+    const seq = ++panelRenderSeq;
     const meta = PANEL_META[kind];
     titleEl.textContent = meta.title;
     body.replaceChildren(el('p', { class: 'panel-empty', text: 'Loading...' }));
     if (meta.perm) {
       const granted = await hasPermission(meta.perm);
+      if (seq !== panelRenderSeq || active !== kind) return;
       if (!granted) {
-        await gate(meta.perm, meta.reason ?? 'This panel needs permission.');
+        await gate(meta.perm, meta.reason ?? 'This panel needs permission.', seq);
         return;
       }
     }
+    if (seq !== panelRenderSeq || active !== kind) return;
     const rCtx = {
       getDoc: ctx.getDoc,
       mutate: ctx.mutate,
       body,
-      rerender: () => void renderPanel(kind),
+      rerender: () => {
+        if (active === kind) void renderPanel(kind);
+      },
     };
     try {
       // Lazy-load each panel module only when the user opens that panel.
       if (kind === 'bookmarks') {
         const { renderBookmarksPanel } = await import('./panels/bookmarks');
+        if (seq !== panelRenderSeq || active !== kind) return;
         await renderBookmarksPanel(rCtx);
       } else if (kind === 'history') {
         const { renderHistoryPanel } = await import('./panels/history');
+        if (seq !== panelRenderSeq || active !== kind) return;
         await renderHistoryPanel(rCtx);
       } else if (kind === 'topsites') {
         const { renderTopSitesPanel } = await import('./panels/topsites');
+        if (seq !== panelRenderSeq || active !== kind) return;
         await renderTopSitesPanel(rCtx);
       } else if (kind === 'apps') {
         const { renderAppsPanel } = await import('./panels/apps');
+        if (seq !== panelRenderSeq || active !== kind) return;
         await renderAppsPanel(rCtx);
       } else if (kind === 'todos') {
         const { renderTodosPanel } = await import('./panels/todos');
+        if (seq !== panelRenderSeq || active !== kind) return;
         renderTodosPanel(rCtx);
       } else if (kind === 'notes') {
         const { renderNotesPanel } = await import('./panels/notes');
+        if (seq !== panelRenderSeq || active !== kind) return;
         renderNotesPanel(rCtx);
       }
     } catch (err) {
+      if (seq !== panelRenderSeq || active !== kind) return;
       body.replaceChildren(
         el('div', { class: 'permission-gate', role: 'alert' },
           el('p', { text: `Could not load this panel: ${(err as Error).message}` }),
@@ -305,12 +340,23 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
   };
   bindRailDoc();
 
+  const refresh = () => {
+    renderRail();
+    if (active === 'todos' || active === 'notes') {
+      const focused = document.activeElement;
+      const typingInsidePanel = focused instanceof HTMLElement
+        && panel.contains(focused)
+        && (focused.tagName === 'INPUT' || focused.tagName === 'TEXTAREA');
+      if (!typingInsidePanel) void renderPanel(active);
+    }
+  };
+
   renderRail();
   applyMode();
 
   return {
     element: rail,
-    refresh: renderRail,
+    refresh,
     applyMode,
     open,
     close,

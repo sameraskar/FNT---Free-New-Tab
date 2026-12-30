@@ -54,7 +54,8 @@ export function originPatternFor(rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-    return `${parsed.origin}/*`;
+    if (!parsed.hostname) return null;
+    return `${parsed.protocol}//${parsed.hostname}/*`;
   } catch {
     return null;
   }

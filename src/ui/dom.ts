@@ -87,6 +87,7 @@ export function toast(message: string): void {
     node.classList.remove('toast-undo');
     activeUndo = null;
   }, 2600);
+  (toastTimer as unknown as { unref?: () => void }).unref?.();
 }
 
 /**
@@ -138,6 +139,7 @@ export function showUndoToast(
   node.classList.add('toast-undo', 'show');
   node.replaceChildren(el('span', { class: 'toast-msg', text: message }), btn);
   toastTimer = setTimeout(dismiss, durationMs);
+  (toastTimer as unknown as { unref?: () => void }).unref?.();
   return { dismiss };
 }
 
@@ -163,11 +165,19 @@ export function showConflictError(): void {
 export function trapFocus(container: HTMLElement): () => void {
   const selector =
     'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  const isVisibleFocusable = (n: HTMLElement): boolean => {
+    if (n === document.activeElement) return true;
+    if (n.closest('[hidden], [inert]')) return false;
+    if (typeof getComputedStyle === 'function') {
+      const style = getComputedStyle(n);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      if (style.position === 'fixed') return true;
+    }
+    return n.offsetParent !== null || typeof getComputedStyle === 'function';
+  };
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== 'Tab') return;
-    const nodes = Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(
-      (n) => n.offsetParent !== null || n === document.activeElement,
-    );
+    const nodes = Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(isVisibleFocusable);
     if (nodes.length === 0) return;
     const first = nodes[0];
     const last = nodes[nodes.length - 1];
@@ -188,15 +198,30 @@ export function trapFocus(container: HTMLElement): () => void {
  * opened from a dialog (a confirm over the settings), one key press must not
  * tear down the whole stack.
  */
-const dialogStacks = new WeakMap<Document, Array<() => void>>();
+const dialogStacks = new WeakMap<Document, Array<{ close: () => void; root: HTMLElement }>>();
 
 /** One stack per document: two pages in one process never share a dialog stack. */
-function dialogStack(): Array<() => void> {
-  const existing = dialogStacks.get(document);
-  if (existing) return existing;
-  const created: Array<() => void> = [];
-  dialogStacks.set(document, created);
-  return created;
+function dialogStack(): Array<{ close: () => void; root: HTMLElement }> {
+  let stack = dialogStacks.get(document);
+  if (!stack) {
+    stack = [];
+    dialogStacks.set(document, stack);
+  }
+  for (let i = stack.length - 1; i >= 0; i -= 1) {
+    if (!stack[i].root.isConnected) {
+      const [stale] = stack.splice(i, 1);
+      stale.close();
+    }
+  }
+  return stack;
+}
+
+export function closeAllDialogs(): void {
+  const stack = dialogStacks.get(document);
+  if (!stack) return;
+  while (stack.length > 0) {
+    stack[stack.length - 1].close();
+  }
 }
 
 export interface DialogOptions {
@@ -235,13 +260,16 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
   let release: (() => void) | null = null;
   let onKey: (e: KeyboardEvent) => void = () => undefined;
 
+  const entry = { close: () => undefined as void, root: scrim };
   /** The single teardown every close path runs: listener, trap, focus, onClose once. */
   const close = () => {
     if (closed) return;
     closed = true;
-    const stack = dialogStack();
-    const stackIndex = stack.indexOf(close);
-    if (stackIndex >= 0) stack.splice(stackIndex, 1);
+    const stack = dialogStacks.get(document);
+    if (stack) {
+      const stackIndex = stack.indexOf(entry);
+      if (stackIndex >= 0) stack.splice(stackIndex, 1);
+    }
     document.removeEventListener('keydown', onKey);
     release?.();
     release = null;
@@ -249,16 +277,16 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
     opts.onClose?.();
     previous?.focus();
   };
+  entry.close = close;
   onKey = (e: KeyboardEvent) => {
     if (e.key !== 'Escape') return;
     // Only the dialog on top answers: each open dialog has its own listener, and
     // a lower one must survive an Escape meant for the one above it.
     const stack = dialogStack();
-    if (stack.length === 0 || stack[stack.length - 1] !== close) return;
+    if (stack.length === 0 || stack[stack.length - 1] !== entry) return;
     e.preventDefault();
     close();
   };
-  dialogStack().push(close);
 
   const actions = el('div', { class: 'dialog-actions' });
   if (opts.actions?.length) {
@@ -268,8 +296,12 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
         type: 'button',
         text: action.label,
         onclick: async () => {
-          const result = await action.onClick();
-          if (result !== false) close();
+          try {
+            const result = await action.onClick();
+            if (result !== false) close();
+          } catch {
+            // Keep the dialog open when an action rejects; caller reports the error.
+          }
         },
       });
       actions.append(btn);
@@ -280,6 +312,7 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
   dialog.append(actions);
   scrim.append(dialog);
   document.body.append(scrim);
+  dialogStack().push(entry);
   release = trapFocus(dialog);
   document.addEventListener('keydown', onKey);
   scrim.addEventListener('click', (e) => {

@@ -18,8 +18,10 @@ import {
   loadAuthoritative,
   preserveUnreadableDocument,
   readPreservedDocument,
+  recoveryFileText,
   UnreadableDocumentError,
 } from './data/authoritative';
+export { recoveryFileText };
 import { clearBootSnapshot, readBootSnapshot, writeBootSnapshot } from './data/snapshot';
 import {
   bootLog,
@@ -33,16 +35,14 @@ import {
 import { createSearch } from './ui/search';
 import { clearSkeleton, faviconHints, openDialEditor, primeFaviconHints, refreshDialTiles, renderGrid, renderSkeleton, dialTile } from './ui/grid';
 import type { RailHandle } from './ui/panels';
-import { applyWallpaper, compressImage, computeAverageColor, iconThumbFrom, resizeIconDataUrl, selectRotatedWallpaperKey } from './ui/wallpaper';
+import { applyWallpaper, compressImage, computeAverageColor, iconThumbFrom, resizeIconDataUrl, revokeWallpaperUrl, selectRotatedWallpaperKey } from './ui/wallpaper';
 import { MAX_ICON_DATA_URL_CHARS, enforceIconCap } from './data/icon-cap';
 import { resolveTheme } from './data/theme';
-import { validateDoc } from './data/doc';
 import { downloadText, notifyBackground, openUrl } from './platform/index';
-import { confirmDialog, el, icon, isDialogOpen, isOverlayOpen, openDialog, showUndoToast } from './ui/dom';
+import { closeAllDialogs, confirmDialog, el, icon, isDialogOpen, isOverlayOpen, openDialog, showUndoToast } from './ui/dom';
 
 type SyncCoordinator = ReturnType<typeof import('./sync/coordinator').createSyncCoordinator>;
 type ShortcutsModule = typeof import('./ui/shortcuts');
-let shortcutsMod: ShortcutsModule | null = null;
 let syncCoordinator: SyncCoordinator | null = null;
 let syncCoordinatorPromise: Promise<SyncCoordinator> | null = null;
 
@@ -320,6 +320,7 @@ function openFolderOverlay(folder: Folder): void {
     const grid = el('div', { class: 'grid' });
     grid.dataset.dialStyle = doc.settings.dialStyle ?? 'icon';
     grid.dataset.hoverGlow = doc.settings.hoverGlow === false ? 'off' : 'on';
+    grid.classList.toggle('no-labels', doc.settings.showLabels === false);
     scrim.setAttribute('aria-label', `Folder ${live.title}`);
     const title = el('h2', { style: 'margin:0 0 16px;font-size:18px;font-weight:600', text: live.title });
     const closeBtn = el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close folder', onclick: () => close() }, icon('close'));
@@ -396,7 +397,7 @@ function openFolderOverlay(folder: Folder): void {
     for (const dial of children) {
       const node = el('a', { class: 'dial', href: dial.url, draggable: 'true', 'data-id': dial.id, 'data-dial-id': dial.id, 'aria-label': `${dial.title}: ${dial.url}` });
       node.append(dialTile(dial, doc.settings.dialStyle ?? 'icon'));
-      node.append(el('span', { class: 'dial-label', text: dial.title }));
+      if (doc.settings.showLabels !== false) node.append(el('span', { class: 'dial-label', text: dial.title }));
       node.addEventListener('click', (e) => {
         if (e.metaKey || e.ctrlKey) { e.preventDefault(); openUrl(dial.url); }
         else close();
@@ -445,6 +446,7 @@ function openFolderOverlay(folder: Folder): void {
       return;
     }
     if (e.key !== 'Tab') return;
+    if (isDialogOpen()) return;
     // Trap Tab inside the open context menu first so keyboard users stay inside it.
     if (menu) {
       const menuBtns = [...menu.querySelectorAll<HTMLElement>('button:not([disabled])')];
@@ -501,7 +503,7 @@ function buildShell(): void {
     'aria-pressed': 'false',
     title: 'Focus mode (F)',
     onclick: () => {
-      void mutate((d) => { d.settings.focusMode = !d.settings.focusMode; });
+      void mutate((d) => { d.settings.focusMode = !d.settings.focusMode; }).catch(() => undefined);
     },
   }, icon('focus'));
   const topbar = el('header', { class: 'topbar' },
@@ -568,7 +570,11 @@ function openSettingsPanel(): void {
       if (typeof createImageBitmap === 'function') {
         try {
           const bitmap = await createImageBitmap(blob);
-          avgColor = computeAverageColor(bitmap);
+          try {
+            avgColor = computeAverageColor(bitmap);
+          } finally {
+            bitmap.close?.();
+          }
         } catch {
           avgColor = '#121417';
         }
@@ -582,13 +588,21 @@ function openSettingsPanel(): void {
         await mutate((d) => {
           const wp = d.settings.wallpaper;
           const pool = [...new Set([...(wp.storedKeys ?? []), key])].slice(-12);
-          const avgMap = { ...(wp.storedAvgColors ?? {}), [key]: avgColor };
+          const poolSet = new Set(pool);
+          const prevAvg = wp.storedAvgColors ?? {};
+          const avgMap: Record<string, string> = {};
+          for (const k of Object.keys(prevAvg)) {
+            if (poolSet.has(k)) avgMap[k] = prevAvg[k];
+          }
+          avgMap[key] = avgColor;
           wp.storedKeys = pool;
           wp.storedAvgColors = avgMap;
           wp.mode = 'image';
           wp.imageKey = key;
           wp.avgColor = avgColor;
           wp.lastRotatedAt = Date.now();
+          d.settings.dailyWallpaper = false;
+          d.settings.randomWallpaper = false;
           d.wallpaperMeta = { updatedAt: new Date().toISOString() };
         });
       } catch (err) {
@@ -612,6 +626,7 @@ function openSettingsPanel(): void {
           wp.avgColor = wp.imageKey ? wp.storedAvgColors?.[wp.imageKey] ?? '#121417' : '#161c24';
         }
       });
+      revokeWallpaperUrl(key);
       await adapter.deleteBlob(key).catch(() => undefined);
       rerender();
     },
@@ -921,20 +936,6 @@ function reportLoadNotice(notice: SanitizeNotice): void {
   })();
 }
 
-/**
- * A kept copy that is still a schema 1 document (for example the snapshot
- * fallback) is wrapped in the usual backup envelope, so Settings > Import can
- * restore it. Anything else is written as plain JSON. Exported for tests.
- */
-export async function recoveryFileText(raw: unknown): Promise<string> {
-  const checked = validateDoc(raw);
-  if (checked.ok && checked.doc) {
-    const { exportDoc } = await import('./data/backup');
-    return exportDoc(checked.doc);
-  }
-  return JSON.stringify(raw, null, 2);
-}
-
 /** Hands the user a copy of the saved data as a JSON file: the kept copy when
  * there is one, the last boot snapshot when preservation failed. Resolves true
  * only when a file was written, because Start fresh waits for that.
@@ -984,6 +985,8 @@ export async function boot(): Promise<void> {
   // one external write never reaches two stores.
   startBootTiming();
   store?.dispose();
+  closeAllDialogs();
+  rail = null;
   buildShell();
   const gridEl = document.getElementById('grid')!;
   const snapshot = readBootSnapshot();
@@ -1154,7 +1157,7 @@ export async function boot(): Promise<void> {
     });
 
     bindSystemThemeListener();
-    bindGlobalShortcuts();
+    void import('./ui/shortcuts').then((mod) => bindGlobalShortcuts(mod));
     void ensureSyncCoordinator().catch(() => undefined);
     checkWallpaperRotation();
     startRotationTimer();
@@ -1197,45 +1200,35 @@ function startRotationTimer(): void {
 
 // The shortcut listener is bound once per document; a retried boot reuses it.
 let shortcutsBoundOn: Document | null = null;
-function bindGlobalShortcuts(): void {
+function bindGlobalShortcuts(mod: ShortcutsModule): void {
   if (shortcutsBoundOn === document) return;
   shortcutsBoundOn = document;
-  if (!shortcutsMod) {
-    void import('./ui/shortcuts').then((mod) => { shortcutsMod = mod; });
-  }
   document.addEventListener('keydown', (e) => {
-    const run = (mod: ShortcutsModule) => {
-      // Shortcuts never fire while typing in inputs, notes, dialogs, overlays or open panels.
-      if (mod.shouldIgnorePageShortcut(e.target, isDialogOpen(), isOverlayOpen())) return;
-      if (e.key === '/') {
+    // Shortcuts never fire while typing in inputs, notes, dialogs, overlays, menus or open panels.
+    if (mod.shouldIgnorePageShortcut(e.target, isDialogOpen(), isOverlayOpen())) return;
+    if (e.key === '/') {
+      e.preventDefault();
+      search?.focus();
+    } else if (e.key.toLowerCase() === 'n' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (store.get().settings.focusMode) return;
+      e.preventDefault();
+      gridCtx.addDial();
+    } else if (e.key.toLowerCase() === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      void mutate((d) => { d.settings.focusMode = !d.settings.focusMode; }).catch(() => undefined);
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      const tiles = Array.from(document.querySelectorAll<HTMLElement>('#grid .dial'));
+      if (tiles.length === 0) return;
+      const active = document.activeElement as HTMLElement | null;
+      const current = active ? tiles.indexOf(active) : -1;
+      if (current < 0 && active && active !== document.body && active !== document.documentElement) return;
+      const cols = Math.max(1, store.get().settings.columns || 6);
+      const next = mod.nextGridIndex(current, tiles.length, cols, e.key);
+      if (next >= 0 && tiles[next]) {
         e.preventDefault();
-        search?.focus();
-      } else if (e.key.toLowerCase() === 'n' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        e.preventDefault();
-        gridCtx.addDial();
-      } else if (e.key.toLowerCase() === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        e.preventDefault();
-        void mutate((d) => { d.settings.focusMode = !d.settings.focusMode; });
-      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-        const tiles = Array.from(document.querySelectorAll<HTMLElement>('#grid .dial'));
-        if (tiles.length === 0) return;
-        const current = tiles.indexOf(document.activeElement as HTMLElement);
-        const cols = Math.max(1, store.get().settings.columns || 6);
-        const next = mod.nextGridIndex(current, tiles.length, cols, e.key);
-        if (next >= 0 && tiles[next]) {
-          e.preventDefault();
-          tiles[next].focus();
-        }
+        tiles[next].focus();
       }
-    };
-    if (shortcutsMod) {
-      run(shortcutsMod);
-      return;
     }
-    void import('./ui/shortcuts').then((mod) => {
-      shortcutsMod = mod;
-      run(mod);
-    });
   });
 }
 

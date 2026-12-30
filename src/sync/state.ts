@@ -43,6 +43,7 @@ const memStore = new Map<string, unknown>();
 const memSessionStore = new Map<string, unknown>();
 let sessionKey: SyncKeyMaterial | null = null;
 let sessionKeyEpoch = 0;
+let keepingSessionKeyInMemory = false;
 let cachedSyncEnabled = false;
 const boundOnChanged = new WeakSet<object>();
 
@@ -59,12 +60,14 @@ function ensureStorageListener(): void {
     if (area === 'session' && SYNC_KEY_STORAGE_KEY in changes) {
       const raw = changes[SYNC_KEY_STORAGE_KEY]?.newValue;
       sessionKey = isValidKeyMaterial(raw) ? { ...raw } : null;
+      keepingSessionKeyInMemory = false;
     }
     if (area === 'local' && SYNC_KEY_STORAGE_KEY in changes) {
       const raw = changes[SYNC_KEY_STORAGE_KEY]?.newValue;
       if (isValidKeyMaterial(raw)) {
         sessionKey = { ...raw };
-      } else if (!getExtSessionStorage()) {
+        keepingSessionKeyInMemory = false;
+      } else if (!getExtSessionStorage() && !keepingSessionKeyInMemory) {
         sessionKey = null;
       }
     }
@@ -74,6 +77,7 @@ function ensureStorageListener(): void {
         sessionKeyEpoch = nextEpoch;
         // Another tab updated or forgot the key: drop cached memory key immediately.
         sessionKey = null;
+        keepingSessionKeyInMemory = false;
       }
     }
   });
@@ -91,6 +95,7 @@ export function setSyncEnabledCache(enabled: boolean): void {
 export function resetInMemorySessionKey(): void {
   sessionKey = null;
   sessionKeyEpoch = 0;
+  keepingSessionKeyInMemory = false;
 }
 
 function toFriendlyStorageError(err: unknown, fallback: string): Error {
@@ -295,8 +300,10 @@ async function bumpKeyEpoch(): Promise<number> {
  */
 export async function persistSyncKeyPreference(key: SyncKeyMaterial | null, remember: boolean): Promise<void> {
   ensureStorageListener();
-  sessionKey = key ? { ...key } : null;
   const sess = getExtSessionStorage();
+  const keepInMem = Boolean(key && !remember && !sess);
+  keepingSessionKeyInMemory = keepInMem;
+  sessionKey = key ? { ...key } : null;
   if (key) {
     if (sess) {
       try {
@@ -337,6 +344,7 @@ export async function persistSyncKeyPreference(key: SyncKeyMaterial | null, reme
 
 export async function clearRememberedSyncKey(): Promise<void> {
   ensureStorageListener();
+  keepingSessionKeyInMemory = false;
   sessionKey = null;
   memSessionStore.delete(SYNC_KEY_STORAGE_KEY);
   const sess = getExtSessionStorage();

@@ -118,7 +118,7 @@ export async function importCollectionAsFolder(
       iconType: iconData ? 'upload' : 'favicon',
       iconData,
       iconSource: iconData ? 'backup' : undefined,
-      color: letterColor(item.title),
+      color: item.color ?? letterColor(item.title),
       createdAt: now,
       updatedAt: now,
     });

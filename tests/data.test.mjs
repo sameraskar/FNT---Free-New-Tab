@@ -86,7 +86,7 @@ test('URL normalisation rejects junk and keeps http(s)', () => {
   assert.equal(normalizeUrl('  https://a.example/path '), 'https://a.example/path');
   assert.equal(normalizeUrl('javascript:alert(1)'), null);
   assert.equal(normalizeUrl('not a url'), null);
-  assert.equal(normalizeUrl('http://localhost:3000'), null);
+  assert.equal(normalizeUrl('http://localhost:3000'), 'http://localhost:3000/');
   assert.equal(titleFromUrl('https://www.youtube.com/'), 'Youtube');
 });
 

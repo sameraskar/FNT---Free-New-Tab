@@ -47,7 +47,7 @@ function rgbaToHex(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const m = value.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
   if (!m) return /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : null;
-  const hex = (n: string) => Number(n).toString(16).padStart(2, '0');
+  const hex = (n: string) => clamp(Number(n), 0, 255).toString(16).padStart(2, '0');
   return `#${hex(m[1])}${hex(m[2])}${hex(m[3])}`;
 }
 
@@ -154,7 +154,7 @@ export function parseLegacyBackup(raw: string): LegacyParseResult {
         } else {
           skipped.push({
             group: 'folders',
-            detail: `Folder "${String(item.name ?? '')}" skipped: the sample contains no folder membership format to map safely.`,
+            detail: `Folder "${String(item.name ?? '')}" skipped: empty or unsupported folder format.`,
           });
         }
       } else {
@@ -257,10 +257,11 @@ export function parseLegacyBackup(raw: string): LegacyParseResult {
     'motion follows the operating system reduced-motion setting instead');
   mapSetting('font.size', () => undefined, skipped, settingsApplied, 'no equivalent label-size setting');
   mapSetting('view.scaleMain', () => undefined, skipped, settingsApplied, 'no equivalent zoom setting');
-  mapSetting('notice.gmail', () => undefined, skipped, settingsApplied, 'Gmail unread badge is not built in v1');
+  mapSetting('notice.gmail', () => undefined, skipped, settingsApplied, 'Gmail unread badge is not supported');
   mapSetting('link.bookmark', () => undefined, skipped, settingsApplied,
     'the bookmarks panel always uses the browser bookmarks API');
-  mapSetting('_v1Setting.isAutoSync', () => undefined, skipped, settingsApplied, 'sync is not built in v1');
+  mapSetting('_v1Setting.isAutoSync', () => undefined, skipped, settingsApplied,
+    'legacy auto-sync is not imported; configure optional encrypted sync in Settings instead');
   mapSetting('_v1Setting.tempUnitC', () => {
     settingsPatch.temperatureUnit = v1.tempUnitC === false ? 'f' : 'c';
   }, skipped, settingsApplied);
@@ -273,9 +274,14 @@ export function parseLegacyBackup(raw: string): LegacyParseResult {
       presetId: null,
       gradientId: null,
       color: hex,
+      avgColor: hex,
       imageKey: null,
       blur: clamp(Math.round(Number(wallpaper.blur) || 0), 0, 40),
       dim: clamp(Math.round((Number(wallpaper.opacity) || 0) * 100), 0, 80),
+      storedKeys: [],
+      storedAvgColors: {},
+      rotateIntervalMinutes: 0,
+      lastRotatedAt: null,
     };
     settingsApplied.push('wallpaper.color');
   } else {
@@ -403,8 +409,6 @@ export function applyLegacyImport(
     doc.todos.forEach((t, i) => {
       t.position = i;
     });
-    doc.settings = { ...doc.settings, ...parsed.settingsPatch };
-    doc.settings.dialStyle = 'icon';
   }
 
   // The same validator that guards stored documents runs here, so a legacy
@@ -425,7 +429,7 @@ export function applyLegacyImport(
     todos: Math.max(0, safeDoc.todos.length - baseTodos),
     notes: Math.max(0, safeDoc.notes.length - baseNotes),
     weatherCities: 0,
-    settings: parsed.settingsApplied,
+    settings: mode === 'replace' ? parsed.settingsApplied : [],
     skipped: parsed.skipped,
     duplicatesSkipped,
     pagesFlattened: parsed.pages,

@@ -9,7 +9,7 @@ export const ICON_CONCURRENCY = 4;
 
 export type IconFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
-export type IconFailureReason = 'invalid-url' | 'http' | 'content-type' | 'too-large' | 'timeout' | 'network' | 'empty';
+export type IconFailureReason = 'invalid-url' | 'http' | 'content-type' | 'too-large' | 'cap-exceeded' | 'timeout' | 'network' | 'empty';
 
 export interface IconDownloadOk {
   ok: true;
@@ -112,7 +112,7 @@ export async function downloadIcon(url: string, options: DownloadIconOptions = {
       }
     }
     if (finalDataUrl.length > MAX_ICON_DATA_URL_CHARS) {
-      return { ok: false, reason: 'too-large' };
+      return { ok: false, reason: 'cap-exceeded' };
     }
 
     return { ok: true, dataUrl: finalDataUrl, bytes: bytes.byteLength };
@@ -207,11 +207,11 @@ export function applyLegacyIconsInPlace(
     if (result?.ok) {
       dial.iconType = 'upload';
       dial.iconData = result.dataUrl;
-      // L-01: the old thumbnail belongs to the previous icon. Clearing it lets the
-      // thumbnail migration regenerate one from the new icon.
+      // Clear the previous thumbnail so it regenerates from the new icon.
       delete dial.iconThumb;
       dial.iconSource = 'backup';
       dial.sourceIconUrl = sourceIconUrl;
+      dial.updatedAt = Date.now();
       reportIcons.downloaded += 1;
     } else {
       reportIcons.failed.push(dial.title);
@@ -229,6 +229,8 @@ export function describeIconFailure(reason: IconFailureReason): string {
       return 'not an image';
     case 'too-large':
       return 'larger than 512 KB';
+    case 'cap-exceeded':
+      return 'exceeds the 32 KB icon limit';
     case 'timeout':
       return 'timed out';
     case 'empty':

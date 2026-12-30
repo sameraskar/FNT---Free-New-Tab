@@ -4,12 +4,15 @@ export function shouldIgnorePageShortcut(
   overlayOpen: boolean,
 ): boolean {
   if (dialogOpen || overlayOpen) return true;
+  if (typeof document !== 'undefined') {
+    if (document.querySelector('.ctx-menu, .engine-menu:not([hidden])')) return true;
+  }
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (target.isContentEditable) return true;
   if (target.getAttribute('role') === 'textbox') return true;
-  if (target.closest('.dialog, .folder-panel, .panel.open')) return true;
+  if (target.closest('.dialog, .folder-panel, .panel.open, .ctx-menu, .engine-menu')) return true;
   return false;
 }
 

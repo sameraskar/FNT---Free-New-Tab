@@ -95,14 +95,19 @@ export function isGenericPlaceholder(img: HTMLImageElement): boolean {
     context.drawImage(img, 0, 0);
     const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
     let opaque = 0;
-    let grey = 0;
+    let midGrey = 0;
+    let minLum = 255;
+    let maxLum = 0;
     for (let i = 0; i < data.length; i += 4) {
       const [r, g, b, a] = [data[i], data[i + 1], data[i + 2], data[i + 3]];
       if (a < 24) continue;
       opaque += 1;
-      if (Math.max(r, g, b) - Math.min(r, g, b) <= 12 && r > 60 && r < 210) grey += 1;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (lum < minLum) minLum = lum;
+      if (lum > maxLum) maxLum = lum;
+      if (Math.max(r, g, b) - Math.min(r, g, b) <= 12 && r >= 100 && r <= 190) midGrey += 1;
     }
-    return opaque > 0 && grey / opaque > 0.9;
+    return opaque > 0 && midGrey / opaque > 0.9 && maxLum - minLum <= 35;
   } catch {
     return false;
   }

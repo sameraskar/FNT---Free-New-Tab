@@ -94,3 +94,19 @@ export async function preserveUnreadableDocument(
 export async function readPreservedDocument(adapter: StorageAdapter): Promise<RecoveryRecord | null> {
   return adapter.readPreserved ? adapter.readPreserved() : null;
 }
+
+/**
+ * Formats a preserved raw value for recovery download. Valid or migratable
+ * documents wrap into the standard backup envelope so Settings > Import can
+ * restore them directly; anything else downloads as plain JSON.
+ */
+export async function recoveryFileText(raw: unknown): Promise<string> {
+  const migrated = migrateRawDoc(raw);
+  const candidate = migrated.ok ? migrated.doc : raw;
+  const checked = validateDoc(candidate);
+  if (checked.ok && checked.doc) {
+    const { exportDoc } = await import('./backup');
+    return exportDoc(checked.doc);
+  }
+  return JSON.stringify(raw, null, 2);
+}

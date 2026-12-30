@@ -7,7 +7,7 @@ export function renderNotesPanel(ctx: PanelRendererCtx): void {
   const { body } = ctx;
   const doc = ctx.getDoc();
   const notes = [...doc.notes].sort((a, b) => b.updatedAt - a.updatedAt);
-  const list = el('div', { class: 'list' });
+  const list = el('div', { class: 'list', role: 'list' });
   const newBtn = el('button', { class: 'btn btn-primary', type: 'button', text: 'New note' });
   newBtn.addEventListener('click', async () => {
     let created: Note | null = null;
@@ -69,10 +69,18 @@ function openNote(ctx: PanelRendererCtx, noteId: string): void {
           type: 'button',
           text: 'Delete note',
           onclick: async () => {
-            await flush();
+            if (timer) {
+              clearTimeout(timer);
+              timer = null;
+            }
             const snap = captureNoteUndo(ctx.getDoc(), note.id);
             await ctx.mutate((d) => { deleteNote(d, note.id); });
-            if (snap) showUndoToast('Note deleted', () => ctx.mutate((d) => restoreNoteUndo(d, snap)));
+            if (snap) {
+              showUndoToast('Note deleted', async () => {
+                await ctx.mutate((d) => restoreNoteUndo(d, snap));
+                ctx.rerender();
+              });
+            }
             closed = true;
             dialog.close();
             ctx.rerender();
@@ -88,8 +96,14 @@ function openNote(ctx: PanelRendererCtx, noteId: string): void {
       },
     }],
     onClose: () => {
-      if (!closed && timer) void flush();
-      closed = true;
+      if (!closed) {
+        closed = true;
+        if (timer) {
+          void flush().then(() => ctx.rerender(), () => undefined);
+        } else {
+          ctx.rerender();
+        }
+      }
     },
   });
 }

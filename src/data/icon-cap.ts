@@ -37,7 +37,7 @@ export async function enforceIconCap(
   } else if (resize) {
     try {
       const shrunk = await resize(trimmed);
-      if (DATA_IMAGE.test(shrunk.trim()) && shrunk.length <= maxChars) {
+      if (DATA_IMAGE.test(shrunk.trim()) && shrunk.length < trimmed.length && shrunk.length <= maxChars) {
         candidate = shrunk;
       }
     } catch {

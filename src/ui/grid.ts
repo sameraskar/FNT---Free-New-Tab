@@ -61,7 +61,6 @@ function renderLetter(tile: HTMLElement, dial: Dial, mode: DialStyle, withGlow =
   }
   const letterEl = el('span', {
     class: 'letter',
-    style: `color:${dial.color ?? '#fff'}`,
     text: ch,
   });
   if (withGlow) tile.append(letterEl, buildLetterGlow(ch));
@@ -164,6 +163,7 @@ function swapInIcon(tile: HTMLElement, src: string, dial: Dial, mode: DialStyle,
   img.addEventListener(
     'load',
     () => {
+      faviconCache.set(dial.url, src);
       if (!tile.isConnected) return;
       tile.classList.remove('tile-letter');
       if (withGlow) tile.replaceChildren(img, buildImageGlow(src));
@@ -366,22 +366,17 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
     el('div', { class: 'control' }, iconPreview, el('button', { class: 'btn', type: 'button', text: 'Upload', onclick: () => upload.click() }), upload),
   );
 
-  const folderSelect = el('select', { class: 'select' });
+  const folderSelect = el('select', { class: 'select', id: 'dial-folder' });
   folderSelect.append(el('option', { value: '', text: 'No folder' }));
   for (const f of doc.folders) folderSelect.append(el('option', { value: f.id, text: f.title }));
   folderSelect.value = dial?.folderId ?? folderId ?? '';
-  if (!isNew) {
-    folderSelect.addEventListener('change', () => {
-      // saved on submit
-    });
-  }
 
   const body = el(
     'div',
     {},
     el('div', { class: 'field' }, el('label', { for: 'dial-url', text: 'Address' }), urlInput),
     el('div', { class: 'field' }, el('label', { for: 'dial-title', text: 'Label' }), titleInput),
-    el('div', { class: 'field' }, el('label', { text: 'Folder' }), folderSelect),
+    el('div', { class: 'field' }, el('label', { for: 'dial-folder', text: 'Folder' }), folderSelect),
     iconRow,
     isNew ? el('p', { class: 'hint', style: 'margin:4px 0 12px;color:var(--faint);font-size:12px;line-height:1.6', text: 'The label defaults to the site name. Icons are resolved from the site itself: favicon.ico, then its apple-touch icon or page icon, then the browser cache, and a letter tile if none load.' }) : null,
     error,
@@ -460,19 +455,73 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
   void dialog;
 }
 
-function closeContextMenus(): void {
-  document.querySelectorAll('.ctx-menu').forEach((m) => m.remove());
-}
-document.addEventListener('click', closeContextMenus);
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closeContextMenus();
-});
+let ctxMenuOpener: HTMLElement | null = null;
+let ctxDocBound: Document | null = null;
 
-function contextMenu(x: number, y: number, items: Array<{ label: string; onClick: () => void; danger?: boolean }>): void {
-  closeContextMenus();
-  const menu = el('div', { class: 'ctx-menu', role: 'menu' });
+function closeContextMenus(restoreFocus = false): void {
+  const opener = ctxMenuOpener;
+  ctxMenuOpener = null;
+  document.querySelectorAll('.ctx-menu[data-grid-ctx="1"]').forEach((m) => m.remove());
+  if (restoreFocus && opener?.isConnected) opener.focus();
+}
+
+function bindContextMenuDoc(): void {
+  if (ctxDocBound === document) return;
+  ctxDocBound = document;
+  document.addEventListener('click', () => closeContextMenus(false));
+  document.addEventListener('keydown', (e) => {
+    const menu = document.querySelector<HTMLElement>('.ctx-menu[data-grid-ctx="1"]');
+    if (!menu) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeContextMenus(true);
+      return;
+    }
+    const btns = [...menu.querySelectorAll<HTMLButtonElement>('button:not([disabled])')];
+    if (btns.length === 0) return;
+    const idx = btns.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      if (e.shiftKey) btns[(idx <= 0 ? btns.length - 1 : idx - 1)].focus();
+      else btns[(idx + 1) % btns.length].focus();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      btns[(idx + 1) % btns.length].focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      btns[(idx <= 0 ? btns.length - 1 : idx - 1)].focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      btns[0].focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      btns[btns.length - 1].focus();
+    }
+  });
+}
+
+function contextMenu(
+  x: number,
+  y: number,
+  items: Array<{ label: string; onClick: () => void; danger?: boolean }>,
+  ariaLabel = 'Context menu',
+  opener?: HTMLElement | null,
+): void {
+  bindContextMenuDoc();
+  closeContextMenus(false);
+  ctxMenuOpener = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  const menu = el('div', { class: 'ctx-menu', role: 'menu', 'aria-label': ariaLabel, 'data-grid-ctx': '1' });
   for (const item of items) {
-    menu.append(el('button', { type: 'button', role: 'menuitem', text: item.label, class: item.danger ? 'danger' : '', onclick: item.onClick }));
+    menu.append(el('button', {
+      type: 'button',
+      role: 'menuitem',
+      text: item.label,
+      class: item.danger ? 'danger' : '',
+      onclick: () => {
+        closeContextMenus(false);
+        item.onClick();
+      },
+    }));
   }
   document.body.append(menu);
   const rect = menu.getBoundingClientRect();
@@ -611,7 +660,8 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
     page: () => pageState.get(container) ?? 0,
     pageCount: () => {
       const current = ctx.getDoc();
-      const total = current.dials.filter((d) => d.folderId === null).length + current.folders.length + 1;
+      const extra = current.settings.focusMode ? 0 : 1;
+      const total = current.dials.filter((d) => d.folderId === null).length + current.folders.length + extra;
       return Math.max(1, Math.ceil(total / pageSizeOf()));
     },
     switchPage: (target) => {
@@ -620,7 +670,7 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
     },
     rerender: () => renderGrid(container, ctx),
     intoFolder: (dialId, folderId) => {
-      void ctx.mutate((d) => moveDial(d, dialId, folderId, null), 'Moved into folder');
+      void ctx.mutate((d) => moveDial(d, dialId, folderId, null), 'Moved into folder').catch(() => undefined);
     },
     commit: (move) => {
       const current = ctx.getDoc();
@@ -635,7 +685,7 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
       void ctx.mutate((d) => {
         if (move.kind === 'dial') reorderRootDial(d, move.id, Math.min(targetIndex, root.length - 1));
         else reorderFolder(d, move.id, Math.min(targetIndex, folderList.length - 1));
-      }, move.kind === 'dial' ? 'Dials reordered' : 'Folders reordered');
+      }, move.kind === 'dial' ? 'Dials reordered' : 'Folders reordered').catch(() => undefined);
     },
   });
 
@@ -683,7 +733,7 @@ function attachGridContextMenu(container: HTMLElement, initial: GridContext): vo
           onClick: () =>
             openDialog({
               title: 'Rename folder',
-              body: el('div', { class: 'field' }, el('label', { text: 'Name' }), el('input', { class: 'input', id: 'folder-name', value: folder.title })),
+              body: el('div', { class: 'field' }, el('label', { for: 'folder-name', text: 'Name' }), el('input', { class: 'input', id: 'folder-name', value: folder.title })),
               actions: [
                 { label: 'Cancel', kind: 'ghost', onClick: () => undefined },
                 {
@@ -730,7 +780,7 @@ function attachGridContextMenu(container: HTMLElement, initial: GridContext): vo
               ],
             }),
         },
-      ]);
+      ], `Actions for folder ${folder.title}`, folderEl);
       return;
     }
     if (dialEl?.dataset.dialId) {
@@ -756,13 +806,13 @@ function attachGridContextMenu(container: HTMLElement, initial: GridContext): vo
             if (snap) showUndoToast('Dial deleted', () => ctx.mutate((d) => restoreDialUndo(d, snap)));
           },
         },
-      ]);
+      ], `Actions for ${dial.title}`, dialEl);
       return;
     }
     e.preventDefault();
     contextMenu(...pointFor(null), [
       { label: 'Add dial', onClick: () => ctx.addDial() },
       { label: 'New folder', onClick: () => ctx.newFolder() },
-    ]);
+    ], 'Grid actions');
   });
 }

@@ -2,6 +2,7 @@ import type { Dial, Doc, Folder, Note, Settings, Todo, Tombstone, TombstoneKind,
 import { DEFAULT_GLOW_COLOR, DEFAULT_SETTINGS, createDefaultDoc, letterColor } from './defaults';
 import { BUILTIN_ENGINES, validateTemplate } from './engines';
 import { SCHEMA_VERSION } from '../config';
+import { isValidDueDate } from './todos';
 
 export interface ValidationResult {
   ok: boolean;
@@ -43,7 +44,6 @@ const COLOR_KEYWORD = /^[a-z]{3,24}$/i;
 const DATA_IMAGE = /^data:image\/[a-z0-9.+-]+(?:;[^,]*)?,[\s\S]+$/i;
 
 const VALID_TOMBSTONE_KINDS = new Set<TombstoneKind>(['dial', 'folder', 'todo', 'note']);
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Only http and https survive: no javascript:, no file:, no protocol-relative. */
 export function sanitizeUrl(value: unknown): string | null {
@@ -179,8 +179,8 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
       color,
       avgColor,
       imageKey: typeof w.imageKey === 'string' ? w.imageKey : null,
-      blur: typeof w.blur === 'number' ? Math.min(40, Math.max(0, w.blur)) : 0,
-      dim: typeof w.dim === 'number' ? Math.min(80, Math.max(0, w.dim)) : 28,
+      blur: typeof w.blur === 'number' && Number.isFinite(w.blur) ? Math.min(40, Math.max(0, w.blur)) : 0,
+      dim: typeof w.dim === 'number' && Number.isFinite(w.dim) ? Math.min(80, Math.max(0, w.dim)) : 28,
       storedKeys,
       storedAvgColors,
       rotateIntervalMinutes,
@@ -206,7 +206,7 @@ export function validateDoc(raw: unknown): ValidationResult {
     .map((f, i) => ({
       id: String(f.id ?? `f-${i}`),
       title: String(f.title ?? 'Folder'),
-      position: typeof f.position === 'number' ? f.position : i,
+      position: typeof f.position === 'number' && Number.isFinite(f.position) ? f.position : i,
       updatedAt: validTs(f.updatedAt, fallbackTs),
     }));
   const folderIds = new Set(folders.map((f) => f.id));
@@ -233,7 +233,7 @@ export function validateDoc(raw: unknown): ValidationResult {
       title,
       url,
       folderId: typeof d.folderId === 'string' && folderIds.has(d.folderId) ? d.folderId : null,
-      position: typeof d.position === 'number' ? d.position : i,
+      position: typeof d.position === 'number' && Number.isFinite(d.position) ? d.position : i,
       iconType: (['favicon', 'upload', 'letter'] as const).includes(d.iconType as never)
         ? (d.iconType as Dial['iconType'])
         : 'letter',
@@ -251,12 +251,12 @@ export function validateDoc(raw: unknown): ValidationResult {
   const todos: Todo[] = Array.isArray(raw.todos)
     ? raw.todos.filter(isObj).map((t, i) => {
         const createdAt = validTs(t.createdAt, fallbackTs);
-        const dueDate = typeof t.dueDate === 'string' && ISO_DATE.test(t.dueDate) ? t.dueDate : null;
+        const dueDate = isValidDueDate(t.dueDate) ? t.dueDate : null;
         return {
           id: String(t.id ?? `t-${i}`),
           text: String(t.text ?? ''),
           done: Boolean(t.done),
-          position: typeof t.position === 'number' ? t.position : i,
+          position: typeof t.position === 'number' && Number.isFinite(t.position) ? t.position : i,
           createdAt,
           updatedAt: validTs(t.updatedAt, createdAt),
           dueDate,
@@ -288,12 +288,15 @@ export function validateDoc(raw: unknown): ValidationResult {
         .slice(0, 500)
     : [];
   const weatherCities: WeatherCity[] = Array.isArray(raw.weatherCities)
-    ? raw.weatherCities.filter(isObj).map((c, i) => ({
-        id: String(c.id ?? `w-${i}`),
-        name: String(c.name ?? ''),
-        latitude: Number(c.latitude ?? 0),
-        longitude: Number(c.longitude ?? 0),
-      }))
+    ? raw.weatherCities
+        .filter(isObj)
+        .map((c, i) => ({
+          id: String(c.id ?? `w-${i}`),
+          name: String(c.name ?? ''),
+          latitude: c.latitude === undefined || c.latitude === null ? 0 : Number(c.latitude),
+          longitude: c.longitude === undefined || c.longitude === null ? 0 : Number(c.longitude),
+        }))
+        .filter((c) => Number.isFinite(c.latitude) && Number.isFinite(c.longitude) && c.latitude >= -90 && c.latitude <= 90 && c.longitude >= -180 && c.longitude <= 180)
     : [];
   const doc: Doc = {
     schemaVersion: SCHEMA_VERSION,
@@ -307,7 +310,7 @@ export function validateDoc(raw: unknown): ValidationResult {
     wallpaperMeta: isObj(raw.wallpaperMeta) ? { updatedAt: String(raw.wallpaperMeta.updatedAt ?? '') } : null,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
     deviceId: typeof raw.deviceId === 'string' ? raw.deviceId : createDefaultDoc(false).deviceId,
-    revision: typeof raw.revision === 'number' ? raw.revision : 1,
+    revision: typeof raw.revision === 'number' && Number.isFinite(raw.revision) && raw.revision >= 0 ? Math.floor(raw.revision) : 1,
   };
   return { ok: true, doc, sanitized: counts };
 }

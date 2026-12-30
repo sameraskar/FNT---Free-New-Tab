@@ -132,11 +132,12 @@ test('keyboard shortcut guard blocks typing, dialogs, overlays, and open panels;
     globalThis.HTMLElement = prevHtml;
   }
 
-  const ddg = matchEnginePrefix('ddg privacy search', [], true);
+  const ddg = matchEnginePrefix('!ddg privacy search', [], true);
   assert.equal(ddg.engine.id, 'duckduckgo');
   assert.equal(ddg.remainder, 'privacy search');
-  assert.equal(matchEnginePrefix('ddg', [], true), null);
-  assert.equal(matchEnginePrefix('ddg', [], false).engine.id, 'duckduckgo');
+  assert.equal(matchEnginePrefix('!ddg', [], true), null);
+  assert.equal(matchEnginePrefix('!ddg', [], false).engine.id, 'duckduckgo');
+  assert.equal(matchEnginePrefix('ddg privacy search', [], true), null);
   assert.equal(cycleEngine('google', [], 1).id, 'bing');
   assert.equal(cycleEngine('google', [], -1).id, 'sogou');
 });

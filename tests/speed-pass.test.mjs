@@ -13,7 +13,8 @@ test('app.ts does not statically import settings, weather, panels, or backup', (
   assert.doesNotMatch(src, /^import\s+\{\s*createRail\s*\}\s+from\s+['"]\.\/ui\/panels['"]/m);
   assert.match(src, /import\('\.\/ui\/settings'\)/);
   assert.match(src, /import\('\.\/ui\/weather'\)/);
-  assert.match(src, /import\('\.\/data\/backup'\)/);
+  const authSrc = readFileSync(new URL('../src/data/authoritative.ts', import.meta.url), 'utf8');
+  assert.match(authSrc, /import\('\.\/backup'\)/);
   assert.match(src, /import\('\.\/ui\/panels'\)/);
 });
 

@@ -1,5 +1,5 @@
 import type { Doc, WeatherCity } from '../types';
-import { el, icon, openDialog, toast } from './dom';
+import { el, icon, openDialog, showUndoToast, toast } from './dom';
 
 const GEO_URL = 'https://geocoding-api.open-meteo.com/v1/search';
 const FORECAST_URL = 'https://api.open-meteo.com/v1/forecast';
@@ -141,6 +141,7 @@ function openWeatherDialog(ctx: { getDoc: () => Doc; mutate: (fn: (doc: Doc) => 
       const chip = el('button', {
         class: 'city-chip',
         type: 'button',
+        'aria-pressed': String(city.id === selectedId),
         style: city.id === selectedId ? 'border-color:var(--accent);color:var(--fg)' : '',
         onclick: () => { selectedId = city.id; void draw(); },
       }, city.name);
@@ -154,9 +155,23 @@ function openWeatherDialog(ctx: { getDoc: () => Doc; mutate: (fn: (doc: Doc) => 
         title: 'Remove selected city',
         onclick: async () => {
           if (!selectedId) return;
-          await ctx.mutate((d) => { d.weatherCities = d.weatherCities.filter((c) => c.id !== selectedId); }, 'City removed');
+          const idx = cities.findIndex((c) => c.id === selectedId);
+          const removed = idx >= 0 ? structuredClone(cities[idx]) : null;
+          const removedId = selectedId;
+          await ctx.mutate((d) => { d.weatherCities = d.weatherCities.filter((c) => c.id !== removedId); });
           selectedId = ctx.getDoc().weatherCities[0]?.id ?? null;
           await draw();
+          if (removed) {
+            showUndoToast('City removed', async () => {
+              await ctx.mutate((d) => {
+                if (d.weatherCities.some((c) => c.id === removed.id)) return;
+                const at = Math.max(0, Math.min(idx, d.weatherCities.length));
+                d.weatherCities.splice(at, 0, structuredClone(removed));
+              });
+              selectedId = removed.id;
+              await draw();
+            });
+          }
         },
       }, icon('trash')),
     );
@@ -188,13 +203,14 @@ async function renderForecast(
     const current = data.current;
     const daily = data.daily;
     const deg = unit === 'c' ? '°C' : '°F';
+    const windUnit = unit === 'c' ? 'km/h' : 'mph';
     const wrap = el('div', {});
     wrap.append(
       el('div', { class: 'weather-now' },
         el('span', { class: 'weather-temp', text: `${Math.round(current.temperature_2m)}${deg}` }),
         el('div', { class: 'weather-meta' },
           el('div', { text: `${WEATHER_TEXT[current.weather_code] ?? 'Weather'}` }),
-          el('div', { text: `${city.name} · wind ${Math.round(current.wind_speed_10m)} km/h` }))),
+          el('div', { text: `${city.name} · wind ${Math.round(current.wind_speed_10m)} ${windUnit}` }))),
     );
     if (daily?.time?.length) {
       const forecast = el('div', { class: 'forecast' });
@@ -222,7 +238,8 @@ async function renderForecast(
   }
 
   try {
-    const url = `${FORECAST_URL}?latitude=${city.latitude}&longitude=${city.longitude}&current=temperature_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=5&timezone=auto&temperature_unit=${unit === 'c' ? 'celsius' : 'fahrenheit'}`;
+    const windParam = unit === 'f' ? '&wind_speed_unit=mph' : '&wind_speed_unit=kmh';
+    const url = `${FORECAST_URL}?latitude=${city.latitude}&longitude=${city.longitude}&current=temperature_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=5&timezone=auto&temperature_unit=${unit === 'c' ? 'celsius' : 'fahrenheit'}${windParam}`;
     const res = await fetchWithTimeout(url);
     if (!res.ok) throw new Error(`Open-Meteo answered ${res.status}`);
     const data = await res.json();

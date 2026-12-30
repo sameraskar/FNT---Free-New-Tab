@@ -23,7 +23,7 @@ import { clearIconCache, resolveDialIcon } from './icons';
 import { DEFAULT_GLOW_COLOR } from '../data/defaults';
 import { getLastBootTiming, readStoredTimings } from '../boot-timing';
 import { buildDiagnosticsText } from '../data/diagnostics';
-import { openImportFilePreview } from './import-preview';
+import { openImportFilePreview, readTextWithImporterCap } from './import-preview';
 import { createColorPickerControl } from './color-picker';
 import { buildSyncSection } from './sync-settings';
 import type { createSyncCoordinator } from '../sync/coordinator';
@@ -126,6 +126,7 @@ export function openSettings(ctx: SettingsCtx): void {
                   if (thumb) thumbs.set(id, thumb);
                 }
                 if (restored.size > 0) {
+                  const now = Date.now();
                   await ctx.mutate((d) => {
                     for (const dial of d.dials) {
                       const data = restored.get(dial.id);
@@ -134,13 +135,14 @@ export function openSettings(ctx: SettingsCtx): void {
                       dial.iconData = data;
                       dial.iconThumb = thumbs.get(dial.id);
                       dial.iconSource = 'backup';
+                      dial.updatedAt = now;
                     }
                   });
                 }
                 let fixed = 0;
                 let total = 0;
                 for (const dial of ctx.getDoc().dials) {
-                  if (dial.iconType === 'upload') continue;
+                  if (dial.iconType !== 'favicon') continue;
                   total += 1;
                   if (await resolveDialIcon(dial.url)) fixed += 1;
                 }
@@ -156,6 +158,10 @@ export function openSettings(ctx: SettingsCtx): void {
       section('Grid', [
         rangeRow('Columns', s.columns, 3, 10, 1, (v) => `${v}`, async (v) => {
           await ctx.mutate((d) => { d.settings.columns = v; });
+          ctx.rerenderAll();
+        }),
+        rangeRow('Rows', s.rows, 2, 8, 1, (v) => `${v}`, async (v) => {
+          await ctx.mutate((d) => { d.settings.rows = v; });
           ctx.rerenderAll();
         }),
         rangeRow('Row gap', s.spacing, 8, 56, 2, (v) => `${v}px`, async (v) => {
@@ -188,11 +194,30 @@ export function openSettings(ctx: SettingsCtx): void {
   openDialog({ title: 'Settings', body, wide: true });
 }
 
-function setWallpaper(ctx: SettingsCtx, patch: Partial<Settings['wallpaper']>): Promise<void> {
+function setWallpaper(ctx: SettingsCtx, patch: Partial<Settings['wallpaper']>, clearPresetRotation = false): Promise<void> {
   return ctx.mutate((d) => {
+    if (clearPresetRotation) {
+      d.settings.dailyWallpaper = false;
+      d.settings.randomWallpaper = false;
+    }
     Object.assign(d.settings.wallpaper, patch);
-    d.settings.wallpaper.avgColor = averageColorForWallpaper(d.settings.wallpaper);
+    d.settings.wallpaper.avgColor = averageColorForWallpaper(d.settings.wallpaper, d.settings);
     d.wallpaperMeta = { updatedAt: new Date().toISOString() };
+  });
+}
+
+function bindRadioArrows(group: HTMLElement): void {
+  group.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowDown' && e.key !== 'ArrowLeft' && e.key !== 'ArrowUp') return;
+    const radios = [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    if (radios.length < 2) return;
+    const idx = radios.indexOf(document.activeElement as HTMLButtonElement);
+    if (idx < 0) return;
+    e.preventDefault();
+    const delta = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
+    const next = radios[(idx + delta + radios.length) % radios.length];
+    next.focus();
+    next.click();
   });
 }
 
@@ -201,57 +226,81 @@ function section(title: string, children: Array<HTMLElement>): HTMLElement {
 }
 
 function styleRow(value: Settings['dialStyle'], onChange: (v: Settings['dialStyle']) => Promise<void> | void): HTMLElement {
+  let committed = value;
   const options: Array<{ id: Settings['dialStyle']; label: string; hint: string }> = [
     { id: 'icon', label: 'Icon only', hint: 'Just the site icon and its label' },
     { id: 'boxed', label: 'Boxed', hint: 'Icon inside a rounded tile' },
   ];
   const group = el('div', { class: 'style-choice', role: 'radiogroup', 'aria-label': 'Dial style' });
+  const paintActive = (id: Settings['dialStyle']) => {
+    group.querySelectorAll<HTMLButtonElement>('.style-option').forEach((b) => {
+      const active = b.dataset.optionId === id;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-checked', String(active));
+    });
+  };
   for (const option of options) {
     const button = el('button', {
       class: `style-option${option.id === value ? ' is-active' : ''}`,
       type: 'button',
       role: 'radio',
+      'data-option-id': option.id,
       'aria-checked': String(option.id === value),
       onclick: async () => {
-        group.querySelectorAll('.style-option').forEach((b) => {
-          b.classList.toggle('is-active', b === button);
-          b.setAttribute('aria-checked', String(b === button));
-        });
-        await onChange(option.id);
+        paintActive(option.id);
+        try {
+          await onChange(option.id);
+          committed = option.id;
+        } catch {
+          paintActive(committed);
+        }
       },
     },
       el('span', { class: `style-swatch style-${option.id}`, 'aria-hidden': 'true' }),
       el('span', {}, el('span', { style: 'display:block', text: option.label }), el('span', { class: 'hint', text: option.hint })));
     group.append(button);
   }
+  bindRadioArrows(group);
   return el('div', { class: 'setting-row setting-row-stack' }, el('div', { text: 'Dial style' }), group);
 }
 
 function sidebarRow(value: Settings['sidebarMode'], onChange: (v: Settings['sidebarMode']) => Promise<void> | void): HTMLElement {
+  let committed = value;
   const options: Array<{ id: Settings['sidebarMode']; label: string; hint: string }> = [
     { id: 'always', label: 'Always visible', hint: 'Rail stays open, as before' },
     { id: 'auto', label: 'Auto-hide', hint: 'Slides in from the right edge' },
     { id: 'hidden', label: 'Hidden', hint: 'No rail, no panels' },
   ];
   const group = el('div', { class: 'style-choice seg-choice', role: 'radiogroup', 'aria-label': 'Sidebar visibility' });
+  const paintActive = (id: Settings['sidebarMode']) => {
+    group.querySelectorAll<HTMLButtonElement>('.style-option').forEach((b) => {
+      const active = b.dataset.optionId === id;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-checked', String(active));
+    });
+  };
   for (const option of options) {
     const button = el('button', {
       class: `style-option${option.id === value ? ' is-active' : ''}`,
       type: 'button',
       role: 'radio',
+      'data-option-id': option.id,
       'aria-checked': String(option.id === value),
       'aria-label': option.label,
       onclick: async () => {
-        group.querySelectorAll('.style-option').forEach((b) => {
-          b.classList.toggle('is-active', b === button);
-          b.setAttribute('aria-checked', String(b === button));
-        });
-        await onChange(option.id);
+        paintActive(option.id);
+        try {
+          await onChange(option.id);
+          committed = option.id;
+        } catch {
+          paintActive(committed);
+        }
       },
     },
       el('span', {}, el('span', { style: 'display:block', text: option.label }), el('span', { class: 'hint', text: option.hint })));
     group.append(button);
   }
+  bindRadioArrows(group);
   return el('div', { class: 'setting-row setting-row-stack' },
     el('div', {}, el('div', { text: 'Sidebar' }), el('div', { class: 'hint', text: 'The right-hand rail of panels. Auto-hide reveals it from the last 14 px of the right edge, or with the round edge button.' })),
     group);
@@ -265,9 +314,14 @@ function toggleRow(label: string, checked: boolean, onChange: (v: boolean) => Pr
     'aria-checked': String(checked),
     'aria-label': label,
     onclick: async () => {
-      const next = btn.getAttribute('aria-checked') !== 'true';
+      const prev = btn.getAttribute('aria-checked') === 'true';
+      const next = !prev;
       btn.setAttribute('aria-checked', String(next));
-      await onChange(next);
+      try {
+        await onChange(next);
+      } catch {
+        btn.setAttribute('aria-checked', String(prev));
+      }
     },
   });
   return el('div', { class: 'setting-row' },
@@ -315,29 +369,41 @@ function themeRow(
   value: NonNullable<Settings['theme']>,
   onChange: (v: NonNullable<Settings['theme']>) => Promise<void> | void,
 ): HTMLElement {
+  let committed = value;
   const options: Array<{ id: NonNullable<Settings['theme']>; label: string; hint: string }> = [
     { id: 'system', label: 'System', hint: 'Follow OS theme' },
     { id: 'dark', label: 'Dark', hint: 'Always dark' },
     { id: 'light', label: 'Light', hint: 'Always light' },
   ];
   const group = el('div', { class: 'style-choice seg-choice', role: 'radiogroup', 'aria-label': 'Theme' });
+  const paintActive = (id: NonNullable<Settings['theme']>) => {
+    group.querySelectorAll<HTMLButtonElement>('.style-option').forEach((b) => {
+      const active = b.dataset.optionId === id;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-checked', String(active));
+    });
+  };
   for (const option of options) {
     const button = el('button', {
       class: `style-option${option.id === value ? ' is-active' : ''}`,
       type: 'button',
       role: 'radio',
+      'data-option-id': option.id,
       'aria-checked': String(option.id === value),
       'aria-label': option.label,
       onclick: async () => {
-        group.querySelectorAll('.style-option').forEach((b) => {
-          b.classList.toggle('is-active', b === button);
-          b.setAttribute('aria-checked', String(b === button));
-        });
-        await onChange(option.id);
+        paintActive(option.id);
+        try {
+          await onChange(option.id);
+          committed = option.id;
+        } catch {
+          paintActive(committed);
+        }
       },
     }, el('span', {}, el('span', { style: 'display:block', text: option.label }), el('span', { class: 'hint', text: option.hint })));
     group.append(button);
   }
+  bindRadioArrows(group);
   return el('div', { class: 'setting-row setting-row-stack' }, el('div', { text: 'Theme' }), group);
 }
 
@@ -345,25 +411,45 @@ function weekStartRow(
   value: NonNullable<Settings['weekStart']>,
   onChange: (v: NonNullable<Settings['weekStart']>) => Promise<void> | void,
 ): HTMLElement {
+  let committed = value;
   const select = el('select', { class: 'select', 'aria-label': 'Week starts on', style: 'max-width:140px' },
     el('option', { value: 'monday', text: 'Monday' }),
-    el('option', { value: 'sunday', text: 'Sunday' }));
+    el('option', { value: 'sunday', text: 'Sunday' })) as HTMLSelectElement;
   select.value = value;
-  select.addEventListener('change', () => void onChange(select.value as NonNullable<Settings['weekStart']>));
+  select.addEventListener('change', async () => {
+    const next = select.value as NonNullable<Settings['weekStart']>;
+    try {
+      await onChange(next);
+      committed = next;
+    } catch {
+      select.value = committed;
+    }
+  });
   return el('div', { class: 'setting-row' },
     el('div', {}, el('div', { text: 'Week starts on' }), el('div', { class: 'hint', text: 'Used when grouping upcoming to-dos.' })),
     select);
 }
 
 function rangeRow(label: string, value: number, min: number, max: number, step: number, fmt: (n: number) => string, onChange: (v: number) => Promise<void> | void, hint?: string, onPreview?: (v: number) => void): HTMLElement {
-  const input = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(value), 'aria-label': label });
+  let committed = value;
+  const input = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(value), 'aria-label': label }) as HTMLInputElement;
   const valueEl = el('span', { class: 'row-sub', style: 'min-width:44px;text-align:right', text: fmt(value) });
   input.addEventListener('input', () => {
     const n = Number(input.value);
     valueEl.textContent = fmt(n);
     onPreview?.(n);
   });
-  input.addEventListener('change', () => void onChange(Number(input.value)));
+  input.addEventListener('change', async () => {
+    const next = Number(input.value);
+    try {
+      await onChange(next);
+      committed = next;
+    } catch {
+      input.value = String(committed);
+      valueEl.textContent = fmt(committed);
+      onPreview?.(committed);
+    }
+  });
   return el('div', { class: 'setting-row' },
     el('div', {}, el('div', { text: label }), hint ? el('div', { class: 'hint', text: hint }) : null),
     el('div', { class: 'control' }, input, valueEl));
@@ -382,7 +468,7 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
       'aria-pressed': String(wp.mode === 'preset' && wp.presetId === preset.id),
       style: `background:${preset.swatch};width:44px;height:30px`,
       onclick: async () => {
-        await setWallpaper(ctx, { mode: 'preset', presetId: preset.id });
+        await setWallpaper(ctx, { mode: 'preset', presetId: preset.id }, true);
         ctx.rerenderAll();
         redraw();
       },
@@ -398,7 +484,7 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
       'aria-pressed': String(wp.mode === 'gradient' && wp.gradientId === g.id),
       style: `background:${g.css};width:44px;height:30px`,
       onclick: async () => {
-        await setWallpaper(ctx, { mode: 'gradient', gradientId: g.id });
+        await setWallpaper(ctx, { mode: 'gradient', gradientId: g.id }, true);
         ctx.rerenderAll();
         redraw();
       },
@@ -439,7 +525,7 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
     },
     onCommit: async (hex) => {
       savedWpLayer = null;
-      await setWallpaper(ctx, { mode: 'color', color: hex });
+      await setWallpaper(ctx, { mode: 'color', color: hex }, true);
       ctx.rerenderAll();
     },
   });
@@ -469,7 +555,7 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
           class: 'stored-wp-select',
           'aria-label': `Use uploaded wallpaper ${idx + 1}`,
           onclick: async () => {
-            await setWallpaper(ctx, { mode: 'image', imageKey: key, avgColor: avg });
+            await setWallpaper(ctx, { mode: 'image', imageKey: key, avgColor: avg }, true);
             ctx.rerenderAll();
             redraw();
           },
@@ -532,8 +618,30 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
     el('div', { class: 'setting-row' },
       el('div', {}, el('div', { text: 'Rotate local wallpapers' }), el('div', { class: 'hint', text: 'Cycles across your uploaded local wallpapers. Off by default.' })),
       rotateSelect),
-    toggleRow('Change daily', s.dailyWallpaper, async (v) => { await ctx.mutate((d) => { d.settings.dailyWallpaper = v; }); ctx.rerenderAll(); }, 'Picks a bundled preset once a day. No download.'),
-    toggleRow('Random preset each open', s.randomWallpaper, async (v) => { await ctx.mutate((d) => { d.settings.randomWallpaper = v; }); ctx.rerenderAll(); }),
+    toggleRow('Change daily', s.dailyWallpaper, async (v) => {
+      await ctx.mutate((d) => {
+        d.settings.dailyWallpaper = v;
+        if (v) {
+          d.settings.randomWallpaper = false;
+          d.settings.wallpaper.mode = 'preset';
+          d.settings.wallpaper.avgColor = averageColorForWallpaper(d.settings.wallpaper, d.settings);
+        }
+      });
+      ctx.rerenderAll();
+      redraw();
+    }, 'Picks a bundled preset once a day. No download.'),
+    toggleRow('Random preset each open', s.randomWallpaper, async (v) => {
+      await ctx.mutate((d) => {
+        d.settings.randomWallpaper = v;
+        if (v) {
+          d.settings.dailyWallpaper = false;
+          d.settings.wallpaper.mode = 'preset';
+          d.settings.wallpaper.avgColor = averageColorForWallpaper(d.settings.wallpaper, d.settings);
+        }
+      });
+      ctx.rerenderAll();
+      redraw();
+    }),
     el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:4px 0 0', text: 'Uploads are compressed and stored in IndexedDB. Bundled wallpapers are original SVG artwork made for this project (see CREDITS.md).' }),
   ]);
 }
@@ -746,7 +854,7 @@ function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
     const file = collectionInput.files?.[0];
     collectionInput.value = '';
     if (!file) return;
-    const text = await readImportFile(file);
+    const text = await readTextWithImporterCap(file);
     if (text === null) return;
     const parsed = parseCollectionFile(text);
     if (!parsed.ok) {

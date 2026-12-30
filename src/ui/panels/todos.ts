@@ -7,10 +7,10 @@ import type { PanelRendererCtx } from './shared';
 export function renderTodosPanel(ctx: PanelRendererCtx): void {
   const { body } = ctx;
   const input = el('input', { class: 'input', type: 'text', placeholder: 'What needs doing?', 'aria-label': 'New to-do' });
-  const dueInput = el('input', { class: 'input todo-date-input', type: 'date', 'aria-label': 'Due date' });
+  const dueInput = el('input', { id: 'todo-new-due', class: 'input todo-date-input', type: 'date', 'aria-label': 'Due date' });
   const addBtn = el('button', { class: 'btn btn-primary', type: 'submit', text: 'Add' });
   const addForm = el('form', { class: 'todo-add' }, input, addBtn);
-  const addMeta = el('div', { class: 'todo-add-meta' }, el('label', { class: 'todo-date-label', text: 'Due' }), dueInput);
+  const addMeta = el('div', { class: 'todo-add-meta' }, el('label', { class: 'todo-date-label', for: 'todo-new-due', text: 'Due' }), dueInput);
 
   const sortSelect = el('select', { class: 'select todo-sort-select', 'aria-label': 'Sort to-dos' },
     el('option', { value: 'manual', text: 'Manual order' }),

@@ -164,6 +164,14 @@ function showSyncUndoToast(
   });
 }
 
+function sameOrigin(rawA: string, rawB: string): boolean {
+  try {
+    return new URL(rawA.trim()).origin === new URL(rawB.trim()).origin;
+  } catch {
+    return false;
+  }
+}
+
 function reportErr(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
@@ -465,7 +473,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               const nextPrimary: SyncRouteKind = latest.webdavEnabled ? latest.primaryRoute : 'file';
               const saved = await safeSaveState({ ...latest, fileEnabled: true, primaryRoute: nextPrimary });
               if (!saved) { await render(); return; }
-              const out = await coordinator.runSyncNow(k);
+              const out = await coordinator.runSyncNow(k, { forceMirror: nextPrimary === 'webdav' });
               toast(out.message);
             } catch (err) {
               toast(reportErr(err, 'Could not create sync file.'));
@@ -483,17 +491,21 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               if (!picked) return;
               const fileText = await (await picked.getFile()).text().catch(() => '');
               const cur = await loadSyncState();
+              const actingAsMirror = cur.webdavEnabled && cur.primaryRoute === 'webdav';
               const envText = fileText.trim().length > 0 ? fileText : await readAnyActiveEnvelopeText(cur);
               const k = await ensureKeyForFile(envText);
               if (!k) return;
-              const firstMode = await resolveFirstSyncMode(fileText, k, cur);
+              const firstMode = actingAsMirror ? 'merge' : await resolveFirstSyncMode(fileText, k, cur);
               if (!firstMode) return;
               await saveSyncFileHandle(picked);
               const latest = await loadSyncState();
               const nextPrimary: SyncRouteKind = latest.webdavEnabled ? latest.primaryRoute : 'file';
               const saved = await safeSaveState({ ...latest, fileEnabled: true, primaryRoute: nextPrimary });
               if (!saved) { await render(); return; }
-              const out = await coordinator.runSyncNow(k, { firstSyncMode: firstMode });
+              const out = await coordinator.runSyncNow(
+                k,
+                actingAsMirror ? { forceMirror: true } : { firstSyncMode: firstMode },
+              );
               if (!(out.ok && out.changed && coordinator.canUndo())) toast(out.message);
               if (out.ok && out.changed) ctx.rerenderAll();
             } catch (err) {
@@ -666,7 +678,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                 return;
               }
               if (key && hasActiveTarget) {
-                const reenc = await coordinator.reencryptActiveTarget(created.keyMaterial);
+                const reenc = await coordinator.reencryptActiveTarget(created.keyMaterial, { previousKey: effectivePrevKey });
                 if (!reenc.ok) {
                   const latest = await loadSyncState();
                   await persistSyncKeyPreference(effectivePrevKey, prevRemember);
@@ -802,9 +814,13 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
       value: draftUrl,
       'aria-label': 'WebDAV file URL',
     }) as HTMLInputElement;
+    const hasSavedPassForCurrentUrl = () => Boolean(existingDav?.appPassword && sameOrigin(urlInput.value, existingDav.url));
     urlInput.addEventListener('input', () => {
       draftUrl = urlInput.value;
       draftUrlEdited = draftUrl.trim().length > 0 && !KNOWN_TEMPLATE_URLS.has(draftUrl.trim());
+      passInput.placeholder = hasSavedPassForCurrentUrl()
+        ? 'Saved (leave blank to keep current)'
+        : 'App password (stored locally only)';
     });
 
     const userInput = el('input', {
@@ -824,7 +840,9 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
       class: 'input',
       type: 'password',
       autocomplete: 'current-password',
-      placeholder: existingDav?.appPassword ? 'Saved (leave blank to keep current)' : 'App password (stored locally only)',
+      placeholder: existingDav?.appPassword && sameOrigin(draftUrl, existingDav.url)
+        ? 'Saved (leave blank to keep current)'
+        : 'App password (stored locally only)',
       'aria-label': 'WebDAV app password',
     }) as HTMLInputElement;
     passInput.value = draftPassword;
@@ -879,7 +897,8 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
             const rawUrl = urlInput.value.trim();
             const username = userInput.value.trim();
             const enteredPass = passInput.value;
-            const effectivePass = enteredPass || existingDav?.appPassword || '';
+            const canReuseSavedPass = Boolean(existingDav?.appPassword && sameOrigin(rawUrl, existingDav.url));
+            const effectivePass = enteredPass || (canReuseSavedPass ? existingDav!.appPassword : '');
             draftUrl = rawUrl;
             draftUsername = username;
             draftPassword = enteredPass;
@@ -890,7 +909,9 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               return;
             }
             if (!username || !effectivePass) {
-              inlineDavError = 'Enter both your username and app password.';
+              inlineDavError = existingDav?.appPassword && !canReuseSavedPass && !enteredPass
+                ? 'The WebDAV server address changed. Enter the app password for the new server.'
+                : 'Enter both your username and app password.';
               davError.textContent = inlineDavError;
               return;
             }
@@ -921,7 +942,8 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                 await render();
                 return;
               }
-              const firstMode = probe.empty ? 'merge' : await resolveFirstSyncMode(probe.text, k, cur);
+              const actingAsMirror = cur.fileEnabled && cur.primaryRoute === 'file';
+              const firstMode = probe.empty || actingAsMirror ? 'merge' : await resolveFirstSyncMode(probe.text, k, cur);
               if (!firstMode) {
                 inlineDavError = 'WebDAV was not enabled because first sync was cancelled.';
                 davError.textContent = inlineDavError;
@@ -939,7 +961,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                 return;
               }
               const out = latest.fileEnabled && latest.primaryRoute === 'file'
-                ? await coordinator.runFileSync(k, 'file', { firstSyncMode: firstMode })
+                ? await coordinator.runFileSync(k, 'file', { forceMirror: true })
                 : await coordinator.runWebDavSync(k, { firstSyncMode: firstMode });
               if (!(out.ok && out.changed && coordinator.canUndo())) toast(out.message);
               if (out.ok && out.changed) ctx.rerenderAll();
@@ -1075,8 +1097,17 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           const latest = await loadSyncState();
           const saved = await safeSaveState({ ...latest, bookmarksEnabled: true, bookmarksInitialized: false });
           if (!saved) { await render(); return; }
-          const out = await coordinator.runSyncNow(k, { bookmarksFirstSyncMode: bmChoice });
+          let out;
+          try {
+            out = await coordinator.runSyncNow(k, { bookmarksFirstSyncMode: bmChoice });
+          } catch (syncErr) {
+            const curAfter = await loadSyncState();
+            await safeSaveState({ ...curAfter, bookmarksEnabled: false, bookmarksInitialized: false });
+            throw syncErr;
+          }
           if (!out.ok) {
+            const curAfter = await loadSyncState();
+            await safeSaveState({ ...curAfter, bookmarksEnabled: false, bookmarksInitialized: false });
             inlineSyncError = out.message;
             toast(out.message);
           } else if (!(out.changed && coordinator.canUndo())) {

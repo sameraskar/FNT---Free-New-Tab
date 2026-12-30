@@ -1,6 +1,6 @@
 import type { Dial, Doc, Folder } from '../types';
 import { letterColor } from './defaults';
-import { sanitizeIconData, sanitizeUrl, validateDoc } from './doc';
+import { sanitizeColor, sanitizeIconData, sanitizeUrl, validateDoc } from './doc';
 import { MAX_ICON_DATA_URL_CHARS, enforceIconCap } from './icon-cap';
 
 export const MAX_IMPORTER_BYTES = 10 * 1024 * 1024;
@@ -13,6 +13,7 @@ export interface ImportedDialCandidate {
   url: string;
   folderName: string | null;
   iconData?: string;
+  color?: string;
 }
 
 export interface ImportSkipReason {
@@ -146,20 +147,22 @@ function stripDangerousKeys(value: unknown): unknown {
 // ---------- Netscape bookmarks HTML (pure string tokenizer, zero innerHTML) ----------
 
 function decodeHtmlEntities(input: string): string {
-  return input
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#(\d+);/g, (_m, dec) => {
+  return input.replace(/&(?:(amp)|(lt)|(gt)|(quot)|(apos|#39)|#(\d+)|#x([0-9a-f]+));/gi, (match, amp, lt, gt, quot, apos, dec, hex) => {
+    if (amp) return '&';
+    if (lt) return '<';
+    if (gt) return '>';
+    if (quot) return '"';
+    if (apos) return "'";
+    if (dec) {
       const code = Number(dec);
       return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : '';
-    })
-    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+    }
+    if (hex) {
       const code = parseInt(hex, 16);
       return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : '';
-    });
+    }
+    return match;
+  });
 }
 
 function readAttr(tagAttrs: string, attrName: string): string | null {
@@ -527,7 +530,15 @@ export function parseJsonDials(raw: string, source: ImportSourceKind = 'json'): 
     if (folderName) folders.add(folderName);
     const iconRes = sanitizeImportedIcon(item.iconData ?? item.icon, skipped, title);
     iconsDropped += iconRes.dropped;
-    dials.push({ title, url: safeUrl, folderName, iconData: iconRes.iconData });
+    const rawColor = typeof item.color === 'string' ? item.color.trim() : '';
+    const safeColor = rawColor ? sanitizeColor(rawColor, '') : '';
+    dials.push({
+      title,
+      url: safeUrl,
+      folderName,
+      iconData: iconRes.iconData,
+      ...(safeColor ? { color: safeColor } : {}),
+    });
   }
 
   return {

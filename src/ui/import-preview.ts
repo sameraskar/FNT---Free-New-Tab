@@ -117,6 +117,17 @@ export function openImportPreviewDialog(parsed: ParsedImport, ctx: ImportPreview
     makeModeBtn('merge', 'Merge', 'Keep existing dials and skip duplicate URLs'),
     makeModeBtn('replace', 'Replace', 'Replace current dials and folders with this file'),
   );
+  modeGroup.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    const radios = [...modeGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    const idx = radios.indexOf(document.activeElement as HTMLButtonElement);
+    if (idx < 0 || radios.length < 2) return;
+    e.preventDefault();
+    const delta = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
+    const next = radios[(idx + delta + radios.length) % radios.length];
+    next.focus();
+    next.click();
+  });
 
   renderStats();
 

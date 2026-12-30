@@ -4,14 +4,30 @@ import { panelRow, type PanelRendererCtx } from './shared';
 
 export async function renderHistoryPanel(ctx: PanelRendererCtx): Promise<void> {
   const { body } = ctx;
-  const items = await api.history.search({ text: '', maxResults: 200, startTime: Date.now() - 7 * 864e5 });
-  const search = el('input', { class: 'input', type: 'search', placeholder: 'Search the last 7 days', 'aria-label': 'Search history' });
+  const search = el('input', { class: 'input', type: 'search', placeholder: 'Search history', 'aria-label': 'Search history' }) as HTMLInputElement;
   const list = el('div', { class: 'list', role: 'list' });
   body.replaceChildren(search, list);
+  let searchSeq = 0;
+
+  const queryItems = async (text: string) => {
+    const trimmed = text.trim();
+    if (trimmed) {
+      return api.history.search({ text: trimmed, maxResults: 200 });
+    }
+    return api.history.search({ text: '', maxResults: 200, startTime: Date.now() - 7 * 864e5 });
+  };
+
+  const runSearch = async () => {
+    const seq = ++searchSeq;
+    const found = await queryItems(search.value);
+    if (seq !== searchSeq) return;
+    draw(found);
+  };
+
   const draw = (itemsToDraw: any[]) => {
     list.replaceChildren();
     if (itemsToDraw.length === 0) {
-      list.append(el('p', { class: 'panel-empty', text: 'Nothing in the selected range.' }));
+      list.append(el('p', { class: 'panel-empty', text: search.value.trim() ? 'No matching history entries.' : 'Nothing in the last 7 days.' }));
       return;
     }
     for (const item of itemsToDraw.slice(0, 200)) {
@@ -23,7 +39,7 @@ export async function renderHistoryPanel(ctx: PanelRendererCtx): Promise<void> {
           e.stopPropagation();
           await api.history.deleteUrl({ url: item.url });
           toast('Removed from history');
-          void renderHistoryPanel(ctx);
+          await runSearch();
         },
       });
       del.append(icon('trash'));
@@ -32,9 +48,8 @@ export async function renderHistoryPanel(ctx: PanelRendererCtx): Promise<void> {
       );
     }
   };
-  search.addEventListener('input', async () => {
-    const found = await api.history.search({ text: search.value, maxResults: 200 });
-    draw(found);
+  search.addEventListener('input', () => {
+    void runSearch();
   });
-  draw(items);
+  await runSearch();
 }
