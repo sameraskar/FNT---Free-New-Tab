@@ -67,11 +67,6 @@ test('F-29: focus mode collapses hidden topbar actions on mobile while preservin
   const mobileBlock = css.slice(css.indexOf('@media (max-width: 720px)'));
   assert.match(
     mobileBlock,
-    /body\[data-focus-mode="true"\]\s+\.topbar-actions\s+\.btn-compact[\s\S]*?display:\s*none/,
-    'mobile focus mode collapses Add dial button',
-  );
-  assert.match(
-    mobileBlock,
     /body\[data-focus-mode="true"\]\s+\.topbar-actions\s+\[aria-label="Settings"\][\s\S]*?display:\s*none/,
     'mobile focus mode collapses Settings button',
   );
@@ -155,19 +150,19 @@ test('Light theme chrome surfaces and icons meet WCAG AA 4.5:1 on light and dark
   const dialLabelBg = parseCssColor(lightBlock.match(/\.dial-label\s*\{[^}]*background:\s*([^;]+);/)?.[1]);
   const railBg = parseCssColor(lightBlock.match(/\.rail\s*\{[^}]*background:\s*([^;]+);/)?.[1]);
   const panelBg = parseCssColor(lightBlock.match(/\.panel\s*\{[^}]*background:\s*([^;]+);/)?.[1]);
-  const reportWarn = parseCssColor(lightBlock.match(/\.report-warn\s*\{[^}]*color:\s*([^;]+);/)?.[1]);
   const danger = parseCssColor(lightBlock.match(/\.btn-danger\s*\{[^}]*color:\s*([^;]+);/)?.[1]);
   const error = parseCssColor(lightBlock.match(/\.dialog\s+\.error[\s\S]*?color:\s*([^;]+);/)?.[1]);
 
   const white = parseCssColor('#ffffff');
   const black = parseCssColor('#000000');
+  const warmPaper = parseCssColor('#f3f1ec');
+  const coolMist = parseCssColor('#eaf0f6');
 
   for (const [label, col] of [
     ['--fg', fg],
     ['--muted', muted],
     ['--faint', faint],
     ['--accent', accent],
-    ['.report-warn', reportWarn],
     ['.btn-danger', danger],
     ['.dialog .error', error],
   ]) {
@@ -178,10 +173,12 @@ test('Light theme chrome surfaces and icons meet WCAG AA 4.5:1 on light and dark
   }
 
   for (const [label, bgLayer, text] of [
-    ['topbar/brand/icon-btn/dial-add scrim over white', blendOver(chromeScrim, white), fg],
-    ['topbar/brand/icon-btn/dial-add scrim over black wallpaper', blendOver(chromeScrim, black), fg],
+    ['topbar icon-btn/dial-add scrim over white', blendOver(chromeScrim, white), fg],
+    ['topbar icon-btn/dial-add scrim over black wallpaper', blendOver(chromeScrim, black), fg],
     ['dial label scrim over white', blendOver(dialLabelBg, white), fg],
     ['dial label scrim over black wallpaper', blendOver(dialLabelBg, black), fg],
+    ['dial label directly over warm-paper light preset', warmPaper, fg],
+    ['dial label directly over cool-mist light preset', coolMist, fg],
     ['search input over white', blendOver(surface, white), fg],
     ['search input over black wallpaper', blendOver(surface, black), fg],
     ['search placeholder over black wallpaper', blendOver(surface, black), faint],
@@ -195,17 +192,17 @@ test('Light theme chrome surfaces and icons meet WCAG AA 4.5:1 on light and dark
   }
 
   for (const re of [
-    /\.brand\s*\{[^}]*background:\s*var\(--chrome-scrim\)/,
-    /\.topbar-actions\s+\.icon-btn[\s\S]*?\.topbar-actions\s+\.btn-compact\s*\{[^}]*color:\s*var\(--fg\)/,
+    /\.topbar-actions\s+\.icon-btn\s*\{[^}]*color:\s*var\(--fg\)/,
     /\.rail-item\s*\{\s*color:\s*var\(--fg\)/,
     /\.rail-summon\s*\{[^}]*color:\s*var\(--fg\)/,
     /\.page-dot::before\s*\{[^}]*background:\s*rgba\(17,\s*20,\s*24/,
     /\.toggle\s*\{\s*background:\s*rgba\(17,\s*20,\s*24/,
+    /\.toggle\[aria-checked="true"\]\s*\{\s*background:\s*var\(--accent\)/,
     /\.dial-label\s*\{[^}]*text-shadow:/,
+    /body\[data-wallpaper-tone="light"\]\s+\.dial-label[\s\S]*?background:\s*transparent/,
     /\.dial-add\s+\.dial-tile\s*\{[^}]*color:\s*var\(--fg\)/,
     /\.onboarding-card\s*\{[^}]*color:\s*var\(--fg\)/,
     /\.toast\s*\{[^}]*color:\s*var\(--fg\)/,
-    /\.report-warn\s*\{\s*color:\s*#8a4b00/,
   ]) {
     assert.match(lightBlock, re, `expected light theme override matching ${re}`);
   }

@@ -12,7 +12,6 @@ test('app.ts does not statically import settings, weather, panels, or backup', (
   assert.doesNotMatch(src, /^import\s+.*from\s+['"]\.\/data\/backup['"]/m);
   assert.doesNotMatch(src, /^import\s+\{\s*createRail\s*\}\s+from\s+['"]\.\/ui\/panels['"]/m);
   assert.match(src, /import\('\.\/ui\/settings'\)/);
-  assert.match(src, /import\('\.\/ui\/weather'\)/);
   const authSrc = readFileSync(new URL('../src/data/authoritative.ts', import.meta.url), 'utf8');
   assert.match(authSrc, /import\('\.\/backup'\)/);
   assert.match(src, /import\('\.\/ui\/panels'\)/);
@@ -23,6 +22,7 @@ test('panels.ts lazy-loads panel submodules dynamically on first open', () => {
   for (const name of ['bookmarks', 'history', 'topsites', 'apps', 'todos', 'notes']) {
     assert.match(src, new RegExp(`import\\('\\./panels/${name}'\\)`), `${name} panel is lazy-loaded`);
   }
+  assert.match(src, /import\('\.\/weather'\)/, 'weather panel is lazy-loaded');
 });
 
 test('solid, gradient, and preset wallpapers paint synchronously with zero IndexedDB hits', async () => {

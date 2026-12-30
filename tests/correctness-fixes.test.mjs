@@ -893,10 +893,12 @@ test('notes panel skips pre-delete flush and redraws on undo and Escape close', 
     };
     renderNotesPanel(ctx);
     body.querySelector('.list-row button, button.list-row').click();
-    const area = env.dom.window.document.querySelector('.dialog textarea');
+    assert.equal(env.dom.window.document.querySelector('.dialog'), null, 'notes edits inline inside the panel without opening a modal');
+    const area = body.querySelector('textarea');
+    assert.ok(area, 'inline note textarea rendered inside panel');
     area.value = 'Changed';
     area.dispatchEvent(new env.dom.window.Event('input', { bubbles: true }));
-    const delBtn = env.dom.window.document.querySelector('.dialog .btn-danger');
+    const delBtn = body.querySelector('.btn-danger');
     delBtn.click();
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(mutateCount, 1, 'Delete note runs one delete mutation without pre-delete flush');
@@ -1231,4 +1233,135 @@ test('layout and accessibility details: page dots centering, touch-action, recov
 
   const recoverySrc = readFileSync(new URL('../src/ui/recovery.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(recoverySrc, /Try again, or use Try again later\./, 'stutter typo fixed in recovery.ts');
+});
+
+test('Settings tabs preserve swatch focus without redrawing, To-dos owns Week starts on, and WebDAV starts collapsed', async () => {
+  const env = installDom();
+  const prevChrome = globalThis.chrome;
+  const storeMap = new Map();
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(k) {
+          if (typeof k === 'string') return { [k]: storeMap.get(k) };
+          return {};
+        },
+        async set(obj) { for (const [k, v] of Object.entries(obj)) storeMap.set(k, v); },
+        async remove(k) { storeMap.delete(k); },
+      },
+    },
+  };
+  try {
+    const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+    const { openSettings } = await import('../.test-build/ui/settings.js');
+    const { renderTodosPanel } = await import('../.test-build/ui/panels/todos.js');
+    const doc = createDefaultDoc();
+    openSettings({
+      getDoc: () => doc,
+      mutate: async (fn) => { fn(doc); },
+      replaceDoc: async () => true,
+      reset: async () => true,
+      pickWallpaper: async () => 'wp',
+      rerenderAll: () => {},
+      addDial: () => {},
+      newFolder: () => {},
+    });
+    const dialog = env.dom.window.document.querySelector('.dialog.wide');
+    assert.ok(dialog);
+    // Week starts on moved out of Settings into To-dos panel
+    assert.equal(dialog.querySelector('[aria-label="Week starts on"]'), null, 'Week starts on is no longer in Settings');
+    // Switch to Wallpaper tab and click a preset swatch; the button stays connected (no full redraw/focus jump).
+    dialog.querySelector('[data-settings-tab="wallpaper"]').click();
+    const wpPanel = dialog.querySelector('[data-settings-panel="wallpaper"]');
+    assert.equal(wpPanel.hidden, false);
+    const warmBtn = wpPanel.querySelector('button[aria-label="Wallpaper: Warm paper"]');
+    assert.ok(warmBtn, 'Warm paper light preset exists');
+    warmBtn.focus();
+    warmBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(warmBtn.isConnected, true, 'swatch button stays in DOM without focus jump');
+    assert.equal(warmBtn.getAttribute('aria-pressed'), 'true', 'clicked preset marked active');
+    assert.equal(doc.settings.wallpaper.presetId, 'warm-paper');
+
+    // Sync tab shows Recommended Synced folder and collapsed Advanced WebDAV server
+    dialog.querySelector('[data-settings-tab="sync"]').click();
+    await new Promise((r) => setTimeout(r, 40));
+    const syncPanel = dialog.querySelector('[data-settings-panel="sync"]');
+    assert.match(syncPanel.textContent, /Synced folder/);
+    assert.match(syncPanel.textContent, /Recommended/);
+    const davDetails = syncPanel.querySelector('details.sync-dav-details');
+    assert.ok(davDetails, 'WebDAV setup sits inside a details disclosure');
+    assert.equal(davDetails.open, false, 'WebDAV form starts collapsed when disabled');
+    dialog.querySelector('.dialog-close').click();
+
+    // To-dos panel renders the Week starts on control
+    const todoHost = env.dom.window.document.createElement('div');
+    env.dom.window.document.body.append(todoHost);
+    renderTodosPanel({
+      getDoc: () => doc,
+      mutate: async (fn) => { fn(doc); },
+      body: todoHost,
+      rerender: () => {},
+    });
+    const weekSelect = todoHost.querySelector('select[aria-label="Week starts on"]');
+    assert.ok(weekSelect, 'Week starts on lives in To-dos toolbar');
+    weekSelect.value = 'sunday';
+    weekSelect.dispatchEvent(new env.dom.window.Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(doc.settings.weekStart, 'sunday');
+  } finally {
+    globalThis.chrome = prevChrome;
+    env.restore();
+  }
+});
+
+test('fresh install in light OS preference picks a light wallpaper preset', async () => {
+  const env = installDom();
+  const prevMatch = globalThis.window?.matchMedia;
+  globalThis.window.matchMedia = () => ({ matches: true, addEventListener: () => {} });
+  try {
+    const { loadAuthoritative } = await import('../.test-build/data/authoritative.js');
+    const loaded = await loadAuthoritative({
+      get: async () => null,
+      set: async () => {},
+      clear: async () => {},
+      getBlob: async () => null,
+      putBlob: async () => {},
+      deleteBlob: async () => {},
+    });
+    assert.equal(loaded.isFreshInstall, true);
+    assert.equal(loaded.doc.settings.wallpaper.presetId, 'warm-paper');
+    assert.equal(loaded.doc.settings.wallpaper.dim, 0);
+  } finally {
+    if (prevMatch) globalThis.window.matchMedia = prevMatch;
+    env.restore();
+  }
+});
+
+test('import preview hides zero security counts and formats skip reasons in plain language', async () => {
+  const env = installDom();
+  try {
+    const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+    const { detectAndParseImport } = await import('../.test-build/data/importers.js');
+    const { openImportPreviewDialog } = await import('../.test-build/ui/import-preview.js');
+    const doc = createDefaultDoc();
+    const parsed = detectAndParseImport(
+      'title,url\nDocs,https://docs.example.com/\nGoogle,https://www.google.com/',
+      'list.csv',
+    );
+    assert.equal(parsed.ok, true);
+    openImportPreviewDialog(parsed, {
+      getDoc: () => doc,
+      replaceDoc: async () => true,
+      rerenderAll: () => {},
+    });
+    const dialog = env.dom.window.document.querySelector('.dialog.wide');
+    assert.ok(dialog);
+    assert.doesNotMatch(dialog.textContent, /Unsafe keys removed/, 'zero proto count hidden');
+    assert.doesNotMatch(dialog.textContent, /Unsupported links/, 'zero unsafe URL count hidden');
+    assert.match(dialog.textContent, /Duplicate:/, 'skip reason formatted in plain language');
+    dialog.querySelector('.dialog-close').click();
+  } finally {
+    env.restore();
+  }
 });

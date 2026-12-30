@@ -71,7 +71,20 @@ export async function loadAuthoritative(adapter: StorageAdapter): Promise<Author
       isFreshInstall: false,
     };
   }
-  if (result.state !== 'valid') return { doc: createDefaultDoc(), notice: null, isFreshInstall: true };
+  if (result.state !== 'valid') {
+    const fresh = createDefaultDoc();
+    const prefersLight = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: light)').matches
+      : false;
+    if (prefersLight) {
+      fresh.settings.wallpaper.mode = 'preset';
+      fresh.settings.wallpaper.presetId = 'warm-paper';
+      fresh.settings.wallpaper.avgColor = '#f3f1ec';
+      fresh.settings.wallpaper.color = '#f3f1ec';
+      fresh.settings.wallpaper.dim = 0;
+    }
+    return { doc: fresh, notice: null, isFreshInstall: true };
+  }
   const counts = result.sanitized ?? EMPTY_SANITIZE_COUNTS;
   return {
     doc: result.doc,

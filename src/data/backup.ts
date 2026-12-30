@@ -43,7 +43,7 @@ export const BACKUP_NUDGE_DAYS = 30;
  */
 export function backupAgeNudge(lastExportAt: string | null, now = Date.now(), maxDays = BACKUP_NUDGE_DAYS): string | null {
   if (!lastExportAt) {
-    return 'You have not exported a backup yet. Consider saving an encrypted backup in Settings.';
+    return 'You have not exported a backup yet. Save an encrypted copy below.';
   }
   const ts = Date.parse(lastExportAt);
   if (!Number.isFinite(ts)) {

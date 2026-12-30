@@ -1,9 +1,9 @@
 import type { Doc, WeatherCity } from '../types';
 import { el, icon, openDialog, showUndoToast, toast } from './dom';
+import type { PanelRendererCtx } from './panels/shared';
 
 const GEO_URL = 'https://geocoding-api.open-meteo.com/v1/search';
 const FORECAST_URL = 'https://api.open-meteo.com/v1/forecast';
-/** A request that hangs would leave the panel on its skeleton forever. */
 const REQUEST_TIMEOUT_MS = 15000;
 
 export function fetchWithTimeout(url: string): Promise<Response> {
@@ -56,17 +56,11 @@ export function clearWeatherCache(): void {
   }
 }
 
-export function createWeatherPanel(ctx: {
-  getDoc: () => Doc;
-  mutate: (fn: (doc: Doc) => void, msg?: string) => Promise<void>;
-}): () => void {
-  return () => openWeatherDialog(ctx);
-}
-
-function openWeatherDialog(ctx: { getDoc: () => Doc; mutate: (fn: (doc: Doc) => void, msg?: string) => Promise<void> }): void {
-  const body = el('div', {});
+function mountWeatherView(
+  body: HTMLElement,
+  ctx: { getDoc: () => Doc; mutate: (fn: (doc: Doc) => void, msg?: string) => Promise<void> },
+): void {
   let selectedId: string | null = ctx.getDoc().weatherCities[0]?.id ?? null;
-  let dialog: { close: () => void; root: HTMLElement } | null = null;
 
   const draw = async () => {
     body.replaceChildren();
@@ -82,7 +76,7 @@ function openWeatherDialog(ctx: { getDoc: () => Doc; mutate: (fn: (doc: Doc) => 
       e.preventDefault();
       const q = search.value.trim();
       if (!q) return;
-      results.replaceChildren(el('p', { class: 'panel-empty', text: 'Searching Open-Meteo…' }));
+      results.replaceChildren(el('p', { class: 'panel-empty', text: 'Searching...' }));
       try {
         const res = await fetchWithTimeout(`${GEO_URL}?name=${encodeURIComponent(q)}&count=6&language=en&format=json`);
         if (!res.ok) throw new Error(`Weather service answered ${res.status}`);
@@ -90,7 +84,7 @@ function openWeatherDialog(ctx: { getDoc: () => Doc; mutate: (fn: (doc: Doc) => 
         results.replaceChildren();
         const list = (data.results ?? []) as Array<{ id: number; name: string; country?: string; admin1?: string; latitude: number; longitude: number }>;
         if (list.length === 0) {
-          results.append(el('p', { class: 'panel-empty', text: 'No city matched. Try a different spelling or add the country.' }));
+          results.append(el('p', { class: 'panel-empty', text: 'No city matched. Try a different spelling or include the country.' }));
           return;
         }
         for (const place of list) {
@@ -125,14 +119,13 @@ function openWeatherDialog(ctx: { getDoc: () => Doc; mutate: (fn: (doc: Doc) => 
       }
     });
 
-    body.append(
-      el('p', { class: 'lede', style: 'margin-bottom:12px', text: 'Weather comes from Open-Meteo, with no API key. This page never asks for your location; you choose cities yourself. Results are cached for 30 minutes.' }),
-      form,
-      results,
-    );
+    body.append(form, results);
 
     if (cities.length === 0) {
-      body.append(el('p', { class: 'panel-empty', text: 'No cities saved yet. Search above to add one. No weather request is made until you do.' }));
+      body.append(
+        el('p', { class: 'panel-empty', text: 'Search for a city above for current conditions and a 5-day forecast.' }),
+        el('p', { class: 'row-sub', text: 'Forecast data from Open-Meteo.' }),
+      );
       return;
     }
 
@@ -178,15 +171,28 @@ function openWeatherDialog(ctx: { getDoc: () => Doc; mutate: (fn: (doc: Doc) => 
     body.append(chips);
 
     const output = el('div', {});
-    body.append(output);
+    body.append(output, el('p', { class: 'row-sub', style: 'margin-top:14px', text: 'Forecast data from Open-Meteo.' }));
     const activeCity = cities.find((c) => c.id === selectedId) ?? cities[0];
     if (!activeCity) return;
     void renderForecast(activeCity, output, ctx.getDoc().settings.temperatureUnit, () => void draw());
   };
 
-  dialog = openDialog({ title: 'Weather', body, wide: true });
-  void dialog;
   void draw();
+}
+
+export function renderWeatherPanel(ctx: PanelRendererCtx): void {
+  mountWeatherView(ctx.body, ctx);
+}
+
+export function createWeatherPanel(ctx: {
+  getDoc: () => Doc;
+  mutate: (fn: (doc: Doc) => void, msg?: string) => Promise<void>;
+}): () => void {
+  return () => {
+    const body = el('div', {});
+    openDialog({ title: 'Weather', body, wide: true });
+    mountWeatherView(body, ctx);
+  };
 }
 
 async function renderForecast(
@@ -197,7 +203,7 @@ async function renderForecast(
 ): Promise<void> {
   const cached = readCache(city.id, unit);
   const fresh = cached && Date.now() - cached.ts < CACHE_TTL;
-  container.replaceChildren(el('p', { class: 'panel-empty', text: fresh ? 'Updating…' : 'Loading the forecast…' }));
+  container.replaceChildren(el('p', { class: 'panel-empty', text: fresh ? 'Updating...' : 'Loading forecast...' }));
 
   const paint = (data: any, fromCache: boolean) => {
     const current = data.current;
@@ -227,7 +233,7 @@ async function renderForecast(
     }
     if (fromCache) {
       const age = Math.round((Date.now() - cached!.ts) / 60000);
-      wrap.append(el('p', { class: 'row-sub', style: 'margin-top:12px', text: `Showing cached weather from ${age} min ago.` }));
+      wrap.append(el('p', { class: 'row-sub', style: 'margin-top:12px', text: `Updated ${age} min ago.` }));
     }
     container.replaceChildren(wrap);
   };
@@ -253,7 +259,7 @@ async function renderForecast(
     }
     container.replaceChildren(
       el('div', { class: 'permission-gate', role: 'alert' },
-        el('p', { text: `Could not load weather: ${(err as Error).message}. Check the connection and try again.` }),
+        el('p', { text: `Could not load weather: ${(err as Error).message}. Check your connection and try again.` }),
         el('button', { class: 'btn', type: 'button', text: 'Try again', onclick: () => rerender() })),
     );
   }

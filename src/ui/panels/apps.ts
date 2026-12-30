@@ -1,6 +1,12 @@
 import { api, isFirefox, openUrl } from '../../platform/index';
-import { el, icon, toast } from '../dom';
+import { el, toast } from '../dom';
 import { panelRow, type PanelRendererCtx } from './shared';
+
+function appTypeLabel(type: string): string {
+  if (type === 'extension') return 'Extension';
+  if (type === 'hosted_app' || type === 'packaged_app') return 'App';
+  return 'Add-on';
+}
 
 export async function renderAppsPanel(ctx: PanelRendererCtx): Promise<void> {
   const { body } = ctx;
@@ -12,30 +18,36 @@ export async function renderAppsPanel(ctx: PanelRendererCtx): Promise<void> {
     const canToggle = !isSelf && !isFirefox() && api.management.setEnabled;
     const toggle = canToggle
       ? el('button', {
-          class: 'mini-btn',
+          class: 'toggle',
           type: 'button',
+          role: 'switch',
+          'aria-checked': String(Boolean(app.enabled)),
           'aria-label': `${app.enabled ? 'Disable' : 'Enable'} ${app.name}`,
           onclick: async (e: Event) => {
             e.stopPropagation();
+            const btn = e.currentTarget as HTMLButtonElement;
+            const prev = Boolean(app.enabled);
+            btn.setAttribute('aria-checked', String(!prev));
             try {
-              await api.management.setEnabled(app.id, !app.enabled);
-              toast(`${app.name} ${app.enabled ? 'disabled' : 'enabled'}`);
+              await api.management.setEnabled(app.id, !prev);
+              toast(`${app.name} ${prev ? 'disabled' : 'enabled'}`);
               void renderAppsPanel(ctx);
             } catch {
+              btn.setAttribute('aria-checked', String(prev));
               toast('The browser refused that change');
             }
           },
-        }, icon(app.enabled ? 'check' : 'refresh'))
-      : el('span', { class: 'row-sub', style: 'padding-right:6px', text: isSelf ? 'this page' : '' });
-    list.append(panelRow(app.name, `${app.type} · ${app.enabled ? 'enabled' : 'disabled'}`, () => {
+        })
+      : el('span', { class: 'row-sub', style: 'padding-right:6px', text: isSelf ? 'This page' : '' });
+    list.append(panelRow(app.name, `${appTypeLabel(app.type)} · ${app.enabled ? 'Enabled' : 'Disabled'}`, () => {
       if (app.homepageUrl) openUrl(app.homepageUrl);
       else if (app.optionsUrl) openUrl(app.optionsUrl);
       else toast('This item has no launch page');
     }, app.icons?.[0]?.url ?? null, toggle));
   }
   const note = isFirefox()
-    ? 'Firefox does not let an extension enable or disable other add-ons here, so only the list and open actions are available.'
-    : 'Web extensions cannot enable or disable each other on this browser version in all cases; where the browser refuses, a message is shown.';
+    ? 'Firefox only allows viewing and opening add-ons from here.'
+    : 'Some browsers restrict toggling other extensions from a new tab page.';
   body.replaceChildren(
     el('p', { class: 'muted', style: 'font-size:12px;color:var(--faint);margin:0 0 10px', text: note }),
     list,

@@ -200,20 +200,20 @@ test('C-06: clearCompletedTodos records tombstones and resequences remaining tod
 test('focus mode hides Add dial tile, restores it when off, and keeps search bar pinned in its column', async () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   assert.match(css, /#search-slot\s*\{[^}]*grid-column:\s*2/, '#search-slot is pinned to desktop column 2');
-  assert.match(css, /\.brand\s*\{[^}]*grid-column:\s*1/, '.brand is pinned to desktop column 1');
+  assert.match(css, /\.topbar-spacer\s*\{[^}]*grid-column:\s*1/, '.topbar-spacer is pinned to desktop column 1');
   assert.match(css, /\.topbar-actions\s*\{[^}]*grid-column:\s*3/, '.topbar-actions is pinned to desktop column 3');
 
   const focusDisplayBlock = css.match(/body\[data-focus-mode="true"\]\s+\.rail[\s\S]*?\{([^}]*)\}/)?.[1] ?? '';
   assert.match(focusDisplayBlock, /display:\s*none/, 'fixed chrome and Add dial use display: none');
   assert.match(css, /body\[data-focus-mode="true"\]\s+\.dial-add/, 'focus mode explicitly hides .dial-add');
 
-  const focusBrandBlock = css.match(/body\[data-focus-mode="true"\]\s+\.brand[\s\S]*?\{([^}]*)\}/)?.[1] ?? '';
-  assert.match(focusBrandBlock, /visibility:\s*hidden/, 'header chrome uses visibility: hidden so layout never shifts');
-  assert.match(focusBrandBlock, /pointer-events:\s*none/, 'hidden header chrome ignores pointer events');
-  assert.doesNotMatch(focusBrandBlock, /display:\s*none/, 'header chrome does not collapse grid column 1');
+  const focusHeaderBlock = css.match(/body\[data-focus-mode="true"\]\s+\.topbar-actions\s+\[aria-label="Settings"\][\s\S]*?\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(focusHeaderBlock, /visibility:\s*hidden/, 'header chrome uses visibility: hidden so layout never shifts');
+  assert.match(focusHeaderBlock, /pointer-events:\s*none/, 'hidden header chrome ignores pointer events');
+  assert.doesNotMatch(focusHeaderBlock, /display:\s*none/, 'desktop header chrome does not collapse grid tracks');
   assert.equal(/body\[data-focus-mode="true"\]\s+\.shell\s*\{[^}]*padding-right/.test(css), false, 'focus mode must not shift .shell padding');
 
-  const dom = new JSDOM('<!doctype html><html><body><header class="topbar"><div class="brand"></div><div id="search-slot"></div><div class="topbar-actions"><button class="btn-compact"></button><button aria-label="Settings"></button><button data-role="focus-toggle"></button></div></header><div id="grid"></div></body></html>');
+  const dom = new JSDOM('<!doctype html><html><body><header class="topbar"><div class="topbar-spacer"></div><div id="search-slot"></div><div class="topbar-actions"><button data-role="focus-toggle"></button><button aria-label="Settings"></button></div></header><div id="grid"></div></body></html>');
   const prevDoc = globalThis.document;
   globalThis.document = dom.window.document;
   const { renderGrid } = await import('../.test-build/ui/grid.js');

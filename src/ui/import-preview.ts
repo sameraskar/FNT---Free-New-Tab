@@ -7,7 +7,7 @@ import {
   type ImportSourceKind,
   type ParsedImport,
 } from '../data/importers';
-import { el, openDialog, toast } from './dom';
+import { el, openDialog, plural, toast } from './dom';
 import { resizeIconDataUrl } from './wallpaper';
 
 const SOURCE_LABELS: Record<ImportSourceKind, string> = {
@@ -15,8 +15,16 @@ const SOURCE_LABELS: Record<ImportSourceKind, string> = {
   bonjourr: 'Bonjourr JSON',
   csv: 'CSV dial list',
   json: 'JSON dial list',
-  legacy: 'Legacy backup',
+  legacy: 'Infinity New Tab backup',
   collection: 'Dial collection',
+};
+
+const SKIP_REASON_LABELS: Record<string, string> = {
+  duplicate: 'Duplicate',
+  'unsafe-url': 'Unsupported link',
+  'icon-rejected': 'Icon skipped',
+  'icon-too-large': 'Icon too large',
+  'invalid-entry': 'Invalid entry',
 };
 
 export interface ImportPreviewCtx {
@@ -62,18 +70,23 @@ export function openImportPreviewDialog(parsed: ParsedImport, ctx: ImportPreview
 
   const renderStats = () => {
     const preview = previewImport(parsed, ctx.getDoc(), mode);
-    const cells = el(
-      'div',
-      { class: 'report-grid' },
+    const statItems: HTMLElement[] = [
       statCell(String(preview.dialsToAdd), 'Dials to add'),
       statCell(String(preview.foldersToAdd), 'Folders to add'),
       statCell(String(preview.duplicatesSkipped), 'Duplicates skipped'),
-      statCell(String(preview.unsafeUrlsDropped), 'Unsafe URLs dropped'),
-      statCell(String(preview.iconsDropped), 'Icons dropped'),
-      statCell(String(preview.protoKeysStripped), 'Unsafe keys stripped'),
-    );
+    ];
+    if (preview.unsafeUrlsDropped > 0) {
+      statItems.push(statCell(String(preview.unsafeUrlsDropped), 'Unsupported links'));
+    }
+    if (preview.iconsDropped > 0) {
+      statItems.push(statCell(String(preview.iconsDropped), 'Icons skipped'));
+    }
+    if (preview.protoKeysStripped > 0) {
+      statItems.push(statCell(String(preview.protoKeysStripped), 'Unsafe keys removed'));
+    }
+    const cells = el('div', { class: 'report-grid' }, ...statItems);
     summaryHost.replaceChildren(
-      el('p', { class: 'hint', text: `Detected format: ${SOURCE_LABELS[preview.source]} (${preview.dialsFound} dial(s) in file).` }),
+      el('p', { class: 'hint', text: `Detected format: ${SOURCE_LABELS[preview.source]} (${plural(preview.dialsFound, 'dial')} in file).` }),
       cells,
     );
 
@@ -82,10 +95,11 @@ export function openImportPreviewDialog(parsed: ParsedImport, ctx: ImportPreview
       skipList.append(el('li', { text: 'Nothing skipped.' }));
     } else {
       for (const item of preview.skipped.slice(0, 50)) {
-        skipList.append(el('li', { text: `${item.reason}: ${item.detail}` }));
+        const label = SKIP_REASON_LABELS[item.reason] ?? item.reason;
+        skipList.append(el('li', { text: `${label}: ${item.detail}` }));
       }
       if (preview.skipped.length > 50) {
-        skipList.append(el('li', { text: `And ${preview.skipped.length - 50} more skipped item(s).` }));
+        skipList.append(el('li', { text: `And ${plural(preview.skipped.length - 50, 'more skipped item')}.` }));
       }
     }
   };
@@ -156,7 +170,7 @@ export function openImportPreviewDialog(parsed: ParsedImport, ctx: ImportPreview
           if (!ok) return false;
           ctx.rerenderAll();
           ctx.onAfterImport?.();
-          toast(`Imported ${preview.dialsToAdd} dial${preview.dialsToAdd === 1 ? '' : 's'} (${preview.duplicatesSkipped} duplicate${preview.duplicatesSkipped === 1 ? '' : 's'} skipped)`);
+          toast(`Imported ${plural(preview.dialsToAdd, 'dial')} (${plural(preview.duplicatesSkipped, 'duplicate')} skipped)`);
           return true;
         },
       },

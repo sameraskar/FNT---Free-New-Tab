@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0%" stop-color="#f7f5f0"/>
+      <stop offset="55%" stop-color="#f2efe8"/>
+      <stop offset="100%" stop-color="#e9e4da"/>
+    </linearGradient>
+    <pattern id="linen" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M0 32H64" stroke="#8b7d6b" stroke-opacity="0.045" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#paper)"/>
+  <rect width="1920" height="1080" fill="url(#linen)"/>
+  <path d="M0 860 Q960 810 1920 875 L1920 1080 L0 1080 Z" fill="#dfd8cb" fill-opacity="0.35"/>
+</svg>

@@ -9,6 +9,7 @@ export interface Preset {
   file: string;
   swatch: string;
   avgColor: string;
+  tone: 'dark' | 'light';
 }
 
 export interface GradientDef {
@@ -19,21 +20,46 @@ export interface GradientDef {
 }
 
 export const PRESETS: Preset[] = [
-  { id: 'quiet-dusk', name: 'Quiet dusk', file: 'wallpapers/quiet-dusk.svg', swatch: 'linear-gradient(160deg,#1b2430,#101317)', avgColor: '#161c24' },
-  { id: 'slate-horizon', name: 'Slate horizon', file: 'wallpapers/slate-horizon.svg', swatch: 'linear-gradient(170deg,#2a3138,#14171a)', avgColor: '#1f2429' },
-  { id: 'moss-light', name: 'Moss light', file: 'wallpapers/moss-light.svg', swatch: 'linear-gradient(150deg,#20302a,#101614)', avgColor: '#18231f' },
-  { id: 'ember-ridge', name: 'Ember ridge', file: 'wallpapers/ember-ridge.svg', swatch: 'linear-gradient(155deg,#32221d,#141010)', avgColor: '#231917' },
-  { id: 'tide', name: 'Tide', file: 'wallpapers/tide.svg', swatch: 'linear-gradient(165deg,#1b2a33,#0e1418)', avgColor: '#151f26' },
-  { id: 'paper-night', name: 'Paper night', file: 'wallpapers/paper-night.svg', swatch: 'linear-gradient(180deg,#1d1f22,#111315)', avgColor: '#17191b' },
+  { id: 'quiet-dusk', name: 'Quiet dusk', file: 'wallpapers/quiet-dusk.svg', swatch: 'linear-gradient(160deg,#19232f,#0f1318)', avgColor: '#161c24', tone: 'dark' },
+  { id: 'slate-horizon', name: 'Slate grid', file: 'wallpapers/slate-horizon.svg', swatch: 'linear-gradient(170deg,#232830,#121519)', avgColor: '#1f2429', tone: 'dark' },
+  { id: 'moss-light', name: 'Pine shade', file: 'wallpapers/moss-light.svg', swatch: 'linear-gradient(150deg,#1e2d27,#0f1613)', avgColor: '#18231f', tone: 'dark' },
+  { id: 'ember-ridge', name: 'Ember ridge', file: 'wallpapers/ember-ridge.svg', swatch: 'linear-gradient(155deg,#2c211d,#141110)', avgColor: '#231917', tone: 'dark' },
+  { id: 'warm-paper', name: 'Warm paper', file: 'wallpapers/warm-paper.svg', swatch: 'linear-gradient(160deg,#f7f5f0,#e9e4da)', avgColor: '#f3f1ec', tone: 'light' },
+  { id: 'cool-mist', name: 'Cool mist', file: 'wallpapers/cool-mist.svg', swatch: 'linear-gradient(160deg,#eef4f8,#dbe6ee)', avgColor: '#eaf0f6', tone: 'light' },
 ];
 
 export const GRADIENTS: GradientDef[] = [
-  { id: 'accent-fade', name: 'Accent fade', css: 'linear-gradient(150deg,#12305c 0%,#121417 62%)', avgColor: '#12223a' },
+  { id: 'accent-fade', name: 'Ocean slate', css: 'linear-gradient(150deg,#11323b 0%,#121417 62%)', avgColor: '#122229' },
   { id: 'deep-sea', name: 'Deep sea', css: 'linear-gradient(160deg,#0d2b2f 0%,#121417 70%)', avgColor: '#102023' },
   { id: 'clay', name: 'Clay', css: 'linear-gradient(140deg,#3a2622 0%,#121417 68%)', avgColor: '#261d1d' },
   { id: 'violet-hush', name: 'Violet hush', css: 'linear-gradient(150deg,#2a1d3a 0%,#121417 66%)', avgColor: '#1e1929' },
   { id: 'graphite', name: 'Graphite', css: 'linear-gradient(135deg,#24272b 0%,#0e1013 80%)', avgColor: '#191c1f' },
 ];
+
+function hexLuminance(hex: string): number {
+  const clean = hex.trim().replace(/^#/, '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.slice(0, 6);
+  if (!/^[0-9a-f]{6}$/i.test(full)) return 0;
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16) / 255);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function isLightWallpaper(
+  wp: Settings['wallpaper'],
+  flags?: Pick<Settings, 'dailyWallpaper' | 'randomWallpaper'>,
+): boolean {
+  if (wp.mode === 'preset') {
+    let presetId = wp.presetId;
+    if (flags?.dailyWallpaper) presetId = presetForDate().id;
+    if (flags?.randomWallpaper) presetId = randomPreset().id;
+    const preset = PRESETS.find((p) => p.id === presetId) ?? PRESETS[0];
+    return preset.tone === 'light';
+  }
+  if (wp.mode === 'color') {
+    return hexLuminance(wp.color || '#121417') > 0.62;
+  }
+  return false;
+}
 
 export function averageColorForWallpaper(
   wp: Settings['wallpaper'],
@@ -176,7 +202,10 @@ export async function applyWallpaper(settings: Settings, adapter: StorageAdapter
   if (!layer || !dim) return;
   // First paint uses the stored average colour synchronously before any IndexedDB blob resolves.
   const avgColor = averageColorForWallpaper(settings.wallpaper, settings);
+  const tone = isLightWallpaper(settings.wallpaper, settings) ? 'light' : 'dark';
   root.dataset.wallpaperMode = settings.wallpaper.mode;
+  root.dataset.wallpaperTone = tone;
+  if (document.body) document.body.dataset.wallpaperTone = tone;
   root.style.backgroundColor = avgColor;
   layer.style.backgroundColor = avgColor;
   layer.style.filter = settings.wallpaper.blur > 0 ? `blur(${settings.wallpaper.blur}px)` : 'none';

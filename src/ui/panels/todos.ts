@@ -15,12 +15,17 @@ export function renderTodosPanel(ctx: PanelRendererCtx): void {
   const sortSelect = el('select', { class: 'select todo-sort-select', 'aria-label': 'Sort to-dos' },
     el('option', { value: 'manual', text: 'Manual order' }),
     el('option', { value: 'dueDate', text: 'Due date' }),
-    el('option', { value: 'createdAt', text: 'Newest first' }));
+    el('option', { value: 'createdAt', text: 'Newest first' })) as HTMLSelectElement;
   sortSelect.value = ctx.getDoc().settings.todoSort ?? 'manual';
 
+  const weekSelect = el('select', { class: 'select todo-week-select', 'aria-label': 'Week starts on' },
+    el('option', { value: 'monday', text: 'Mon' }),
+    el('option', { value: 'sunday', text: 'Sun' })) as HTMLSelectElement;
+  weekSelect.value = ctx.getDoc().settings.weekStart ?? 'monday';
+
   const toolbar = el('div', { class: 'todo-toolbar' },
-    el('span', { class: 'row-sub', text: 'Sort' }),
-    sortSelect);
+    el('label', { class: 'todo-toolbar-group' }, el('span', { class: 'todo-date-label', text: 'Week' }), weekSelect),
+    el('label', { class: 'todo-toolbar-group' }, el('span', { class: 'todo-date-label', text: 'Sort' }), sortSelect));
 
   const list = el('div', { class: 'todo-list' });
   const footer = el('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-top:14px' });
@@ -39,18 +44,24 @@ export function renderTodosPanel(ctx: PanelRendererCtx): void {
     void commit((d) => { d.settings.todoSort = mode; });
   });
 
+  weekSelect.addEventListener('change', () => {
+    const ws = weekSelect.value === 'sunday' ? 'sunday' : 'monday';
+    void commit((d) => { d.settings.weekStart = ws; });
+  });
+
   const draw = () => {
     const doc = ctx.getDoc();
     const sortMode: TodoSortMode = doc.settings.todoSort ?? 'manual';
     const weekStart = doc.settings.weekStart ?? 'monday';
     const collapsed = Boolean(doc.settings.todoCompletedCollapsed);
     sortSelect.value = sortMode;
+    weekSelect.value = weekStart;
 
     const { open: openItems, completed } = partitionTodos(doc.todos, sortMode);
     list.replaceChildren();
 
     if (doc.todos.length === 0) {
-      list.append(el('p', { class: 'panel-empty', text: 'No to-dos yet. Add one above; the count shows on the rail badge.' }));
+      list.append(el('p', { class: 'panel-empty', text: 'No to-dos yet.' }));
     }
 
     const bindReorder = (rowEl: HTMLElement, todo: Todo) => {

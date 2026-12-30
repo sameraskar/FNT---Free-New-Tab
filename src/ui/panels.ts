@@ -6,7 +6,7 @@ import { el, icon, isDialogOpen, toast } from './dom';
 export interface PanelContext {
   getDoc: () => Doc;
   mutate: (fn: (doc: Doc) => void, message?: string) => Promise<void>;
-  openWeather: () => void;
+  openWeather?: () => void;
 }
 
 type PanelKind = 'bookmarks' | 'history' | 'topsites' | 'apps' | 'todos' | 'notes' | 'weather';
@@ -23,13 +23,14 @@ export interface RailHandle {
 export const SIDEBAR_HIDE_DELAY = 500;
 export const SIDEBAR_HOT_ZONE = 14;
 
-const PANEL_META: Record<Exclude<PanelKind, 'weather'>, { title: string; icon: string; perm?: PermName; reason?: string }> = {
-  bookmarks: { title: 'Bookmarks', icon: 'bookmark', perm: 'bookmarks', reason: 'To show your browser bookmarks in this panel.' },
-  history: { title: 'History', icon: 'history', perm: 'history', reason: 'To show your recent browsing and let you delete entries.' },
-  topsites: { title: 'Top sites', icon: 'compass', perm: 'topSites', reason: "To read the browser's own top sites list. It is read only when you open this panel, and nothing is stored." },
-  apps: { title: 'Apps & extensions', icon: 'apps', perm: 'management', reason: 'To list installed apps and extensions so you can open or disable them.' },
+const PANEL_META: Record<PanelKind, { title: string; icon: string; perm?: PermName; reason?: string }> = {
+  bookmarks: { title: 'Bookmarks', icon: 'bookmark', perm: 'bookmarks', reason: 'Show your browser bookmarks in this panel.' },
+  history: { title: 'History', icon: 'history', perm: 'history', reason: 'Show your recent browsing history and let you remove entries.' },
+  topsites: { title: 'Top sites', icon: 'compass', perm: 'topSites', reason: 'Show your browser top sites list in this panel.' },
+  apps: { title: 'Apps & extensions', icon: 'apps', perm: 'management', reason: 'List installed apps and extensions so you can open or toggle them.' },
   todos: { title: 'To-dos', icon: 'todo' },
   notes: { title: 'Notes', icon: 'notes' },
+  weather: { title: 'Weather', icon: 'weather' },
 };
 
 // The rail's Escape handler is bound once per document. A retried boot swaps
@@ -131,7 +132,7 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
   const renderRail = () => {
     rail.replaceChildren();
     for (const kind of order) {
-      const meta = kind === 'weather' ? { title: 'Weather', icon: 'weather' } : PANEL_META[kind];
+      const meta = PANEL_META[kind];
       const btn = el('button', {
         class: 'rail-item',
         type: 'button',
@@ -187,10 +188,6 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
   function open(kind: PanelKind) {
     if (mode === 'hidden') return;
     if (mode === 'auto') setRaised(true);
-    if (kind === 'weather') {
-      ctx.openWeather();
-      return;
-    }
     active = kind;
     lastTriggerKind = kind;
     panel.classList.add('open');
@@ -240,7 +237,7 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
     });
   }
 
-  async function renderPanel(kind: Exclude<PanelKind, 'weather'>) {
+  async function renderPanel(kind: PanelKind) {
     const seq = ++panelRenderSeq;
     const meta = PANEL_META[kind];
     titleEl.textContent = meta.title;
@@ -288,6 +285,10 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
         const { renderNotesPanel } = await import('./panels/notes');
         if (seq !== panelRenderSeq || active !== kind) return;
         renderNotesPanel(rCtx);
+      } else if (kind === 'weather') {
+        const { renderWeatherPanel } = await import('./weather');
+        if (seq !== panelRenderSeq || active !== kind) return;
+        renderWeatherPanel(rCtx);
       }
     } catch (err) {
       if (seq !== panelRenderSeq || active !== kind) return;

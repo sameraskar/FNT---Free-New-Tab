@@ -1,6 +1,6 @@
 import type { Note } from '../../types';
 import { addNote, captureNoteUndo, deleteNote, restoreNoteUndo } from '../../data/ops';
-import { el, formatRelative, openDialog, showUndoToast } from '../dom';
+import { el, formatRelative, icon, plural, showUndoToast } from '../dom';
 import { panelRow, type PanelRendererCtx } from './shared';
 
 export function renderNotesPanel(ctx: PanelRendererCtx): void {
@@ -12,34 +12,48 @@ export function renderNotesPanel(ctx: PanelRendererCtx): void {
   newBtn.addEventListener('click', async () => {
     let created: Note | null = null;
     await ctx.mutate((d) => { created = addNote(d); });
-    if (created) openNote(ctx, (created as Note).id);
+    if (created) openNoteInline(ctx, (created as Note).id);
   });
   const toolbar = el(
     'div',
     { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:10px' },
-    el('span', { class: 'muted', style: 'font-size:12px;color:var(--faint)', text: `${notes.length} note${notes.length === 1 ? '' : 's'}` }),
+    el('span', { class: 'muted', style: 'font-size:12px;color:var(--faint)', text: plural(notes.length, 'note') }),
     newBtn,
   );
   body.replaceChildren(toolbar, list);
   if (notes.length === 0) {
-    list.append(el('p', { class: 'panel-empty', text: 'No notes yet. Notes save automatically as you type.' }));
+    list.append(el('p', { class: 'panel-empty', text: 'No notes yet.' }));
     return;
   }
   for (const note of notes) {
-    list.append(panelRow(note.title || 'Untitled note', `${formatRelative(note.updatedAt)} · ${note.body.slice(0, 60) || 'empty'}`, () => openNote(ctx, note.id)));
+    list.append(
+      panelRow(
+        note.title || 'Untitled note',
+        `${formatRelative(note.updatedAt)} · ${note.body.slice(0, 60) || 'Empty'}`,
+        () => openNoteInline(ctx, note.id),
+      ),
+    );
   }
 }
 
-function openNote(ctx: PanelRendererCtx, noteId: string): void {
+function openNoteInline(ctx: PanelRendererCtx, noteId: string): void {
   const note = ctx.getDoc().notes.find((n) => n.id === noteId);
-  if (!note) return;
-  const title = el('input', { class: 'input', value: note.title, 'aria-label': 'Note title' });
-  const area = el('textarea', { class: 'textarea', 'aria-label': 'Note body', placeholder: 'Write something. Changes save automatically.' });
+  if (!note) {
+    renderNotesPanel(ctx);
+    return;
+  }
+  const { body } = ctx;
+  const title = el('input', { class: 'input', value: note.title, 'aria-label': 'Note title', placeholder: 'Title' }) as HTMLInputElement;
+  const area = el('textarea', { class: 'textarea note-inline-area', 'aria-label': 'Note body', placeholder: 'Write a note...' }) as HTMLTextAreaElement;
   area.value = note.body;
+
   let timer: ReturnType<typeof setTimeout> | null = null;
   const savedLabel = el('span', { class: 'row-sub', text: 'Saved' });
   const flush = async () => {
-    if (timer) { clearTimeout(timer); timer = null; }
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
     await ctx.mutate((d) => {
       const n = d.notes.find((x) => x.id === note.id);
       if (n) {
@@ -58,52 +72,38 @@ function openNote(ctx: PanelRendererCtx, noteId: string): void {
   title.addEventListener('input', schedule);
   area.addEventListener('input', schedule);
 
-  let closed = false;
-  const dialog = openDialog({
-    title: 'Note',
-    wide: true,
-    body: el('div', { class: 'field' }, title, area,
-      el('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-top:6px' }, savedLabel,
-        el('button', {
-          class: 'btn btn-danger',
-          type: 'button',
-          text: 'Delete note',
-          onclick: async () => {
-            if (timer) {
-              clearTimeout(timer);
-              timer = null;
-            }
-            const snap = captureNoteUndo(ctx.getDoc(), note.id);
-            await ctx.mutate((d) => { deleteNote(d, note.id); });
-            if (snap) {
-              showUndoToast('Note deleted', async () => {
-                await ctx.mutate((d) => restoreNoteUndo(d, snap));
-                ctx.rerender();
-              });
-            }
-            closed = true;
-            dialog.close();
-            ctx.rerender();
-          },
-        }))),
-    actions: [{
-      label: 'Done',
-      kind: 'primary',
-      onClick: async () => {
-        await flush();
-        closed = true;
-        ctx.rerender();
-      },
-    }],
-    onClose: () => {
-      if (!closed) {
-        closed = true;
-        if (timer) {
-          void flush().then(() => ctx.rerender(), () => undefined);
-        } else {
-          ctx.rerender();
-        }
+  const backBtn = el('button', {
+    class: 'btn',
+    type: 'button',
+    onclick: async () => {
+      if (timer) await flush();
+      ctx.rerender();
+    },
+  }, icon('chevronLeft'), el('span', { text: 'Notes' }));
+
+  const delBtn = el('button', {
+    class: 'btn btn-danger',
+    type: 'button',
+    text: 'Delete note',
+    onclick: async () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
       }
+      const snap = captureNoteUndo(ctx.getDoc(), note.id);
+      await ctx.mutate((d) => { deleteNote(d, note.id); });
+      if (snap) {
+        showUndoToast('Note deleted', async () => {
+          await ctx.mutate((d) => restoreNoteUndo(d, snap));
+          ctx.rerender();
+        });
+      }
+      ctx.rerender();
     },
   });
+
+  const nav = el('div', { class: 'note-inline-nav' }, backBtn, savedLabel);
+  const foot = el('div', { class: 'note-inline-foot' }, delBtn);
+  body.replaceChildren(el('div', { class: 'note-inline' }, nav, title, area, foot));
+  area.focus();
 }

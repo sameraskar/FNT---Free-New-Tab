@@ -190,13 +190,14 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
     onUndoAvailable: (_prev, _report, kind) => showSyncUndoToast(ctx, coordinator, kind ?? 'merge'),
   });
 
-  // Draft UI state preserved across re-renders (F-18, F-19, F-21).
+  // Draft UI state preserved across re-renders.
   let draftInitialized = false;
   let draftProvider: WebDavProviderId = 'koofr';
   let draftUrl = WEBDAV_PRESETS.koofr.defaultUrl;
   let draftUrlEdited = false;
   let draftUsername = '';
   let draftPassword = '';
+  let davDetailsOpen = false;
   let inlineDavError = '';
   let inlineSyncError = '';
 
@@ -397,19 +398,21 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
     content.className = '';
     content.replaceChildren();
 
-    // Route 1: Sync file (default route)
+    // Route 1: Synced folder (recommended)
     const route1 = el('div', { class: 'sync-route-card', 'data-route': 'file' });
     route1.append(
       el('div', { class: 'sync-route-head' },
-        el('strong', { text: 'Route 1: Sync file (default)' }),
+        el('div', { class: 'sync-route-title' },
+          el('strong', { text: 'Synced folder' }),
+          el('span', { class: 'sync-badge sync-badge-rec', text: 'Recommended' })),
         el('span', { class: 'hint', text: fsa ? (state.fileEnabled ? (needsReconnect ? 'Reconnect needed' : 'Ready') : 'Off') : 'Manual on Firefox' })),
       el('p', {
         class: 'hint',
-        text: 'Sync through a folder you already have, like Google Drive, OneDrive or Dropbox. No account, no sign-in. The other browser picks the same file and merges.',
+        text: 'Sync through a folder you already have, like Google Drive, OneDrive or Dropbox. Pick the same file in another browser to merge.',
       }),
       el('p', {
         class: 'hint',
-        text: 'All sync data is end-to-end encrypted with AES-256-GCM before it leaves the browser. Wallpapers sync up to 1.5 MB; larger images stay local.',
+        text: 'Encrypted with AES-256-GCM before saving. Wallpapers sync up to 1.5 MB; larger images stay local.',
       }),
     );
 
@@ -868,143 +871,152 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
 
     const davError = el('div', { class: 'error', role: 'alert', text: inlineDavError });
 
+    const davFormDetails = el('details', { class: 'sync-dav-details' },
+      el('summary', { class: 'sync-dav-summary', text: state.webdavEnabled ? 'WebDAV settings' : 'Configure WebDAV server' }),
+      el('div', { class: 'sync-dav-body' },
+        el('div', { class: 'field' }, el('label', { text: 'Provider' }), providerSelect),
+        stepsContainer,
+        el('p', {
+          class: 'hint',
+          text: 'Your app password stays local in this browser and is never written into the sync file.',
+        }),
+        el('div', { class: 'field' }, el('label', { text: 'WebDAV file URL' }), urlInput),
+        el('div', { class: 'field' }, el('label', { text: 'Username' }), userInput),
+        el('div', { class: 'field' }, el('label', { text: 'App password' }), passInput),
+        davError,
+        el('div', { class: 'sync-actions-row' },
+          el('button', {
+            class: 'btn',
+            type: 'button',
+            text: state.webdavEnabled ? 'Save & sync WebDAV' : 'Enable WebDAV',
+            onclick: async () => {
+              inlineDavError = '';
+              davError.textContent = '';
+              const rawUrl = urlInput.value.trim();
+              const username = userInput.value.trim();
+              const enteredPass = passInput.value;
+              const canReuseSavedPass = Boolean(existingDav?.appPassword && sameOrigin(rawUrl, existingDav.url));
+              const effectivePass = enteredPass || (canReuseSavedPass ? existingDav!.appPassword : '');
+              draftUrl = rawUrl;
+              draftUsername = username;
+              draftPassword = enteredPass;
+
+              if (!originPatternFor(rawUrl)) {
+                inlineDavError = 'Enter a valid https:// or http:// WebDAV file URL.';
+                davError.textContent = inlineDavError;
+                return;
+              }
+              if (!username || !effectivePass) {
+                inlineDavError = existingDav?.appPassword && !canReuseSavedPass && !enteredPass
+                  ? 'The WebDAV server address changed. Enter the app password for the new server.'
+                  : 'Enter both your username and app password.';
+                davError.textContent = inlineDavError;
+                return;
+              }
+              try {
+                // Request origin permission ONLY at enable time, for this exact origin.
+                const granted = await requestOriginPermission(rawUrl);
+                if (!granted) {
+                  inlineDavError = 'Site permission was denied. WebDAV sync was not enabled.';
+                  davError.textContent = inlineDavError;
+                  return;
+                }
+                const cfg = { url: rawUrl, username, appPassword: effectivePass };
+                const probe = await webdavGet(cfg);
+                if (!probe.ok) {
+                  inlineDavError = probe.error;
+                  davError.textContent = inlineDavError;
+                  await render();
+                  return;
+                }
+                const cur = await loadSyncState();
+                const envForKey = probe.empty ? await readAnyActiveEnvelopeText(cur) : probe.text;
+                const k = await ensureKeyForFile(envForKey);
+                if (!k) {
+                  inlineDavError = 'WebDAV was not enabled because passphrase setup was cancelled.';
+                  davError.textContent = inlineDavError;
+                  await render();
+                  return;
+                }
+                const actingAsMirror = cur.fileEnabled && cur.primaryRoute === 'file';
+                const firstMode = probe.empty || actingAsMirror ? 'merge' : await resolveFirstSyncMode(probe.text, k, cur);
+                if (!firstMode) {
+                  inlineDavError = 'WebDAV was not enabled because first sync was cancelled.';
+                  davError.textContent = inlineDavError;
+                  await render();
+                  return;
+                }
+                await saveWebDavConfig(cfg);
+                draftPassword = '';
+                const latest = await loadSyncState();
+                const nextPrimary: SyncRouteKind = latest.fileEnabled ? latest.primaryRoute : 'webdav';
+                const saved = await safeSaveState({ ...latest, webdavEnabled: true, primaryRoute: nextPrimary });
+                if (!saved) {
+                  inlineDavError = inlineSyncError || 'Could not save WebDAV sync state.';
+                  await render();
+                  return;
+                }
+                const out = latest.fileEnabled && latest.primaryRoute === 'file'
+                  ? await coordinator.runFileSync(k, 'file', { forceMirror: true })
+                  : await coordinator.runWebDavSync(k, { firstSyncMode: firstMode });
+                if (!(out.ok && out.changed && coordinator.canUndo())) toast(out.message);
+                if (out.ok && out.changed) ctx.rerenderAll();
+              } catch (err) {
+                inlineDavError = reportErr(err, 'Could not enable WebDAV sync.');
+                davError.textContent = inlineDavError;
+              }
+              await render();
+            },
+          }),
+          state.webdavEnabled
+            ? el('button', {
+                class: 'btn btn-danger',
+                type: 'button',
+                text: 'Turn off WebDAV',
+                onclick: async () => {
+                  try {
+                    inlineDavError = '';
+                    ctx.cancelAutoSync?.();
+                    await clearWebDavConfig();
+                    draftPassword = '';
+                    const cur = await loadSyncState();
+                    await safeSaveState({
+                      ...cur,
+                      webdavEnabled: false,
+                      primaryRoute: cur.fileEnabled ? 'file' : cur.primaryRoute,
+                      status: { ...cur.status, backupState: null, result: 'WebDAV sync turned off.' },
+                    });
+                    toast('WebDAV sync turned off');
+                  } catch (err) {
+                    inlineDavError = reportErr(err, 'Could not turn off WebDAV sync.');
+                  }
+                  await render();
+                },
+              })
+            : null))) as HTMLDetailsElement;
+
+    davFormDetails.open = Boolean(state.webdavEnabled || inlineDavError || draftPassword || davDetailsOpen);
+    davFormDetails.addEventListener('toggle', () => {
+      davDetailsOpen = davFormDetails.open;
+    });
+
     const route2 = el('div', { class: 'sync-route-card', 'data-route': 'webdav' },
       el('div', { class: 'sync-route-head' },
-        el('strong', { text: 'Route 2: WebDAV (optional extra)' }),
-        el('span', { class: 'sync-badge', text: state.webdavEnabled ? 'Enabled' : 'Optional extra' })),
+        el('div', { class: 'sync-route-title' },
+          el('strong', { text: 'WebDAV server' }),
+          el('span', { class: 'sync-badge', text: state.webdavEnabled ? 'Enabled' : 'Advanced' }))),
       el('p', {
         class: 'hint',
-        text: 'Sync through your own WebDAV server, for example Koofr or Nextcloud. You need an account there and an app password. Nobody has to add this.',
+        text: 'Sync through your own WebDAV server, such as Koofr or Nextcloud. Requires an account and an app password.',
       }),
-      el('div', { class: 'field' }, el('label', { text: 'Provider' }), providerSelect),
-      stepsContainer,
-      el('p', {
-        class: 'hint',
-        text: 'Your app password is stored locally in this browser only. It is never placed inside the encrypted sync file and never logged.',
-      }),
-      el('div', { class: 'field' }, el('label', { text: 'WebDAV file URL' }), urlInput),
-      el('div', { class: 'field' }, el('label', { text: 'Username' }), userInput),
-      el('div', { class: 'field' }, el('label', { text: 'App password' }), passInput),
-      davError,
-      el('div', { class: 'sync-actions-row' },
-        el('button', {
-          class: 'btn',
-          type: 'button',
-          text: state.webdavEnabled ? 'Save & sync WebDAV' : 'Enable WebDAV',
-          onclick: async () => {
-            inlineDavError = '';
-            davError.textContent = '';
-            const rawUrl = urlInput.value.trim();
-            const username = userInput.value.trim();
-            const enteredPass = passInput.value;
-            const canReuseSavedPass = Boolean(existingDav?.appPassword && sameOrigin(rawUrl, existingDav.url));
-            const effectivePass = enteredPass || (canReuseSavedPass ? existingDav!.appPassword : '');
-            draftUrl = rawUrl;
-            draftUsername = username;
-            draftPassword = enteredPass;
-
-            if (!originPatternFor(rawUrl)) {
-              inlineDavError = 'Enter a valid https:// or http:// WebDAV file URL.';
-              davError.textContent = inlineDavError;
-              return;
-            }
-            if (!username || !effectivePass) {
-              inlineDavError = existingDav?.appPassword && !canReuseSavedPass && !enteredPass
-                ? 'The WebDAV server address changed. Enter the app password for the new server.'
-                : 'Enter both your username and app password.';
-              davError.textContent = inlineDavError;
-              return;
-            }
-            try {
-              // Request origin permission ONLY at enable time, for this exact origin.
-              const granted = await requestOriginPermission(rawUrl);
-              if (!granted) {
-                inlineDavError = 'Site permission was denied. WebDAV sync was not enabled.';
-                davError.textContent = inlineDavError;
-                return;
-              }
-              const cfg = { url: rawUrl, username, appPassword: effectivePass };
-              // F-18: probe server BEFORE marking WebDAV enabled.
-              const probe = await webdavGet(cfg);
-              if (!probe.ok) {
-                inlineDavError = probe.error;
-                davError.textContent = inlineDavError;
-                await render();
-                return;
-              }
-              const cur = await loadSyncState();
-              const envForKey = probe.empty ? await readAnyActiveEnvelopeText(cur) : probe.text;
-              // N13: finish passphrase unlock/create BEFORE marking WebDAV enabled.
-              const k = await ensureKeyForFile(envForKey);
-              if (!k) {
-                inlineDavError = 'WebDAV was not enabled because passphrase setup was cancelled.';
-                davError.textContent = inlineDavError;
-                await render();
-                return;
-              }
-              const actingAsMirror = cur.fileEnabled && cur.primaryRoute === 'file';
-              const firstMode = probe.empty || actingAsMirror ? 'merge' : await resolveFirstSyncMode(probe.text, k, cur);
-              if (!firstMode) {
-                inlineDavError = 'WebDAV was not enabled because first sync was cancelled.';
-                davError.textContent = inlineDavError;
-                await render();
-                return;
-              }
-              await saveWebDavConfig(cfg);
-              draftPassword = '';
-              const latest = await loadSyncState();
-              const nextPrimary: SyncRouteKind = latest.fileEnabled ? latest.primaryRoute : 'webdav';
-              const saved = await safeSaveState({ ...latest, webdavEnabled: true, primaryRoute: nextPrimary });
-              if (!saved) {
-                inlineDavError = inlineSyncError || 'Could not save WebDAV sync state.';
-                await render();
-                return;
-              }
-              const out = latest.fileEnabled && latest.primaryRoute === 'file'
-                ? await coordinator.runFileSync(k, 'file', { forceMirror: true })
-                : await coordinator.runWebDavSync(k, { firstSyncMode: firstMode });
-              if (!(out.ok && out.changed && coordinator.canUndo())) toast(out.message);
-              if (out.ok && out.changed) ctx.rerenderAll();
-            } catch (err) {
-              inlineDavError = reportErr(err, 'Could not enable WebDAV sync.');
-              davError.textContent = inlineDavError;
-            }
-            await render();
-          },
-        }),
-        state.webdavEnabled
-          ? el('button', {
-              class: 'btn btn-danger',
-              type: 'button',
-              text: 'Turn off WebDAV',
-              onclick: async () => {
-                try {
-                  inlineDavError = '';
-                  ctx.cancelAutoSync?.();
-                  await clearWebDavConfig();
-                  draftPassword = '';
-                  const cur = await loadSyncState();
-                  await safeSaveState({
-                    ...cur,
-                    webdavEnabled: false,
-                    primaryRoute: cur.fileEnabled ? 'file' : cur.primaryRoute,
-                    status: { ...cur.status, backupState: null, result: 'WebDAV sync turned off.' },
-                  });
-                  toast('WebDAV sync turned off');
-                } catch (err) {
-                  inlineDavError = reportErr(err, 'Could not turn off WebDAV sync.');
-                }
-                await render();
-              },
-            })
-          : null));
+      davFormDetails);
 
     // Primary route selector shown only when both routes are enabled.
     let primaryRow: HTMLElement | null = null;
     if (state.fileEnabled && state.webdavEnabled) {
       const select = el('select', { class: 'select', 'aria-label': 'Primary sync route', style: 'max-width:200px' },
-        el('option', { value: 'file', text: 'Sync file (Route 1)' }),
-        el('option', { value: 'webdav', text: 'WebDAV (Route 2)' }));
+        el('option', { value: 'file', text: 'Synced folder' }),
+        el('option', { value: 'webdav', text: 'WebDAV server' }));
       select.value = state.primaryRoute;
       select.addEventListener('change', async () => {
         const cur = await loadSyncState();
@@ -1127,7 +1139,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
         el('div', { text: 'Also sync bookmarks' }),
         el('div', {
           class: 'hint',
-          text: 'Optional and off by default. Writes into this browser bookmarks, encrypted like everything else inside the same sync file. Turn off any time and nothing is deleted.',
+          text: "Optional and off by default. Writes into this browser's bookmarks, encrypted inside the same sync file. Turn off any time and nothing is deleted.",
         })),
       bookmarksToggle);
 

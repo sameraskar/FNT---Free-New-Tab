@@ -1,26 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080" role="img" aria-label="quiet dusk">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1">
-      <stop offset="0" stop-color="#1d2634"/>
-      <stop offset="1" stop-color="#101317"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.2" y2="1">
+      <stop offset="0%" stop-color="#19232f"/>
+      <stop offset="55%" stop-color="#141a22"/>
+      <stop offset="100%" stop-color="#0f1318"/>
     </linearGradient>
-    <radialGradient id="glow" cx="0.72" cy="0.18" r="0.75">
-      <stop offset="0" stop-color="#4F8DF7" stop-opacity="0.20"/>
-      <stop offset="0.55" stop-color="rgba(79,141,247,0)" stop-opacity="0"/>
-      <stop offset="1" stop-color="rgba(79,141,247,0)" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="veil" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#000" stop-opacity="0"/>
-      <stop offset="1" stop-color="#000" stop-opacity="0.35"/>
+    <linearGradient id="horizon" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2c5364" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#38a8b8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#2c5364" stop-opacity="0"/>
     </linearGradient>
   </defs>
   <rect width="1920" height="1080" fill="url(#bg)"/>
-  <rect width="1920" height="1080" fill="url(#glow)"/>
-  <g fill="none" stroke="#4F8DF7" stroke-opacity="0.12">
-    <circle cx="1480" cy="250" r="300"/>
-    <circle cx="1480" cy="250" r="420"/>
-    <circle cx="380" cy="880" r="260"/>
-  </g>
-  <path d="M0 780 C 420 690, 720 860, 1080 760 S 1680 640, 1920 720 L1920 1080 L0 1080 Z" fill="#000" opacity="0.12"/>
-  <rect width="1920" height="1080" fill="url(#veil)"/>
+  <rect y="640" width="1920" height="220" fill="url(#horizon)"/>
+  <line x1="0" y1="748" x2="1920" y2="748" stroke="#8ad4df" stroke-opacity="0.08" stroke-width="1"/>
 </svg>

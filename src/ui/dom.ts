@@ -243,6 +243,10 @@ export function isOverlayOpen(): boolean {
   return document.querySelector('.folder-panel') !== null;
 }
 
+export function plural(n: number, singular: string, pluralWord = `${singular}s`): string {
+  return `${n} ${n === 1 ? singular : pluralWord}`;
+}
+
 export function openDialog(opts: DialogOptions): { close: () => void; root: HTMLElement } {
   const previous = document.activeElement as HTMLElement | null;
   const scrim = el('div', { class: 'scrim', role: 'presentation' });
@@ -252,9 +256,6 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
     'aria-modal': 'true',
     'aria-label': opts.title,
   });
-  dialog.append(el('h2', { text: opts.title }));
-  if (opts.lede) dialog.append(el('p', { class: 'lede', text: opts.lede }));
-  if (opts.body) dialog.append(opts.body);
 
   let closed = false;
   let release: (() => void) | null = null;
@@ -278,6 +279,20 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
     previous?.focus();
   };
   entry.close = close;
+
+  const headerCloseBtn = el('button', {
+    class: 'icon-btn dialog-close',
+    type: 'button',
+    'aria-label': 'Close dialog',
+    title: 'Close',
+    onclick: close,
+  }, icon('close'));
+  const head = el('div', { class: 'dialog-head' }, el('h2', { text: opts.title }), headerCloseBtn);
+  const bodyWrap = el('div', { class: 'dialog-body' });
+  if (opts.lede) bodyWrap.append(el('p', { class: 'lede', text: opts.lede }));
+  if (opts.body) bodyWrap.append(opts.body);
+  dialog.append(head, bodyWrap);
+
   onKey = (e: KeyboardEvent) => {
     if (e.key !== 'Escape') return;
     // Only the dialog on top answers: each open dialog has its own listener, and
@@ -289,6 +304,7 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
   };
 
   const actions = el('div', { class: 'dialog-actions' });
+  let primaryBtn: HTMLButtonElement | null = null;
   if (opts.actions?.length) {
     for (const action of opts.actions) {
       const btn = el('button', {
@@ -303,12 +319,25 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
             // Keep the dialog open when an action rejects; caller reports the error.
           }
         },
-      });
+      }) as HTMLButtonElement;
+      if (action.kind === 'primary' && !primaryBtn) primaryBtn = btn;
       actions.append(btn);
     }
   } else {
     actions.append(el('button', { class: 'btn', type: 'button', text: 'Close', onclick: close }));
   }
+
+  // Pressing Enter in a single-line input submits the primary dialog action.
+  bodyWrap.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !primaryBtn || primaryBtn.disabled) return;
+    const t = e.target;
+    if (!(t instanceof HTMLInputElement)) return;
+    if (t.type === 'checkbox' || t.type === 'radio' || t.type === 'file' || t.type === 'range') return;
+    if (t.closest('form')) return;
+    e.preventDefault();
+    primaryBtn.click();
+  });
+
   dialog.append(actions);
   scrim.append(dialog);
   document.body.append(scrim);
@@ -318,7 +347,11 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
   scrim.addEventListener('click', (e) => {
     if (e.target === scrim) close();
   });
-  const first = dialog.querySelector<HTMLElement>('input, textarea, button.btn-primary, button');
+  const first =
+    bodyWrap.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
+    bodyWrap.querySelector<HTMLElement>('input:not([hidden]):not([disabled]):not([type="range"]), textarea:not([disabled]), select:not([disabled])') ??
+    actions.querySelector<HTMLElement>('button.btn-primary:not([disabled]), button:not([disabled])') ??
+    headerCloseBtn;
   first?.focus();
   return { close, root: dialog };
 }

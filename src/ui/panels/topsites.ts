@@ -18,7 +18,7 @@ export async function renderTopSitesPanel(ctx: PanelRendererCtx): Promise<void> 
     list.append(panelRow(site.title || site.url, site.url.replace(/^https?:\/\//, ''), () => openUrl(site.url), faviconUrl(site.url, 32)));
   }
   body.replaceChildren(
-    el('p', { class: 'muted', style: 'font-size:12px;color:var(--faint);margin:0 0 10px', text: 'From the browser\'s own top sites list. This page cannot edit it.' }),
+    el('p', { class: 'muted', style: 'font-size:12px;color:var(--faint);margin:0 0 10px', text: 'Read-only list from your browser.' }),
     list,
   );
 }

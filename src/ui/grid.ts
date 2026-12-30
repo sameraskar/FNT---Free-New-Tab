@@ -17,7 +17,7 @@ import { SaveBlockedError, SaveConflictError, StorageWriteError } from '../data/
 import { dropTargetIndex } from './reorder';
 import { attachGridDrag } from './drag';
 import { downloadText, faviconUrl, openUrl } from '../platform/index';
-import { confirmDialog, el, hostnameOf, icon, openDialog, showUndoToast } from './dom';
+import { confirmDialog, el, hostnameOf, icon, openDialog, plural, showUndoToast } from './dom';
 import { compressIcon, iconThumbFrom, resizeIconDataUrl } from './wallpaper';
 import { initialIconSrc, resolveDialIcon } from './icons';
 import { markFirstIconRender } from '../boot-timing';
@@ -362,7 +362,7 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
     }
   });
   iconRow.append(
-    el('div', {}, el('div', { text: 'Custom icon' }), el('div', { class: 'hint', text: 'Square images work best; stored locally.' })),
+    el('div', {}, el('div', { text: 'Custom icon' }), el('div', { class: 'hint', text: 'Square images work best.' })),
     el('div', { class: 'control' }, iconPreview, el('button', { class: 'btn', type: 'button', text: 'Upload', onclick: () => upload.click() }), upload),
   );
 
@@ -378,7 +378,7 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
     el('div', { class: 'field' }, el('label', { for: 'dial-title', text: 'Label' }), titleInput),
     el('div', { class: 'field' }, el('label', { for: 'dial-folder', text: 'Folder' }), folderSelect),
     iconRow,
-    isNew ? el('p', { class: 'hint', style: 'margin:4px 0 12px;color:var(--faint);font-size:12px;line-height:1.6', text: 'The label defaults to the site name. Icons are resolved from the site itself: favicon.ico, then its apple-touch icon or page icon, then the browser cache, and a letter tile if none load.' }) : null,
+    isNew ? el('p', { class: 'hint', style: 'margin:4px 0 12px;color:var(--faint);font-size:12px;line-height:1.5', text: 'Defaults to the site name. Uses the site icon or a letter tile.' }) : null,
     error,
   );
   urlInput.id = 'dial-url';
@@ -386,7 +386,6 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
 
   const dialog = openDialog({
     title: isNew ? 'Add dial' : 'Edit dial',
-    lede: isNew ? 'A shortcut in your grid. Everything stays on this device.' : undefined,
     body,
     actions: [
       { label: 'Cancel', kind: 'ghost', onClick: () => undefined },
@@ -594,8 +593,7 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
       el(
         'div',
         { class: 'empty-state' },
-        el('p', { style: 'margin:0 0 4px;color:var(--fg);font-size:14px', text: 'Your grid is empty.' }),
-        el('p', { style: 'margin:0;font-size:13px', text: 'Add a dial to start. It stays on this device.' }),
+        el('p', { style: 'margin:0;color:var(--fg);font-size:14px', text: 'Add a dial to get started.' }),
       ),
     );
   }
@@ -626,7 +624,7 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
       class: 'dial dial-folder',
       type: 'button',
       'data-folder-id': folder.id,
-      'aria-label': `Folder ${folder.title}, ${children.length} dials`,
+      'aria-label': `Folder ${folder.title}, ${plural(children.length, 'dial')}`,
     });
     node.append(folderTile(folder, children, folderPreviewSlots(settings.iconSize)));
     node.append(el('span', { class: 'dial-label', text: folder.title }));
@@ -648,7 +646,7 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
     type: 'button',
     'aria-label': 'Add dial',
     title: 'Add dial',
-  }, el('div', { class: 'dial-tile', 'aria-hidden': 'true' }, el('span', { class: 'add-plus', text: '+' })));
+  }, el('div', { class: 'dial-tile', 'aria-hidden': 'true' }, el('span', { class: 'add-plus' }, icon('plus'))));
   addTile.append(el('span', { class: 'dial-label', text: 'Add dial' }));
   addTile.addEventListener('click', () => ctx.addDial());
   if (page === pageCount - 1 && !focusMode) container.append(addTile);

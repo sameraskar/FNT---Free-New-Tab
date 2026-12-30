@@ -221,8 +221,9 @@ test('onboarding shows on fresh install only, skips on 1.0.8 upgrade, and dismis
     assert.equal(shouldShowOnboarding(checked.doc, false, fakeStorage), false);
     assert.equal(shouldShowOnboarding(checked.doc, true, fakeStorage), false);
 
-    // 3. Mounting card is passive (writes nothing), steps 1 -> 2 -> 3, Skip dismisses permanently
+    // 3. Mounting welcome bar is passive (writes nothing), mentions Infinity import, and dismiss stays permanent
     let writes = 0;
+    let settingsOpened = 0;
     const holder = { doc: freshDoc };
     const main = dom.window.document.querySelector('main');
     const card = mountOnboarding(main, {
@@ -230,17 +231,17 @@ test('onboarding shows on fresh install only, skips on 1.0.8 upgrade, and dismis
       mutate: async (fn) => { writes += 1; fn(holder.doc); },
       replaceDoc: async (next) => { writes += 1; holder.doc = next; return true; },
       rerenderAll: () => undefined,
+      openSettings: () => { settingsOpened += 1; },
     });
     assert.equal(writes, 0, 'passive mount writes nothing to storage');
-    assert.match(card.textContent, /Step 1 of 3/);
+    assert.match(card.textContent, /Welcome to Free New Tab/);
+    assert.match(card.textContent, /Infinity New Tab/);
     assert.equal(dom.window.document.querySelector('h1'), null, 'uses h2, never h1');
 
-    [...card.querySelectorAll('button')].find((b) => b.textContent === 'Next').click();
-    assert.match(card.textContent, /Step 2 of 3/);
-    [...card.querySelectorAll('button')].find((b) => b.textContent === 'Next').click();
-    assert.match(card.textContent, /Step 3 of 3/);
+    [...card.querySelectorAll('button')].find((b) => b.textContent === 'Customize').click();
+    assert.equal(settingsOpened, 1, 'Customize button opens Settings');
 
-    [...card.querySelectorAll('button')].find((b) => b.textContent === 'Skip').click();
+    card.querySelector('[aria-label="Dismiss welcome bar"]').click();
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(fakeStorage.getItem(ONBOARDING_DISMISSED_KEY), '1');
     assert.equal(holder.doc.settings.onboardingCompleted, true);

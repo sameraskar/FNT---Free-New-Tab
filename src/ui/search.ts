@@ -29,7 +29,7 @@ export function createSearch(
   const input = el('input', {
     type: 'text',
     name: 'q',
-    placeholder: 'Search the web. Nothing you type leaves this page',
+    placeholder: 'Search the web',
     autocomplete: 'off',
     spellcheck: 'false',
     'aria-label': 'Search query',
@@ -162,6 +162,7 @@ export function createSearch(
     window.location.assign(buildSearchUrl(engine, query));
   });
 
+  renderEngineButton();
   form.append(engineBtn, input, submit);
   document.body.append(menu);
 

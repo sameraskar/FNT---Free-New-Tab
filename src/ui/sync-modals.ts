@@ -11,7 +11,7 @@ import {
   type SyncContentCounts,
   type SyncKeyMaterial,
 } from '../sync/types';
-import { el, openDialog } from './dom';
+import { el, openDialog, plural } from './dom';
 
 export interface CreatePassphraseResult {
   keyMaterial: SyncKeyMaterial;
@@ -30,7 +30,7 @@ export function openCreatePassphraseDialog(): Promise<CreatePassphraseResult | n
     const warning = el('p', {
       class: 'sync-warning-box',
       role: 'note',
-      text: 'You create this passphrase yourself. Nobody gives it to you. We never see it and cannot recover it. Save it somewhere safe now. If you lose it, you will have no access to your synced and backed up data. Your local data stays, but the sync file becomes unreadable forever.',
+      text: 'You create this passphrase yourself. Nobody gives it to you. Free New Tab never sees it and cannot recover it. Save it somewhere safe now. If you lose it, you will have no access to your synced and backed up data. Your local data stays, but the sync file becomes unreadable forever.',
     });
 
     const p1 = el('input', {
@@ -346,10 +346,6 @@ export interface FirstSyncChoiceOptions {
   scope?: 'all' | 'bookmarks';
 }
 
-function plural(n: number, singular: string, pluralWord = `${singular}s`): string {
-  return `${n} ${n === 1 ? singular : pluralWord}`;
-}
-
 function formatCountsSummary(counts: SyncContentCounts, scope: 'all' | 'bookmarks', starterOnly = false): string {
   if (scope === 'bookmarks') {
     return plural(counts.bookmarks ?? 0, 'bookmark item');
@@ -439,12 +435,12 @@ export function openFirstSyncChoiceDialog(opts: FirstSyncChoiceOptions): Promise
         const replaceLabel = el('label', { class: `sync-choice-card${selected === 'replace' ? ' is-active' : ''}` },
           replaceRadio,
           el('span', {},
-            el('strong', { text: isBookmarks ? 'Replace this browser bookmarks with the synced copy' : 'Replace this browser with the synced copy' }),
+            el('strong', { text: isBookmarks ? "Replace this browser's bookmarks with the synced copy" : 'Replace this browser with the synced copy' }),
             el('span', {
               class: 'hint',
               style: 'display:block;margin-top:2px',
               text: isBookmarks
-                ? 'Replace this browser bookmarks with the exact synced bookmark tree.'
+                ? "Replace this browser's bookmarks with the exact synced bookmark tree."
                 : 'Local dials, folders, notes, to-dos and settings become the exact synced copy. You can undo right after.',
             })));
 

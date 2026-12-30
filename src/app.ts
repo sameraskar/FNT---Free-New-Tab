@@ -1,5 +1,4 @@
 import type { Dial, Doc, Folder } from './types';
-import { APP_NAME } from './config';
 import { createStorage, DocStore, SaveBlockedError, SaveConflictError, StorageWriteError, type SanitizeNotice, type SaveOptions } from './data/store';
 import { DEFAULT_GLOW_COLOR, createDefaultDoc } from './data/defaults';
 import {
@@ -133,7 +132,7 @@ function applyTheme(): void {
     focusBtn.setAttribute('aria-pressed', String(focusMode));
     focusBtn.title = focusMode ? 'Exit focus mode (F)' : 'Focus mode (F)';
   }
-  for (const selector of ['.topbar .brand', '.topbar-actions .btn-compact', '.topbar-actions [aria-label="Settings"]']) {
+  for (const selector of ['.topbar-actions [aria-label="Settings"]']) {
     const node = document.querySelector<HTMLElement>(selector);
     if (!node) continue;
     node.toggleAttribute('inert', focusMode);
@@ -484,17 +483,10 @@ function openFolderOverlay(folder: Folder): void {
 function buildShell(): void {
   const wallpaper = el('div', { id: 'wallpaper', 'aria-hidden': 'true' },
     el('div', { class: 'wp-layer' }),
-    el('div', { class: 'wp-dim' }),
-    el('div', { class: 'wp-glow' }));
+    el('div', { class: 'wp-dim' }));
 
-  const brand = el('div', { class: 'brand' },
-    el('img', { class: 'brand-icon', src: 'icons/icon-32.png', alt: '', width: 18, height: 18 }),
-    el('span', { class: 'brand-code', text: 'Local workspace' }),
-    el('span', { class: 'brand-name', text: APP_NAME }));
+  const spacer = el('div', { class: 'topbar-spacer', 'aria-hidden': 'true' });
   const searchSlot = el('div', { id: 'search-slot' });
-  const addBtn = el('button', { class: 'btn btn-compact', type: 'button', 'aria-label': 'Add dial' },
-    icon('plus'), el('span', { class: 'btn-label', text: 'Add dial' }));
-  addBtn.addEventListener('click', () => gridCtx.addDial());
   const focusBtn = el('button', {
     class: 'icon-btn',
     type: 'button',
@@ -507,10 +499,9 @@ function buildShell(): void {
     },
   }, icon('focus'));
   const topbar = el('header', { class: 'topbar' },
-    brand,
+    spacer,
     searchSlot,
     el('div', { class: 'topbar-actions' },
-      addBtn,
       focusBtn,
       el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Settings', title: 'Settings', onclick: () => openSettingsPanel() }, icon('settings'))));
 
@@ -1090,28 +1081,12 @@ export async function boot(): Promise<void> {
     return;
   }
 
-  let weatherOpen: (() => void) | null = null;
-  let weatherLoading = false;
-  const openWeatherLazy = () => {
-    if (document.querySelector('.dialog[aria-label="Weather"]')) return;
-    if (weatherOpen) {
-      weatherOpen();
-      return;
-    }
-    if (weatherLoading) return;
-    weatherLoading = true;
-    void import('./ui/weather').then(({ createWeatherPanel }) => {
-      weatherLoading = false;
-      weatherOpen = createWeatherPanel({ getDoc: () => store.get(), mutate });
-      if (!document.querySelector('.dialog[aria-label="Weather"]')) weatherOpen();
-    }, () => { weatherLoading = false; });
-  };
   releaseBoot();
   if (loadNotice) reportLoadNotice(loadNotice);
 
   // Everything below needs the loaded document but not the first frame: rail,
   // settings wiring and listener hookup run after paint. Panel data itself loads
-  // when a panel is first opened, and weather only when its panel is opened.
+  // when a panel is first opened.
   afterPaint(() => {
     if (migratedFrom !== undefined && !loadNotice) {
       void store.save(() => undefined, { acceptNoChange: true }).catch((err) => {
@@ -1137,6 +1112,7 @@ export async function boot(): Promise<void> {
             }
           },
           rerenderAll: rerender,
+          openSettings: () => openSettingsPanel(),
         });
       });
     }
@@ -1147,7 +1123,6 @@ export async function boot(): Promise<void> {
         {
           getDoc: () => store.get(),
           mutate,
-          openWeather: openWeatherLazy,
         },
         document.body,
         () => openSettingsPanel(),

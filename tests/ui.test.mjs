@@ -119,7 +119,7 @@ describe('ui', () => {
     restoreUiGlobals();
   });
 
-test('new tab renders the compact shell: search first, one corner line, no heading stack', async () => {
+test('new tab renders the compact shell: search first, no eyebrow chrome, no heading stack', async () => {
   bindAppGlobals();
   dom.window.innerWidth = 1280;
   dom.window.innerHeight = 800;
@@ -129,21 +129,21 @@ test('new tab renders the compact shell: search first, one corner line, no headi
   const doc = dom.window.document;
   assert.equal(doc.querySelector('h1'), null, 'no big heading');
   assert.equal(doc.querySelector('.eyebrow'), null, 'no eyebrow');
+  assert.equal(doc.querySelector('.brand'), null, 'no corner eyebrow brand');
   assert.equal(doc.querySelector('.hero'), null, 'no hero stack');
   assert.equal(doc.querySelector('.grid-head'), null, 'no section heading row');
   const shell = doc.querySelector('.shell');
   assert.equal(shell.firstElementChild.className, 'topbar', 'search row is the first block');
   const topbar = doc.querySelector('.topbar');
-  assert.ok(topbar.querySelector('.brand').textContent.includes('Free New Tab'));
-  assert.ok(topbar.querySelector('.brand').textContent.includes('Local workspace'));
+  assert.ok(topbar.querySelector('.topbar-spacer'), 'left spacer keeps search centered');
   assert.ok(topbar.querySelector('[aria-label="Settings"]'), 'gear in the same row');
-  assert.equal(topbar.querySelectorAll('.btn').length, 1, 'one compact button at most, not a toolbar');
+  assert.equal(topbar.querySelectorAll('.btn').length, 0, 'no redundant Add dial button in header');
   assert.ok(doc.querySelector('#grid .dial'), 'grid follows the search row directly');
   assert.equal(doc.body.textContent.includes('Your tabs, at rest'), false);
-  assert.equal(doc.body.textContent.includes('Free New Tab'), true, 'brand is the current name');
   assert.equal(doc.querySelectorAll('#grid .dial:not(.dial-add)').length, 4, 'exactly the four starter dials');
   assert.equal(doc.querySelectorAll('#grid .dial-label, #grid .dial-add').length >= 4, true);
   assert.ok(doc.querySelector('#wallpaper .wp-layer'), 'wallpaper layer exists');
+  assert.equal(doc.querySelector('#wallpaper .wp-glow'), null, 'no hardcoded blue wallpaper wash');
   assert.equal(doc.querySelector('#grid').getAttribute('aria-busy'), 'false');
   assert.equal(doc.querySelector('#page-dots').hidden, true, 'no dots for a single page');
 });
@@ -404,7 +404,6 @@ test('mobile width keeps the rail, grid and search interaction reachable', async
   await bootApp();
   dom.window.innerWidth = 390;
   const doc = dom.window.document;
-  assert.ok(doc.querySelector('.topbar .brand'), 'corner label exists (hidden by CSS at this width)');
   assert.ok(doc.querySelector('.topbar [aria-label="Settings"]'), 'settings reachable at mobile width');
   assert.ok(doc.querySelector('.rail'), 'rail present at mobile width');
   assert.ok(doc.querySelector('#grid .dial'), 'dials present at mobile width');
@@ -437,27 +436,28 @@ test('grid shows an honest empty state when there is no data', async () => {
     editDial: () => {},
     openFolder: () => {},
   });
-  assert.ok(container.textContent.includes('Your grid is empty.'));
+  assert.ok(container.textContent.includes('Add a dial to get started.'));
   assert.ok(mutated === false);
 });
 
-test('settings exposes every group and the honest endpoint list', async () => {
+test('settings exposes every tab group and the honest endpoint list', async () => {
   bindAppGlobals();
   await bootApp();
   const doc = dom.window.document;
   doc.querySelector('.topbar [aria-label="Settings"]').click();
   const dialog = await waitFor(() => doc.querySelector('.dialog.wide'), 2000, 'settings dialog');
   const text = dialog.textContent;
-  for (const group of ['Appearance', 'Grid', 'Wallpaper', 'Search', 'Weather', 'Backup', 'About']) {
+  for (const group of ['Appearance', 'Grid', 'Wallpaper', 'Search', 'Weather', 'Sync', 'Backup', 'About']) {
     assert.ok(text.includes(group), `settings group ${group}`);
   }
+  assert.ok(dialog.querySelector('.dialog-head .dialog-close'), 'top-right close button in sticky header');
+  assert.equal(dialog.querySelectorAll('[role="tab"]').length, 6, 'six settings tabs');
   assert.ok(text.includes('geocoding-api.open-meteo.com'));
   assert.ok(text.includes('api.open-meteo.com'));
-  assert.ok(text.includes('Import a legacy backup'));
+  assert.ok(text.includes('Import from Infinity New Tab'));
   assert.ok(text.includes('Export encrypted'));
   assert.ok(!text.includes('lh3.googleusercontent.com'), 'About no longer names a single icon host');
-  assert.ok(/any http or https host/i.test(text), 'About says import icons can come from any host');
-  assert.ok(/no background or automatic fetching/i.test(text), 'About says the icon fetch is import-time only');
+  assert.ok(/Infinity import or click Refresh icons/i.test(text), 'About discloses on-demand backup icon fetch');
   pressKey('Escape');
   await waitFor(() => !doc.querySelector('.dialog.wide'), 2000, 'settings closes');
 });
@@ -630,28 +630,28 @@ test('weather makes no request before a city, then caches Open-Meteo results', a
   };
   try {
     doc.querySelector('.rail [aria-label="Weather"]').click();
-    const dialog = await waitFor(() => doc.querySelector('.dialog.wide'), 2000, 'weather dialog');
-    assert.ok(dialog.textContent.includes('No cities saved yet'));
-    assert.ok(dialog.textContent.includes('Open-Meteo'));
+    const panel = await waitFor(() => doc.querySelector('.panel.open'), 2000, 'weather drawer opens');
+    await waitFor(() => panel.textContent.includes('Search for a city above'), 2000, 'weather empty state');
+    assert.ok(panel.textContent.includes('Open-Meteo'));
     assert.equal(calls.length, 0, 'no weather request before a city exists');
 
-    const input = dialog.querySelector('input[type="search"]');
+    const input = panel.querySelector('input[type="search"]');
     input.value = 'Lisbon';
     input.form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
-    const result = await waitFor(() => [...dialog.querySelectorAll('.list-row')].find((r) => r.textContent.includes('Lisbon')), 2000, 'city result');
+    const result = await waitFor(() => [...panel.querySelectorAll('.list-row')].find((r) => r.textContent.includes('Lisbon')), 2000, 'city result');
     result.click();
-    await waitFor(() => dialog.textContent.includes('21°C'), 3000, 'forecast shown');
+    await waitFor(() => panel.textContent.includes('21°C'), 3000, 'forecast shown');
     assert.equal(calls.filter((c) => c.includes('/v1/forecast')).length, 1);
     assert.equal(calls.filter((c) => c.includes('geocoding')).length, 1);
     pressKey('Escape');
-    await waitFor(() => !doc.querySelector('.dialog.wide'), 2000, 'weather closes');
+    await waitFor(() => !doc.querySelector('.panel.open'), 2000, 'weather drawer closes');
 
     doc.querySelector('.rail [aria-label="Weather"]').click();
-    const again = await waitFor(() => doc.querySelector('.dialog.wide'), 2000, 'weather reopens');
+    const again = await waitFor(() => doc.querySelector('.panel.open'), 2000, 'weather drawer reopens');
     await waitFor(() => again.textContent.includes('21°C'), 2000, 'cached forecast shown');
     assert.equal(calls.filter((c) => c.includes('/v1/forecast')).length, 1, 'cached within 30 minutes, no second call');
     pressKey('Escape');
-    await waitFor(() => !doc.querySelector('.dialog.wide'), 2000, 'weather closes again');
+    await waitFor(() => !doc.querySelector('.panel.open'), 2000, 'weather drawer closes again');
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -907,19 +907,18 @@ test('no console or jsdom errors during the desktop and mobile scenarios', () =>
 test('a solid colour wallpaper renders flat: no gradient layer above the chosen colour', async () => {
   const { applyWallpaper } = await import('../.test-build/ui/wallpaper.js');
   const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  assert.doesNotMatch(css, /\.wp-glow/, 'no hardcoded blue wallpaper wash remains in styles');
   const flatDom = new JSDOM(
     `<!doctype html><html><head><style>${css}</style></head><body>
       <div id="wallpaper" aria-hidden="true">
         <div class="wp-layer"></div>
         <div class="wp-dim"></div>
-        <div class="wp-glow"></div>
       </div>
     </body></html>`,
     { pretendToBeVisual: true },
   );
   const flatDoc = flatDom.window.document;
   const layer = flatDoc.querySelector('.wp-layer');
-  const glow = flatDoc.querySelector('.wp-glow');
   const settings = createDefaultDoc().settings;
   settings.wallpaper.mode = 'color';
   settings.wallpaper.color = '#1b1b1b';
@@ -942,13 +941,8 @@ test('a solid colour wallpaper renders flat: no gradient layer above the chosen 
     'rgb(27, 27, 27)',
     'layer paints exactly the chosen colour',
   );
-  assert.equal(
-    flatDom.window.getComputedStyle(glow).display,
-    'none',
-    'the radial-gradient glow layer does not render over a solid colour',
-  );
 
-  // Other wallpaper types keep their gradient behaviour.
+  // Preset wallpapers paint their bundled image cleanly.
   settings.wallpaper.mode = 'preset';
   globalThis.document = flatDoc;
   try {
@@ -958,7 +952,6 @@ test('a solid colour wallpaper renders flat: no gradient layer above the chosen 
   }
   assert.equal(/gradient/i.test(layer.style.backgroundImage), false, 'preset uses a bundled image, not a gradient');
   assert.match(layer.style.backgroundImage, /url\(/, 'preset layer still paints its image');
-  assert.notEqual(flatDom.window.getComputedStyle(glow).display, 'none', 'glow still renders for non-flat wallpapers');
 });
 
 test('the dark theme styles native form chrome: color-scheme plus readable select options', () => {
@@ -1007,11 +1000,8 @@ test('dial labels carry no underline, get a readable text-shadow, and the rail/h
   assert.match(dialBlock, /text-decoration:\s*none/, '.dial resets the anchor default underline at its own level (D1)');
 
   const dialLabelBlock = css.match(/^\.dial-label\s*\{([^}]*)\}/m)?.[1] ?? '';
-  assert.match(dialLabelBlock, /text-shadow:\s*0\s+1px\s+3px\s+rgba\(0,\s*0,\s*0,\s*0\.5\)/, 'dial labels get a readable text-shadow over a bright wallpaper (D2)');
-  assert.match(dialLabelBlock, /color:\s*rgba\(242, 244, 246, 0\.82\)/, 'D2 must not change the existing label colour');
-
-  const brandNameBlock = css.match(/^\.brand-name\s*\{([^}]*)\}/m)?.[1] ?? '';
-  assert.match(brandNameBlock, /text-shadow:\s*0\s+1px\s+3px\s+rgba\(0,\s*0,\s*0,\s*0\.5\)/, 'the brand name shares the same wallpaper exposure and gets the same shadow (D2)');
+  assert.match(dialLabelBlock, /text-shadow:\s*0\s+1px\s+3px\s+rgba\(0,\s*0,\s*0,\s*0\.5\)/, 'dial labels get a readable text-shadow over a bright wallpaper');
+  assert.match(dialLabelBlock, /color:\s*rgba\(242, 244, 246, 0\.82\)/, 'dark label colour stays readable');
 
   const railItemBlock = css.match(/^\.rail-item\s*\{([^}]*)\}/m)?.[1] ?? '';
   assert.match(railItemBlock, /border-radius:\s*50%/, '.rail-item is now circular, matching .icon-btn (D3)');

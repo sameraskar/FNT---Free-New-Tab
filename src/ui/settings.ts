@@ -8,7 +8,7 @@ import { applyLegacyImport, parseLegacyBackup } from '../data/legacy';
 import { EMPTY_SANITIZE_COUNTS, type SanitizeCounts } from '../data/doc';
 import { applyLegacyIconsInPlace, downloadIcons, pendingLegacyIconUrls, type IconDownload } from '../data/icon-import';
 import { downloadText } from '../platform/index';
-import { el, icon, openDialog, toast, confirmDialog } from './dom';
+import { el, icon, openDialog, plural, toast, confirmDialog } from './dom';
 import {
   GRADIENTS,
   PRESETS,
@@ -50,145 +50,207 @@ interface SettingsCtx {
   cancelAutoSync?: () => void;
 }
 
+type SettingsTabId = 'appearance' | 'wallpaper' | 'grid' | 'sync' | 'backup' | 'about';
+
+const SETTINGS_TABS: Array<{ id: SettingsTabId; label: string }> = [
+  { id: 'appearance', label: 'Appearance' },
+  { id: 'wallpaper', label: 'Wallpaper' },
+  { id: 'grid', label: 'Grid & Search' },
+  { id: 'sync', label: 'Sync' },
+  { id: 'backup', label: 'Backup' },
+  { id: 'about', label: 'About' },
+];
+
 export function openSettings(ctx: SettingsCtx): void {
-  const body = el('div', {});
+  const body = el('div', { class: 'settings-root' });
+  let activeTab: SettingsTabId = 'appearance';
+
   const draw = () => {
+    const scrollHost = body.closest<HTMLElement>('.dialog-body');
+    const prevScroll = scrollHost?.scrollTop ?? 0;
     body.replaceChildren();
     const doc = ctx.getDoc();
     const s = doc.settings;
 
-    body.append(
-      section('Appearance', [
-        themeRow(s.theme ?? 'system', async (v) => {
-          await ctx.mutate((d) => { d.settings.theme = v; });
-          ctx.rerenderAll();
-        }),
-        toggleRow('Focus mode', Boolean(s.focusMode), async (v) => {
-          await ctx.mutate((d) => { d.settings.focusMode = v; });
-          ctx.rerenderAll();
-        }, 'Hides panels and top chrome so only search and dials remain. Shortcut: F.'),
-        weekStartRow(s.weekStart ?? 'monday', async (v) => {
-          await ctx.mutate((d) => { d.settings.weekStart = v; });
-          ctx.rerenderAll();
-        }),
-        styleRow(s.dialStyle, async (v) => {
-          await ctx.mutate((d) => { d.settings.dialStyle = v; });
-          ctx.rerenderAll();
-        }),
-        toggleRow('Show search box', s.showSearch, async (v) => {
-          await ctx.mutate((d) => { d.settings.showSearch = v; });
-          ctx.rerenderAll();
-        }),
-        toggleRow('Show dial labels', s.showLabels, async (v) => {
-          await ctx.mutate((d) => { d.settings.showLabels = v; });
-          ctx.rerenderAll();
-        }),
-        toggleRow('Rounded icon tiles', s.roundedIcons, async (v) => {
-          await ctx.mutate((d) => { d.settings.roundedIcons = v; });
-          ctx.rerenderAll();
-        }),
-        toggleRow('Hover glow', s.hoverGlow !== false, async (v) => {
-          await ctx.mutate((d) => { d.settings.hoverGlow = v; });
-          ctx.rerenderAll();
-        }, 'Glow under the icon artwork on hover and keyboard focus.'),
-        glowColorRow(ctx, s.hoverGlowColor ?? DEFAULT_GLOW_COLOR, draw),
-        sidebarRow(s.sidebarMode, async (v) => {
-          await ctx.mutate((d) => { d.settings.sidebarMode = v; });
-          ctx.rerenderAll();
-        }),
-        rangeRow('Icon size', s.iconSize, 40, 96, 2, (v) => `${v}px`, async (v) => {
-          await ctx.mutate((d) => { d.settings.iconSize = v; });
-          ctx.rerenderAll();
-        }, 'Applies the same way whether dials are set to icon only or boxed.'),
-        el('div', { class: 'setting-row' },
-          el('div', {}, el('div', { text: 'Icons' }), el('div', { class: 'hint', text: 'Re-check favicon.ico, the apple-touch-icon paths and the browser favicon cache for every dial still showing a letter tile.' })),
-          el('button', {
-            class: 'btn',
-            type: 'button',
-            text: 'Refresh icons',
-            onclick: async (e: MouseEvent) => {
-              const btn = e.currentTarget as HTMLButtonElement;
-              btn.disabled = true;
-              btn.textContent = 'Refreshing…';
-              try {
-                clearFaviconCache();
-                clearIconCache();
-                const remote = ctx.getDoc().dials.filter((d) => d.sourceIconUrl && d.iconSource !== 'user');
-                const downloads = await downloadIcons(remote.map((d) => d.sourceIconUrl as string), { resize: resizeIconDataUrl });
-                const restored = new Map<string, string>();
-                for (const dial of remote) {
-                  const result = downloads.get(dial.sourceIconUrl as string);
-                  if (result?.ok) restored.set(dial.id, result.dataUrl);
-                }
-                const thumbs = new Map<string, string>();
-                for (const [id, data] of restored) {
-                  const thumb = await iconThumbFrom(data);
-                  if (thumb) thumbs.set(id, thumb);
-                }
-                if (restored.size > 0) {
-                  const now = Date.now();
-                  await ctx.mutate((d) => {
-                    for (const dial of d.dials) {
-                      const data = restored.get(dial.id);
-                      if (!data) continue;
-                      dial.iconType = 'upload';
-                      dial.iconData = data;
-                      dial.iconThumb = thumbs.get(dial.id);
-                      dial.iconSource = 'backup';
-                      dial.updatedAt = now;
-                    }
-                  });
-                }
-                let fixed = 0;
-                let total = 0;
-                for (const dial of ctx.getDoc().dials) {
-                  if (dial.iconType !== 'favicon') continue;
-                  total += 1;
-                  if (await resolveDialIcon(dial.url)) fixed += 1;
-                }
-                ctx.rerenderAll();
-                toast(`Re-downloaded ${restored.size} backup icon${restored.size === 1 ? '' : 's'}; ${fixed + restored.size} of ${total + restored.size} dials now have an icon`);
-              } finally {
-                btn.disabled = false;
-                btn.textContent = 'Refresh icons';
+    const appearanceEl = section('Appearance', [
+      themeRow(s.theme ?? 'system', async (v) => {
+        await ctx.mutate((d) => { d.settings.theme = v; });
+        ctx.rerenderAll();
+      }),
+      toggleRow('Focus mode', Boolean(s.focusMode), async (v) => {
+        await ctx.mutate((d) => { d.settings.focusMode = v; });
+        ctx.rerenderAll();
+      }, 'Hides panels and top chrome. Shortcut: F.'),
+      styleRow(s.dialStyle, async (v) => {
+        await ctx.mutate((d) => { d.settings.dialStyle = v; });
+        ctx.rerenderAll();
+      }),
+      toggleRow('Show search box', s.showSearch, async (v) => {
+        await ctx.mutate((d) => { d.settings.showSearch = v; });
+        ctx.rerenderAll();
+      }),
+      toggleRow('Show dial labels', s.showLabels, async (v) => {
+        await ctx.mutate((d) => { d.settings.showLabels = v; });
+        ctx.rerenderAll();
+      }),
+      toggleRow('Rounded icon tiles', s.roundedIcons, async (v) => {
+        await ctx.mutate((d) => { d.settings.roundedIcons = v; });
+        ctx.rerenderAll();
+      }),
+      toggleRow('Hover glow', s.hoverGlow !== false, async (v) => {
+        await ctx.mutate((d) => { d.settings.hoverGlow = v; });
+        ctx.rerenderAll();
+      }, 'Glow behind icons on hover and keyboard focus.'),
+      glowColorRow(ctx, s.hoverGlowColor ?? DEFAULT_GLOW_COLOR, draw),
+      sidebarRow(s.sidebarMode, async (v) => {
+        await ctx.mutate((d) => { d.settings.sidebarMode = v; });
+        ctx.rerenderAll();
+      }),
+      rangeRow('Icon size', s.iconSize, 40, 96, 2, (v) => `${v}px`, async (v) => {
+        await ctx.mutate((d) => { d.settings.iconSize = v; });
+        ctx.rerenderAll();
+      }, 'Applies to both icon-only and boxed dials.'),
+      el('div', { class: 'setting-row' },
+        el('div', {}, el('div', { text: 'Icons' }), el('div', { class: 'hint', text: 'Re-check site icons for dials currently showing a letter tile.' })),
+        el('button', {
+          class: 'btn',
+          type: 'button',
+          text: 'Refresh icons',
+          onclick: async (e: MouseEvent) => {
+            const btn = e.currentTarget as HTMLButtonElement;
+            btn.disabled = true;
+            btn.textContent = 'Refreshing...';
+            try {
+              clearFaviconCache();
+              clearIconCache();
+              const remote = ctx.getDoc().dials.filter((d) => d.sourceIconUrl && d.iconSource !== 'user');
+              const downloads = await downloadIcons(remote.map((d) => d.sourceIconUrl as string), { resize: resizeIconDataUrl });
+              const restored = new Map<string, string>();
+              for (const dial of remote) {
+                const result = downloads.get(dial.sourceIconUrl as string);
+                if (result?.ok) restored.set(dial.id, result.dataUrl);
               }
-            },
-          })),
-      ]),
-      section('Grid', [
-        rangeRow('Columns', s.columns, 3, 10, 1, (v) => `${v}`, async (v) => {
-          await ctx.mutate((d) => { d.settings.columns = v; });
-          ctx.rerenderAll();
-        }),
-        rangeRow('Rows', s.rows, 2, 8, 1, (v) => `${v}`, async (v) => {
-          await ctx.mutate((d) => { d.settings.rows = v; });
-          ctx.rerenderAll();
-        }),
-        rangeRow('Row gap', s.spacing, 8, 56, 2, (v) => `${v}px`, async (v) => {
-          await ctx.mutate((d) => { d.settings.spacing = v; });
-          ctx.rerenderAll();
-        }),
-        el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:4px 0 0', text: 'Dials flow across pages of columns × rows; use the dots at the bottom to change page. Rows sets how many dials fit on a page.' }),
-        el('div', { class: 'setting-row' },
-          el('div', {}, el('div', { text: 'Create' }), el('div', { class: 'hint', text: 'The same two actions live on the last grid tile and on a right-click in the grid.' })),
-          el('div', { style: 'display:flex;gap:8px;flex:none' },
-            el('button', { class: 'btn', type: 'button', text: 'New folder', onclick: () => ctx.newFolder() }),
-            el('button', { class: 'btn btn-primary', type: 'button', text: 'Add dial', onclick: () => ctx.addDial() }))),
-      ]),
-      wallpaperSection(ctx, draw),
-      searchSection(ctx, draw),
-      weatherSection(ctx, draw),
-      buildSyncSection({
+              const thumbs = new Map<string, string>();
+              for (const [id, data] of restored) {
+                const thumb = await iconThumbFrom(data);
+                if (thumb) thumbs.set(id, thumb);
+              }
+              if (restored.size > 0) {
+                const now = Date.now();
+                await ctx.mutate((d) => {
+                  for (const dial of d.dials) {
+                    const data = restored.get(dial.id);
+                    if (!data) continue;
+                    dial.iconType = 'upload';
+                    dial.iconData = data;
+                    dial.iconThumb = thumbs.get(dial.id);
+                    dial.iconSource = 'backup';
+                    dial.updatedAt = now;
+                  }
+                });
+              }
+              let fixed = 0;
+              let total = 0;
+              for (const dial of ctx.getDoc().dials) {
+                if (dial.iconType !== 'favicon') continue;
+                total += 1;
+                if (await resolveDialIcon(dial.url)) fixed += 1;
+              }
+              ctx.rerenderAll();
+              toast(`Re-downloaded ${plural(restored.size, 'backup icon')}; ${fixed + restored.size} of ${total + restored.size} dials now have an icon`);
+            } finally {
+              btn.disabled = false;
+              btn.textContent = 'Refresh icons';
+            }
+          },
+        })),
+    ]);
+
+    const gridEl = section('Grid', [
+      rangeRow('Columns', s.columns, 3, 10, 1, (v) => `${v}`, async (v) => {
+        await ctx.mutate((d) => { d.settings.columns = v; });
+        ctx.rerenderAll();
+      }),
+      rangeRow('Rows', s.rows, 2, 8, 1, (v) => `${v}`, async (v) => {
+        await ctx.mutate((d) => { d.settings.rows = v; });
+        ctx.rerenderAll();
+      }),
+      rangeRow('Row gap', s.spacing, 8, 56, 2, (v) => `${v}px`, async (v) => {
+        await ctx.mutate((d) => { d.settings.spacing = v; });
+        ctx.rerenderAll();
+      }),
+      el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:4px 0 0', text: 'Dials flow across pages of columns by rows; use the dots at the bottom to change page.' }),
+    ]);
+
+    const panels: Record<SettingsTabId, HTMLElement> = {
+      appearance: el('div', { class: 'settings-panel', role: 'tabpanel', id: 'settings-panel-appearance', 'data-settings-panel': 'appearance' }, appearanceEl),
+      wallpaper: el('div', { class: 'settings-panel', role: 'tabpanel', id: 'settings-panel-wallpaper', 'data-settings-panel': 'wallpaper' }, wallpaperSection(ctx, draw)),
+      grid: el('div', { class: 'settings-panel', role: 'tabpanel', id: 'settings-panel-grid', 'data-settings-panel': 'grid' }, gridEl, searchSection(ctx, draw), weatherSection(ctx, draw)),
+      sync: el('div', { class: 'settings-panel', role: 'tabpanel', id: 'settings-panel-sync', 'data-settings-panel': 'sync' }, buildSyncSection({
         getDoc: ctx.getDoc,
         replaceDoc: ctx.replaceDoc,
         rerenderAll: ctx.rerenderAll,
         coordinator: ctx.syncCoordinator ?? undefined,
         scheduleAutoSync: ctx.scheduleAutoSync,
         cancelAutoSync: ctx.cancelAutoSync,
-      }),
-      backupSection(ctx, draw),
-      aboutSection(ctx),
-    );
+      })),
+      backup: el('div', { class: 'settings-panel', role: 'tabpanel', id: 'settings-panel-backup', 'data-settings-panel': 'backup' }, backupSection(ctx, draw)),
+      about: el('div', { class: 'settings-panel', role: 'tabpanel', id: 'settings-panel-about', 'data-settings-panel': 'about' }, aboutSection(ctx)),
+    };
+
+    const tabBar = el('div', { class: 'settings-tabs', role: 'tablist', 'aria-label': 'Settings sections' });
+    const tabButtons = new Map<SettingsTabId, HTMLButtonElement>();
+    const activateTab = (id: SettingsTabId, focus = false) => {
+      activeTab = id;
+      for (const tab of SETTINGS_TABS) {
+        const selected = tab.id === id;
+        const btn = tabButtons.get(tab.id);
+        if (btn) {
+          btn.setAttribute('aria-selected', String(selected));
+          btn.setAttribute('tabindex', selected ? '0' : '-1');
+        }
+        panels[tab.id].hidden = !selected;
+      }
+      if (focus) tabButtons.get(id)?.focus();
+    };
+
+    for (const tab of SETTINGS_TABS) {
+      const btn = el('button', {
+        class: 'settings-tab',
+        type: 'button',
+        role: 'tab',
+        'data-settings-tab': tab.id,
+        'aria-controls': `settings-panel-${tab.id}`,
+        'aria-selected': String(tab.id === activeTab),
+        tabindex: tab.id === activeTab ? '0' : '-1',
+        text: tab.label,
+        onclick: () => activateTab(tab.id),
+      }) as HTMLButtonElement;
+      tabButtons.set(tab.id, btn);
+      tabBar.append(btn);
+    }
+
+    tabBar.addEventListener('keydown', (e) => {
+      const ids = SETTINGS_TABS.map((t) => t.id);
+      const idx = ids.indexOf(activeTab);
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        activateTab(ids[(idx + 1) % ids.length], true);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        activateTab(ids[(idx - 1 + ids.length) % ids.length], true);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        activateTab(ids[0], true);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        activateTab(ids[ids.length - 1], true);
+      }
+    });
+
+    activateTab(activeTab);
+    body.append(tabBar, ...SETTINGS_TABS.map((t) => panels[t.id]));
+    if (scrollHost) scrollHost.scrollTop = prevScroll;
   };
   draw();
   openDialog({ title: 'Settings', body, wide: true });
@@ -267,9 +329,9 @@ function styleRow(value: Settings['dialStyle'], onChange: (v: Settings['dialStyl
 function sidebarRow(value: Settings['sidebarMode'], onChange: (v: Settings['sidebarMode']) => Promise<void> | void): HTMLElement {
   let committed = value;
   const options: Array<{ id: Settings['sidebarMode']; label: string; hint: string }> = [
-    { id: 'always', label: 'Always visible', hint: 'Rail stays open, as before' },
+    { id: 'always', label: 'Always visible', hint: 'Pinned on the right edge' },
     { id: 'auto', label: 'Auto-hide', hint: 'Slides in from the right edge' },
-    { id: 'hidden', label: 'Hidden', hint: 'No rail, no panels' },
+    { id: 'hidden', label: 'Hidden', hint: 'Off' },
   ];
   const group = el('div', { class: 'style-choice seg-choice', role: 'radiogroup', 'aria-label': 'Sidebar visibility' });
   const paintActive = (id: Settings['sidebarMode']) => {
@@ -302,7 +364,7 @@ function sidebarRow(value: Settings['sidebarMode'], onChange: (v: Settings['side
   }
   bindRadioArrows(group);
   return el('div', { class: 'setting-row setting-row-stack' },
-    el('div', {}, el('div', { text: 'Sidebar' }), el('div', { class: 'hint', text: 'The right-hand rail of panels. Auto-hide reveals it from the last 14 px of the right edge, or with the round edge button.' })),
+    el('div', {}, el('div', { text: 'Sidebar' }), el('div', { class: 'hint', text: 'Choose how the side panel rail behaves.' })),
     group);
 }
 
@@ -407,29 +469,6 @@ function themeRow(
   return el('div', { class: 'setting-row setting-row-stack' }, el('div', { text: 'Theme' }), group);
 }
 
-function weekStartRow(
-  value: NonNullable<Settings['weekStart']>,
-  onChange: (v: NonNullable<Settings['weekStart']>) => Promise<void> | void,
-): HTMLElement {
-  let committed = value;
-  const select = el('select', { class: 'select', 'aria-label': 'Week starts on', style: 'max-width:140px' },
-    el('option', { value: 'monday', text: 'Monday' }),
-    el('option', { value: 'sunday', text: 'Sunday' })) as HTMLSelectElement;
-  select.value = value;
-  select.addEventListener('change', async () => {
-    const next = select.value as NonNullable<Settings['weekStart']>;
-    try {
-      await onChange(next);
-      committed = next;
-    } catch {
-      select.value = committed;
-    }
-  });
-  return el('div', { class: 'setting-row' },
-    el('div', {}, el('div', { text: 'Week starts on' }), el('div', { class: 'hint', text: 'Used when grouping upcoming to-dos.' })),
-    select);
-}
-
 function rangeRow(label: string, value: number, min: number, max: number, step: number, fmt: (n: number) => string, onChange: (v: number) => Promise<void> | void, hint?: string, onPreview?: (v: number) => void): HTMLElement {
   let committed = value;
   const input = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(value), 'aria-label': label }) as HTMLInputElement;
@@ -458,9 +497,31 @@ function rangeRow(label: string, value: number, min: number, max: number, step: 
 function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
   const s = ctx.getDoc().settings;
   const wp = s.wallpaper;
+  const presetBtns: Array<{ id: string; btn: HTMLButtonElement }> = [];
+  const gradientBtns: Array<{ id: string; btn: HTMLButtonElement }> = [];
+  const storedChips: Array<{ key: string; chip: HTMLElement }> = [];
+  let dailyToggleBtn: HTMLButtonElement | null = null;
+  let randomToggleBtn: HTMLButtonElement | null = null;
+
+  const syncSelectionState = () => {
+    const cur = ctx.getDoc().settings;
+    const curWp = cur.wallpaper;
+    for (const item of presetBtns) {
+      item.btn.setAttribute('aria-pressed', String(curWp.mode === 'preset' && curWp.presetId === item.id));
+    }
+    for (const item of gradientBtns) {
+      item.btn.setAttribute('aria-pressed', String(curWp.mode === 'gradient' && curWp.gradientId === item.id));
+    }
+    for (const item of storedChips) {
+      item.chip.classList.toggle('is-active', curWp.mode === 'image' && curWp.imageKey === item.key);
+    }
+    dailyToggleBtn?.setAttribute('aria-checked', String(Boolean(cur.dailyWallpaper)));
+    randomToggleBtn?.setAttribute('aria-checked', String(Boolean(cur.randomWallpaper)));
+  };
+
   const presets = el('div', { class: 'swatches' });
   for (const preset of PRESETS) {
-    presets.append(el('button', {
+    const btn = el('button', {
       class: 'swatch',
       type: 'button',
       title: preset.name,
@@ -470,13 +531,15 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
       onclick: async () => {
         await setWallpaper(ctx, { mode: 'preset', presetId: preset.id }, true);
         ctx.rerenderAll();
-        redraw();
+        syncSelectionState();
       },
-    }));
+    }) as HTMLButtonElement;
+    presetBtns.push({ id: preset.id, btn });
+    presets.append(btn);
   }
   const gradients = el('div', { class: 'swatches' });
   for (const g of GRADIENTS) {
-    gradients.append(el('button', {
+    const btn = el('button', {
       class: 'swatch',
       type: 'button',
       title: g.name,
@@ -486,9 +549,11 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
       onclick: async () => {
         await setWallpaper(ctx, { mode: 'gradient', gradientId: g.id }, true);
         ctx.rerenderAll();
-        redraw();
+        syncSelectionState();
       },
-    }));
+    }) as HTMLButtonElement;
+    gradientBtns.push({ id: g.id, btn });
+    gradients.append(btn);
   }
   let savedWpLayer: { bgImage: string; bgColor: string; flat: string | undefined } | null = null;
   const colorControl = createColorPickerControl({
@@ -527,6 +592,7 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
       savedWpLayer = null;
       await setWallpaper(ctx, { mode: 'color', color: hex }, true);
       ctx.rerenderAll();
+      syncSelectionState();
     },
   });
 
@@ -536,7 +602,7 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
     if (!file) return;
     try {
       await ctx.pickWallpaper(file);
-      toast('Wallpaper saved locally');
+      toast('Wallpaper saved');
       ctx.rerenderAll();
       redraw();
     } catch (err) {
@@ -557,7 +623,7 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
           onclick: async () => {
             await setWallpaper(ctx, { mode: 'image', imageKey: key, avgColor: avg }, true);
             ctx.rerenderAll();
-            redraw();
+            syncSelectionState();
           },
         }, el('span', { class: 'swatch', style: `background:${avg};width:22px;height:16px` }), el('span', { text: `Photo ${idx + 1}` })),
         ctx.removeStoredWallpaper
@@ -571,6 +637,7 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
               },
             }, icon('close'))
           : null);
+      storedChips.push({ key, chip });
       storedList.append(chip);
     });
   }
@@ -591,15 +658,43 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
     });
   });
 
+  const dailyRow = toggleRow('Change daily', s.dailyWallpaper, async (v) => {
+    await ctx.mutate((d) => {
+      d.settings.dailyWallpaper = v;
+      if (v) {
+        d.settings.randomWallpaper = false;
+        d.settings.wallpaper.mode = 'preset';
+        d.settings.wallpaper.avgColor = averageColorForWallpaper(d.settings.wallpaper, d.settings);
+      }
+    });
+    ctx.rerenderAll();
+    syncSelectionState();
+  }, 'Picks a bundled preset once a day.');
+  dailyToggleBtn = dailyRow.querySelector<HTMLButtonElement>('[role="switch"]');
+
+  const randomRow = toggleRow('Random preset each open', s.randomWallpaper, async (v) => {
+    await ctx.mutate((d) => {
+      d.settings.randomWallpaper = v;
+      if (v) {
+        d.settings.dailyWallpaper = false;
+        d.settings.wallpaper.mode = 'preset';
+        d.settings.wallpaper.avgColor = averageColorForWallpaper(d.settings.wallpaper, d.settings);
+      }
+    });
+    ctx.rerenderAll();
+    syncSelectionState();
+  });
+  randomToggleBtn = randomRow.querySelector<HTMLButtonElement>('[role="switch"]');
+
   return section('Wallpaper', [
     el('div', { class: 'setting-row' }, el('div', { text: 'Bundled presets' }), presets),
     el('div', { class: 'setting-row' }, el('div', { text: 'Gradients' }), gradients),
     el('div', { class: 'setting-row' },
-      el('div', {}, el('div', { text: 'Solid colour' }), el('div', { class: 'hint', text: 'Click the swatch to pick a colour, then click OK to apply.' })),
+      el('div', {}, el('div', { text: 'Solid colour' }), el('div', { class: 'hint', text: 'Click the swatch to pick a colour, then click OK.' })),
       el('div', { class: 'control', style: 'flex-wrap:wrap;justify-content:flex-end' }, colorControl,
         el('button', { class: 'btn', type: 'button', text: 'Upload image', onclick: () => upload.click() }), upload)),
     ...(storedKeys.length > 0
-      ? [el('div', { class: 'setting-row setting-row-stack' }, el('div', { text: 'Stored local wallpapers' }), storedList)]
+      ? [el('div', { class: 'setting-row setting-row-stack' }, el('div', { text: 'Uploaded photos' }), storedList)]
       : []),
     rangeRow('Blur', wp.blur, 0, 40, 1, (v) => `${v}px`,
       async (v) => { await setWallpaper(ctx, { blur: v }); ctx.rerenderAll(); },
@@ -608,7 +703,7 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
         const layer = document.querySelector<HTMLElement>('#wallpaper .wp-layer');
         if (layer) layer.style.filter = v > 0 ? `blur(${v}px)` : 'none';
       }),
-    rangeRow('Dark mask', wp.dim, 0, 80, 1, (v) => `${v}%`,
+    rangeRow('Background tint', wp.dim, 0, 80, 1, (v) => `${v}%`,
       async (v) => { await setWallpaper(ctx, { dim: v }); ctx.rerenderAll(); },
       undefined,
       (v) => {
@@ -616,33 +711,11 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
         if (dim) dim.style.opacity = String(v / 100);
       }),
     el('div', { class: 'setting-row' },
-      el('div', {}, el('div', { text: 'Rotate local wallpapers' }), el('div', { class: 'hint', text: 'Cycles across your uploaded local wallpapers. Off by default.' })),
+      el('div', {}, el('div', { text: 'Rotate local wallpapers' }), el('div', { class: 'hint', text: 'Cycles through your uploaded images.' })),
       rotateSelect),
-    toggleRow('Change daily', s.dailyWallpaper, async (v) => {
-      await ctx.mutate((d) => {
-        d.settings.dailyWallpaper = v;
-        if (v) {
-          d.settings.randomWallpaper = false;
-          d.settings.wallpaper.mode = 'preset';
-          d.settings.wallpaper.avgColor = averageColorForWallpaper(d.settings.wallpaper, d.settings);
-        }
-      });
-      ctx.rerenderAll();
-      redraw();
-    }, 'Picks a bundled preset once a day. No download.'),
-    toggleRow('Random preset each open', s.randomWallpaper, async (v) => {
-      await ctx.mutate((d) => {
-        d.settings.randomWallpaper = v;
-        if (v) {
-          d.settings.dailyWallpaper = false;
-          d.settings.wallpaper.mode = 'preset';
-          d.settings.wallpaper.avgColor = averageColorForWallpaper(d.settings.wallpaper, d.settings);
-        }
-      });
-      ctx.rerenderAll();
-      redraw();
-    }),
-    el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:4px 0 0', text: 'Uploads are compressed and stored in IndexedDB. Bundled wallpapers are original SVG artwork made for this project (see CREDITS.md).' }),
+    dailyRow,
+    randomRow,
+    el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:4px 0 0', text: 'Uploaded images stay local in your browser.' }),
   ]);
 }
 
@@ -702,7 +775,7 @@ function searchSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
 
   return section('Search', [
     el('div', { class: 'setting-row' }, el('div', { text: 'Default engine' }), select),
-    el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:0 0 10px', text: 'Engines are bundled with the extension. There are no search suggestions, so keystrokes never leave the page.' }),
+    el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:0 0 10px', text: 'No search suggestions are fetched while typing.' }),
     el('div', { class: 'field' }, el('label', { text: 'Custom engine' }), name, template, error),
     add,
     custom,
@@ -722,7 +795,7 @@ function weatherSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
   });
   return section('Weather', [
     el('div', { class: 'setting-row' }, el('div', { text: 'Temperature unit' }), unit),
-    el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:4px 0 0', text: 'Weather uses Open-Meteo and its geocoding service. Nothing is requested until you add a city in the Weather panel.' }),
+    el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:4px 0 0', text: 'Forecast data from Open-Meteo after you add a city.' }),
   ]);
 }
 
@@ -866,9 +939,13 @@ function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
       return;
     }
     const nameInput = el('input', { class: 'input', value: parsed.name ?? 'Imported collection', 'aria-label': 'New folder name' });
+    const dropParts: string[] = [];
+    if (parsed.unsafeUrlsDropped > 0) dropParts.push(`${plural(parsed.unsafeUrlsDropped, 'unsupported link')} skipped`);
+    if (parsed.iconsDropped > 0) dropParts.push(`${plural(parsed.iconsDropped, 'icon')} skipped`);
+    const dropSuffix = dropParts.length > 0 ? ` (${dropParts.join(', ')})` : '';
     openDialog({
       title: 'Import dial collection',
-      lede: `Found ${parsed.dials.length} valid dial(s) (${parsed.unsafeUrlsDropped} unsafe URL(s) dropped, ${parsed.iconsDropped} icon(s) dropped).`,
+      lede: `Found ${plural(parsed.dials.length, 'valid dial')}${dropSuffix}.`,
       body: el('div', { class: 'field' }, el('label', { text: 'New folder name' }), nameInput),
       actions: [
         { label: 'Cancel', kind: 'ghost', onClick: () => undefined },
@@ -881,7 +958,7 @@ function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
             if (!ok) return false;
             ctx.rerenderAll();
             redraw();
-            toast(`Imported collection (${added} dial${added === 1 ? '' : 's'})`);
+            toast(`Imported collection (${plural(added, 'dial')})`);
             return true;
           },
         },
@@ -897,26 +974,26 @@ function backupSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
     el('div', { class: 'setting-row' },
       el('div', {},
         el('div', { text: 'Export data' }),
-        el('div', { class: 'hint', text: `Last export: ${last}. Plain JSON export is unencrypted and readable by anyone with the file. Prefer Export encrypted for private notes or links.` })),
+        el('div', { class: 'hint', text: `Last export: ${last}. Plain JSON is unencrypted; use Export encrypted for private notes or links.` })),
       el('div', { class: 'control' },
         el('button', { class: 'btn', type: 'button', text: 'Export', onclick: () => void runExport(ctx, false, redraw) }),
         el('button', { class: 'btn', type: 'button', text: 'Export encrypted', onclick: () => void runExport(ctx, true, redraw) }))),
     el('div', { class: 'setting-row' },
-      el('div', {}, el('div', { text: 'Restore' }), el('div', { class: 'hint', text: 'Plain or encrypted backup from this extension.' })),
+      el('div', {}, el('div', { text: 'Restore' }), el('div', { class: 'hint', text: 'Plain or encrypted Free New Tab backup.' })),
       el('div', { class: 'control' },
         el('button', { class: 'btn', type: 'button', text: 'Import', onclick: () => input.click() }), input)),
     el('div', { class: 'setting-row' },
-      el('div', {}, el('div', { text: 'Dial collections' }), el('div', { class: 'hint', text: 'Export selected dials or import a collection JSON file as a new folder. File only.' })),
+      el('div', {}, el('div', { text: 'Dial collections' }), el('div', { class: 'hint', text: 'Export selected dials or import a collection JSON file as a folder.' })),
       el('div', { class: 'control' },
         el('button', { class: 'btn', type: 'button', text: 'Export selection', onclick: () => openExportSelectionDialog(ctx) }),
         el('button', { class: 'btn', type: 'button', text: 'Import collection', onclick: () => collectionInput.click() }),
         collectionInput)),
     el('div', { class: 'setting-row' },
-      el('div', {}, el('div', { text: 'Import bookmarks or dials' }), el('div', { class: 'hint', text: 'Netscape HTML, Bonjourr JSON, CSV or JSON dial list, with a preview before saving.' })),
+      el('div', {}, el('div', { text: 'Import bookmarks or dials' }), el('div', { class: 'hint', text: 'Netscape HTML, Bonjourr JSON, CSV or JSON dial list.' })),
       el('div', { class: 'control' },
         el('button', { class: 'btn', type: 'button', text: 'Choose file', onclick: () => listInput.click() }), listInput)),
     el('div', { class: 'setting-row' },
-      el('div', {}, el('div', { text: 'Import a legacy backup' }), el('div', { class: 'hint', text: 'Reads a backup exported from another new tab page and converts dials, folders, to-dos and notes.' })),
+      el('div', {}, el('div', { text: 'Import from Infinity New Tab' }), el('div', { class: 'hint', text: 'Imports dials, folders, to-dos and notes from an Infinity New Tab backup.' })),
       el('div', { class: 'control' },
         el('button', { class: 'btn', type: 'button', text: 'Choose file', onclick: () => legacyInput.click() }), legacyInput)),
     recoveryCopyRow(ctx),
@@ -1028,23 +1105,26 @@ function openExportSelectionDialog(ctx: SettingsCtx): void {
 }
 
 function aboutSection(ctx: SettingsCtx): HTMLElement {
+  const endpoints = el('details', { class: 'about-details' },
+    el('summary', { text: 'Network endpoints used' }),
+    el('ul', { class: 'about-list' },
+      el('li', { text: 'geocoding-api.open-meteo.com: city search, only after you search in Weather.' }),
+      el('li', { text: 'api.open-meteo.com: forecast, only after you add a city. Cached for 30 minutes.' }),
+      el('li', { text: 'Sites behind dials in site-icon mode: fetches site favicon files on demand; starter dials use local letter tiles.' }),
+      el('li', { text: 'Your own WebDAV server: only when WebDAV sync is enabled and permission is granted for that origin.' }),
+      el('li', { text: 'Backup icon links: fetched once only when you choose to download icons during Infinity import or click Refresh icons.' })),
+    el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:8px 0 0', text: 'Bookmarks, history, top sites and installed apps are read only after you grant the matching optional permission.' }));
+
   return section('About', [
     el('div', { class: 'about-brand' },
       el('img', { class: 'about-icon', src: 'icons/icon-48.png', alt: `${APP_NAME} icon`, width: 40, height: 40 }),
       el('div', {},
         el('div', { class: 'about-title', text: `${APP_NAME} ${APP_VERSION}` }),
-        el('div', { class: 'hint', text: 'Local-first new tab page. No account, no analytics, no remote code, no web fonts.' }))),
+        el('div', { class: 'hint', text: 'Local-first new tab page.' }))),
     el('div', { class: 'setting-row' },
-      el('div', {}, el('div', { text: 'Diagnostics' }), el('div', { class: 'hint', text: 'Copies version, browser family, item counts, snapshot size and recent local timings. No URLs, titles or personal data.' })),
+      el('div', {}, el('div', { text: 'Diagnostics' }), el('div', { class: 'hint', text: 'Copies version, browser family, counts, snapshot size and recent timings. No URLs or titles.' })),
       el('button', { class: 'btn', type: 'button', text: 'Copy diagnostics', onclick: () => copyDiagnostics(ctx) })),
-    el('div', { style: 'font-size:12px;color:var(--muted);margin-bottom:6px', text: 'Every network endpoint this extension can contact:' }),
-    el('ul', { class: 'about-list' },
-      el('li', { text: 'geocoding-api.open-meteo.com: city search, only after you open Weather and search.' }),
-      el('li', { text: 'api.open-meteo.com: forecast, only after you add a city. Cached for 30 minutes.' }),
-      el('li', { text: 'The site behind a dial you add with site icon mode: tries that site\'s own favicon and apple-touch-icon files first (using plain HTTP only if the dial itself is plain HTTP), and on Chromium then falls back to Chromium\'s local favicon cache. Starter dials use local letter tiles and send zero requests.' }),
-      el('li', { text: 'Your own WebDAV server (optional extra): only if you enable Route 2 WebDAV sync and grant permission for that exact origin. Only encrypted sync bytes are sent.' })),
-    el('p', { class: 'hint', style: 'color:var(--muted);font-size:12px;line-height:1.7;margin:10px 0 0', text: 'One deliberate exception: when you import a legacy backup with the icon option ticked, or click Refresh icons, this page downloads icon images from the addresses listed in your backup or dials (any http or https host). They are stored locally in this browser. There is no background or automatic fetching on a fresh install.' }),
-    el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:10px 0 0', text: 'Bookmarks, history, top sites and installed apps are read through browser APIs only after you grant the matching optional permission.' }),
+    endpoints,
   ]);
 }
 
@@ -1306,7 +1386,7 @@ export function showImportReport(report: ImportReport): void {
     : el('p', { class: 'hint', text: 'Icons linked in the backup were not downloaded. Dials use the browser favicon or a letter tile.' });
 
   const body = el('div', {},
-    el('p', { class: 'lede', text: `Mode: ${report.mode === 'replace' ? 'replaced this profile' : 'merged with existing data'}. ${report.pagesFlattened} imported grid page(s) flattened into one growing grid.` }),
+    el('p', { class: 'lede', text: `Mode: ${report.mode === 'replace' ? 'replaced this profile' : 'merged with existing data'}. ${plural(report.pagesFlattened, 'imported grid page')} flattened into one growing grid.` }),
     cells,
     safetyLine,
     el('h3', { style: 'font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);margin:16px 0 4px', text: 'Skipped' }),
