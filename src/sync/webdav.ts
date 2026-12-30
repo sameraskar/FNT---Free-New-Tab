@@ -21,10 +21,19 @@ function getExtStorage(): {
 
 let memoryConfig: WebDavConfig | null = null;
 
-function isValidHttpUrl(raw: string): boolean {
+function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1' || h.endsWith('.localhost');
+}
+
+export function isValidWebDavUrl(raw: string): boolean {
   try {
     const u = new URL(raw.trim());
-    return u.protocol === 'https:' || u.protocol === 'http:';
+    if (u.username || u.password) return false;
+    if (!u.hostname || u.hostname.includes('*')) return false;
+    if (u.protocol === 'https:') return true;
+    if (u.protocol === 'http:' && isLoopbackHost(u.hostname)) return true;
+    return false;
   } catch {
     return false;
   }
@@ -33,8 +42,9 @@ function isValidHttpUrl(raw: string): boolean {
 function normalizeConfig(raw: unknown): WebDavConfig | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  if (typeof obj.url !== 'string' || !isValidHttpUrl(obj.url)) return null;
+  if (typeof obj.url !== 'string' || !isValidWebDavUrl(obj.url)) return null;
   if (typeof obj.username !== 'string' || typeof obj.appPassword !== 'string') return null;
+  if (obj.username.trim().length === 0 || obj.appPassword.length === 0) return null;
   return {
     url: obj.url.trim(),
     username: obj.username,
@@ -53,7 +63,7 @@ export async function loadWebDavConfig(): Promise<WebDavConfig | null> {
 
 export async function saveWebDavConfig(cfg: WebDavConfig): Promise<void> {
   const clean = normalizeConfig(cfg);
-  if (!clean) throw new Error('Enter a valid http or https WebDAV file URL, username and app password.');
+  if (!clean) throw new Error('Enter a valid https WebDAV file URL (or http://localhost for local testing), username and app password.');
   const st = getExtStorage();
   if (st) {
     try {
@@ -129,6 +139,12 @@ function mapNetworkError(err: unknown): { code: WebDavErrorCode; error: string }
       error: 'HTTPS/TLS connection failed. Check that the server certificate is valid and the URL starts with https://.',
     };
   }
+  if (/redirect/i.test(msg)) {
+    return {
+      code: 'url',
+      error: 'WebDAV server redirected the request. Enter the final https:// file URL directly so credentials are never forwarded.',
+    };
+  }
   if (/cors|failed to fetch|networkerror|network request failed|load failed/i.test(msg) || err instanceof TypeError) {
     return {
       code: 'cors',
@@ -181,8 +197,8 @@ export async function webdavGet(
   fetchImpl: typeof fetch = fetch,
   timeoutMs = DEFAULT_WEBDAV_TIMEOUT_MS,
 ): Promise<WebDavGetResult> {
-  if (!isValidHttpUrl(cfg.url)) {
-    return { ok: false, code: 'url', error: 'WebDAV URL must start with https:// or http://.' };
+  if (!isValidWebDavUrl(cfg.url)) {
+    return { ok: false, code: 'url', error: 'WebDAV URL must use https:// (plain http:// is allowed only for localhost).' };
   }
   let result: { res: Response; body: string };
   try {
@@ -196,6 +212,7 @@ export async function webdavGet(
           Accept: 'application/json',
         },
         cache: 'no-store',
+        redirect: 'error',
       },
       async (res) => {
         if (res.status === 404 || !res.ok) return '';
@@ -237,8 +254,8 @@ export async function webdavPut(
     timeoutMs?: number;
   } = {},
 ): Promise<WebDavPutResult> {
-  if (!isValidHttpUrl(cfg.url)) {
-    return { ok: false, code: 'url', error: 'WebDAV URL must start with https:// or http://.' };
+  if (!isValidWebDavUrl(cfg.url)) {
+    return { ok: false, code: 'url', error: 'WebDAV URL must use https:// (plain http:// is allowed only for localhost).' };
   }
   const fetchImpl = opts.fetchImpl ?? fetch;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_WEBDAV_TIMEOUT_MS;
@@ -257,6 +274,7 @@ export async function webdavPut(
         method: 'PUT',
         headers,
         body: envelopeText,
+        redirect: 'error',
       },
       async (response) => {
         // Drain response body within the same timeout budget.

@@ -103,7 +103,7 @@ test('a schemaVersion 3 document reads as unreadable, is preserved byte-identica
     assert.deepEqual(again.raw, { schemaVersion: 3, other: true }, 'the newest copy is the one offered back');
     assert.deepEqual(values[RECOVERY_KEY].raw, future, 'the first copy is still under the recovery key');
     const incidents = Object.keys(values).filter((key) => key.startsWith(`${RECOVERY_KEY}.incident.`));
-    assert.equal(incidents.length, 2, 'each incident keeps its own copy');
+    assert.equal(incidents.length, 1, 'the second incident adds one extra incident copy without duplicating the first');
     assert.equal(typeof firstStamp, 'string');
     assert.ok(RECOVERY_KEY in values, 'the recovery key is where the copy lives');
   });
@@ -518,12 +518,12 @@ test('clearing kept recovery copies removes the record and every incident copy',
     await preserveUnreadableDocument(adapter, raw, 'newer schema version', 7);
     await preserveUnreadableDocument(adapter, raw, 'newer schema version', 8);
     const keptKeys = Object.keys(env.values).filter((key) => key.startsWith(RECOVERY_KEY));
-    assert.equal(keptKeys.length, 3, 'the record and one copy per incident are kept');
+    assert.equal(keptKeys.length, 2, 'each distinct incident keeps one copy without duplicating the first');
     const before = await adapter.readPreserved();
     assert.equal(before.revision, 8, 'the most recent copy is the one offered for download');
 
     const removed = await adapter.clearPreserved();
-    assert.equal(removed, 3, 'every kept key is removed');
+    assert.equal(removed, 2, 'every kept key is removed');
     assert.deepEqual(Object.keys(env.values).filter((key) => key.startsWith(RECOVERY_KEY)), []);
     assert.equal(await adapter.readPreserved(), null, 'no copy is left to read');
     assert.equal(await adapter.clearPreserved(), 0, 'clearing again removes nothing');
@@ -550,17 +550,17 @@ test('two boots over the same unreadable raw value keep one incident copy', asyn
   await withExtensionStorage({ [STORAGE_KEY]: raw }, {}, async ({ values }) => {
     const firstBoot = createStorage();
     await preserveUnreadableDocument(firstBoot, structuredClone(values[STORAGE_KEY]), 'Unsupported schema version: 99');
-    const afterFirst = Object.keys(values).filter((key) => key.startsWith(`${RECOVERY_KEY}.`));
+    const afterFirst = Object.keys(values).filter((key) => key === RECOVERY_KEY || key.startsWith(`${RECOVERY_KEY}.`));
     assert.equal(afterFirst.length, 1, 'the first boot keeps one copy');
 
     const secondBoot = createStorage();
     await preserveUnreadableDocument(secondBoot, structuredClone(values[STORAGE_KEY]), 'Unsupported schema version: 99');
-    const afterSecond = Object.keys(values).filter((key) => key.startsWith(`${RECOVERY_KEY}.`));
+    const afterSecond = Object.keys(values).filter((key) => key === RECOVERY_KEY || key.startsWith(`${RECOVERY_KEY}.`));
     assert.equal(afterSecond.length, 1, 'the second boot over the same raw value adds no copy');
 
     const different = { schemaVersion: 99, dials: [{ id: 'y', title: 'Other' }] };
     await preserveUnreadableDocument(secondBoot, different, 'Unsupported schema version: 99');
-    const afterDifferent = Object.keys(values).filter((key) => key.startsWith(`${RECOVERY_KEY}.`));
+    const afterDifferent = Object.keys(values).filter((key) => key === RECOVERY_KEY || key.startsWith(`${RECOVERY_KEY}.`));
     assert.equal(afterDifferent.length, 2, 'a different raw value still gets its own copy');
   });
 });

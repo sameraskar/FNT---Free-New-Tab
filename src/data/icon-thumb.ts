@@ -69,11 +69,16 @@ export function nextThumbSkips(previous: Iterable<string>, dials: Dial[], failed
 }
 
 /** Writes generated thumbnails onto a document; returns whether anything changed. */
-export function applyThumbs(doc: Doc, thumbs: Map<string, string>): boolean {
+export function applyThumbs(
+  doc: Doc,
+  thumbs: Map<string, string>,
+  expectedIconData?: ReadonlyMap<string, string>,
+): boolean {
   let changed = false;
   for (const dial of doc.dials) {
     const thumb = thumbs.get(dial.id);
     if (!thumb || !dial.iconData || dial.iconThumb) continue;
+    if (expectedIconData && dial.iconData !== expectedIconData.get(dial.id)) continue;
     dial.iconThumb = thumb;
     changed = true;
   }

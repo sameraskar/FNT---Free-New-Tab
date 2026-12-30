@@ -145,7 +145,7 @@ export function openSettings(ctx: SettingsCtx): void {
                 await ctx.mutate((d) => {
                   for (const dial of d.dials) {
                     const data = restored.get(dial.id);
-                    if (!data) continue;
+                    if (!data || dial.iconSource === 'user') continue;
                     dial.iconType = 'upload';
                     dial.iconData = data;
                     dial.iconThumb = thumbs.get(dial.id);

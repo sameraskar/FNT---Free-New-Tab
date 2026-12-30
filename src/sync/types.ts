@@ -2,6 +2,7 @@ import type { Doc, TombstoneKind } from '../types';
 
 export const SYNC_FORMAT_VERSION = 1 as const;
 export const SYNC_PBKDF2_ITERATIONS = 600_000;
+export const SYNC_MAX_PBKDF2_ITERATIONS = 5_000_000;
 export const SYNC_MAX_ENVELOPE_BYTES = 16 * 1024 * 1024;
 export const SYNC_MAX_WALLPAPER_BYTES = 1_572_864; // 1.5 MB
 export const WALLPAPER_TOO_LARGE_NOTE = 'Wallpaper too large to sync, limit 1.5 MB. Kept on this device only.';

@@ -316,7 +316,7 @@ test('when every icon download fails, the report still records accurate counts f
 
   assert.deepEqual(report.icons, { total: 44, downloaded: 0, failed: report.icons.failed, keptExisting: [] });
   assert.equal(report.icons.failed.length, 44, 'every dial that had a backup icon link is reported as failed');
-  assert.deepEqual(importedAtStart, before, 'the real, would-be-saved document is untouched by computing the report');
+  assert.deepEqual(structuredClone(importedAtStart), before, 'the real, would-be-saved document is untouched by computing the report');
 });
 
 test('L-01: a legacy icon import clears a stale iconThumb so it is never left holding the previous icon', () => {

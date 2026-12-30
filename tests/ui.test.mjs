@@ -1224,9 +1224,9 @@ test('a load that replaced values keeps the raw copy once, stores the cleaned do
   await waitFor(() => doc.querySelector('.toast')?.textContent.includes('A copy of what was stored was kept'), 3000, 'kept notice');
   const text = doc.querySelector('.toast').textContent;
   assert.match(text, /could not be used and were replaced/, 'the notice names the replaced values');
-  const incidentKeys = () => Object.keys(store).filter((k) => k.startsWith('doc.v1.unreadable.incident.'));
-  assert.equal(incidentKeys().length, 1, 'the raw document is kept as one incident copy');
-  assert.ok(store['doc.v1.unreadable'], 'the legacy recovery key holds a copy too');
+  const keptKeys = () => Object.keys(store).filter((k) => k === 'doc.v1.unreadable' || k.startsWith('doc.v1.unreadable.incident.'));
+  assert.equal(keptKeys().length, 1, 'the raw document is kept as one single copy');
+  assert.ok(store['doc.v1.unreadable'], 'the recovery key holds the first kept copy');
   await waitFor(() => store['doc.v1'].revision === 41, 3000, 'cleaned document persisted');
   assert.equal(store['doc.v1'].dials.some((d) => d.id === 'bad-1'), false, 'the stored document no longer holds the bad dial');
   assert.equal(store['doc.v1'].dials.some((d) => d.id === 'good-1'), true, 'the valid dial is kept');
@@ -1235,7 +1235,7 @@ test('a load that replaced values keeps the raw copy once, stores the cleaned do
   await boot();
   await new Promise((resolve) => setTimeout(resolve, 150));
   assert.equal(doc.querySelector('.toast'), null, 'no second notice after the cleaned document was stored');
-  assert.equal(incidentKeys().length, 1, 'still one kept raw copy');
+  assert.equal(keptKeys().length, 1, 'still one kept raw copy');
 });
 
 test('when keeping the raw copy fails the notice says so and is not repeated for the same revision', async () => {

@@ -5,6 +5,7 @@ export { utf8ByteLength };
 import {
   SYNC_FORMAT_VERSION,
   SYNC_MAX_ENVELOPE_BYTES,
+  SYNC_MAX_PBKDF2_ITERATIONS,
   SYNC_PASSPHRASE_MIN_LENGTH,
   SYNC_PBKDF2_ITERATIONS,
   type EncryptedSyncEnvelope,
@@ -26,6 +27,9 @@ export async function deriveMasterKey(
 ): Promise<SyncKeyMaterial> {
   if (!Number.isInteger(iterations) || iterations < SYNC_PBKDF2_ITERATIONS) {
     throw new Error(`Sync KDF iterations must be at least ${SYNC_PBKDF2_ITERATIONS}.`);
+  }
+  if (iterations > SYNC_MAX_PBKDF2_ITERATIONS) {
+    throw new Error(`Sync KDF iterations must be at most ${SYNC_MAX_PBKDF2_ITERATIONS}.`);
   }
   const salt = vaultSalt ?? crypto.getRandomValues(new Uint8Array(16));
   const baseKey = await crypto.subtle.importKey(
@@ -179,12 +183,13 @@ export function parseEnvelopeShape(raw: string):
   if (
     typeof parsed.kdf.iterations !== 'number' ||
     !Number.isInteger(parsed.kdf.iterations) ||
-    parsed.kdf.iterations < SYNC_PBKDF2_ITERATIONS
+    parsed.kdf.iterations < SYNC_PBKDF2_ITERATIONS ||
+    parsed.kdf.iterations > SYNC_MAX_PBKDF2_ITERATIONS
   ) {
     return {
       ok: false,
       code: 'unsupported',
-      error: `Sync envelope KDF iterations must be at least ${SYNC_PBKDF2_ITERATIONS}.`,
+      error: `Sync envelope KDF iterations must be between ${SYNC_PBKDF2_ITERATIONS} and ${SYNC_MAX_PBKDF2_ITERATIONS}.`,
     };
   }
   for (const field of ['salt', 'iv', 'ciphertext'] as const) {

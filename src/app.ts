@@ -517,6 +517,37 @@ function buildShell(): void {
 }
 
 let settingsLoading = false;
+let shellWired = false;
+function wireInteractiveShell(): void {
+  if (shellWired) return;
+  shellWired = true;
+  const searchSlot = document.getElementById('search-slot');
+  if (searchSlot && searchSlot.childElementCount === 0) {
+    search = createSearch(
+      () => store.get().settings,
+      async (id) => { await mutate((d) => { d.settings.searchEngineId = id; }); },
+    );
+    searchSlot.append(search.element);
+  }
+  store.listenForExternalChanges();
+  void import('./ui/panels').then(({ createRail }) => {
+    if (rail) return;
+    rail = createRail(
+      {
+        getDoc: () => store.get(),
+        mutate,
+      },
+      document.body,
+      () => openSettingsPanel(),
+    );
+    rail.refresh();
+    rail.applyMode();
+  });
+  bindSystemThemeListener();
+  void import('./ui/shortcuts').then((mod) => bindGlobalShortcuts(mod));
+  checkWallpaperRotation();
+  startRotationTimer();
+}
 function openSettingsPanel(): void {
   if (settingsLoading || document.querySelector('.dialog[aria-label="Settings"]')) return;
   settingsLoading = true;
@@ -547,12 +578,14 @@ function openSettingsPanel(): void {
         await store.replace(doc, { allowWhileBlocked: true });
         store.allowSaves();
         document.querySelector('.load-failed')?.remove();
+        document.querySelector('.recovery-screen')?.remove();
       } catch (err) {
         if (err instanceof StorageWriteError) void import('./ui/dom').then(({ showStorageError }) => showStorageError(err));
         if (err instanceof SaveBlockedError) void import('./ui/dom').then(({ toast }) => toast(err.reason));
         rerender();
         return false;
       }
+      wireInteractiveShell();
       rerender();
       return true;
     },
@@ -672,6 +705,8 @@ async function reclaimWallpaperBlobs(): Promise<void> {
   try {
     const kept = adapter.readAllPreserved ? await adapter.readAllPreserved() : [];
     keptRaw = kept.map((record) => record.raw);
+    const preMig = adapter.readPreMigrationBackup ? await adapter.readPreMigrationBackup(1) : null;
+    if (preMig) keptRaw.push(preMig.raw);
   } catch {
     // Without the list of kept copies nothing can be proven unreferenced.
     return;
@@ -732,27 +767,39 @@ function writeThumbSkips(skips: string[]): void {
 
 async function migrateIconThumbs(): Promise<void> {
   const dials = store.get().dials;
-  const needsThumbs = dials.some((d) => d.iconData && !d.iconThumb);
+  const previous = readThumbSkips();
+  const { missingThumbs, nextThumbSkips, thumbSkipKey, applyThumbs } = await import('./data/icon-thumb');
+  const capSkipKey = (d: Dial): string => `cap|${thumbSkipKey(d)}`;
+  const needsThumbs = dials.some((d) => d.iconData && !d.iconThumb && !previous.has(thumbSkipKey(d)));
   const needsCap = typeof document !== 'undefined' && dials.some(
-    (d) => d.iconType === 'upload' && typeof d.iconData === 'string' && d.iconData.length > MAX_ICON_DATA_URL_CHARS,
+    (d) => d.iconType === 'upload' && typeof d.iconData === 'string' && d.iconData.length > MAX_ICON_DATA_URL_CHARS && !previous.has(capSkipKey(d)),
   );
   if (!needsThumbs && !needsCap) return;
 
+  const sourceByDialId = new Map<string, string>();
+  for (const d of dials) {
+    if (typeof d.iconData === 'string') sourceByDialId.set(d.id, d.iconData);
+  }
+
   const shrunk = new Map<string, { original: string; next: string }>();
+  const failedCaps: string[] = [];
   if (needsCap) {
     for (const d of dials) {
       if (d.iconType !== 'upload' || typeof d.iconData !== 'string' || d.iconData.length <= MAX_ICON_DATA_URL_CHARS) continue;
+      if (previous.has(capSkipKey(d))) continue;
       const original = d.iconData;
       const capped = await enforceIconCap(original, resizeIconDataUrl, MAX_ICON_DATA_URL_CHARS);
-      if (capped && capped.length < original.length) shrunk.set(d.id, { original, next: capped });
+      if (capped && capped.length < original.length) {
+        shrunk.set(d.id, { original, next: capped });
+      } else {
+        failedCaps.push(capSkipKey(d));
+      }
     }
   }
 
   let thumbs = new Map<string, string>();
   let failed: string[] = [];
-  const previous = readThumbSkips();
   if (needsThumbs) {
-    const { missingThumbs } = await import('./data/icon-thumb');
     const res = await missingThumbs(dials, iconThumbFrom, previous);
     thumbs = res.thumbs;
     failed = res.failed;
@@ -761,7 +808,6 @@ async function migrateIconThumbs(): Promise<void> {
   let settled = dials;
   if (thumbs.size > 0 || shrunk.size > 0) {
     try {
-      const { applyThumbs } = await import('./data/icon-thumb');
       await store.save((doc) => {
         if (shrunk.size > 0) {
           for (const d of doc.dials) {
@@ -769,29 +815,39 @@ async function migrateIconThumbs(): Promise<void> {
             // Skip stale resize results if the user changed this dial's icon concurrently.
             if (entry && d.iconType === 'upload' && d.iconData === entry.original) {
               d.iconData = entry.next;
+              delete d.iconThumb;
               d.updatedAt = Date.now();
             }
           }
         }
-        if (thumbs.size > 0) applyThumbs(doc, thumbs);
+        if (thumbs.size > 0) applyThumbs(doc, thumbs, sourceByDialId);
       }, { acceptNoChange: true });
       settled = dials.map((d) => {
         const entry = shrunk.get(d.id);
+        const shrunkApplied = Boolean(entry && d.iconType === 'upload' && d.iconData === entry.original);
         return {
           ...d,
-          ...(entry && d.iconType === 'upload' && d.iconData === entry.original ? { iconData: entry.next } : {}),
-          ...(thumbs.has(d.id) ? { iconThumb: thumbs.get(d.id) } : {}),
+          ...(shrunkApplied ? { iconData: entry!.next, iconThumb: undefined } : {}),
+          ...(!shrunkApplied && thumbs.has(d.id) ? { iconThumb: thumbs.get(d.id) } : {}),
         };
       });
     } catch (err) {
       bootLog(`icon thumbnails not saved: ${(err as Error).message}`);
     }
   }
-  if (needsThumbs) {
-    const { nextThumbSkips } = await import('./data/icon-thumb');
-    const next = nextThumbSkips(previous, settled, failed);
-    if (next.length !== previous.size || next.some((k) => !previous.has(k))) writeThumbSkips(next);
-  }
+  const thumbSkips = needsThumbs
+    ? nextThumbSkips([...previous].filter((k) => !k.startsWith('cap|')), settled, failed)
+    : [...previous].filter((k) => !k.startsWith('cap|'));
+  const pendingCapKeys = new Set(
+    settled
+      .filter((d) => d.iconType === 'upload' && typeof d.iconData === 'string' && d.iconData.length > MAX_ICON_DATA_URL_CHARS)
+      .map(capSkipKey),
+  );
+  const capSkips = new Set<string>();
+  for (const k of previous) if (k.startsWith('cap|') && pendingCapKeys.has(k)) capSkips.add(k);
+  for (const k of failedCaps) if (pendingCapKeys.has(k)) capSkips.add(k);
+  const next = [...thumbSkips, ...capSkips];
+  if (next.length !== previous.size || next.some((k) => !previous.has(k))) writeThumbSkips(next);
 }
 
 /**
@@ -1000,6 +1056,7 @@ export async function boot(): Promise<void> {
   store?.dispose();
   closeAllDialogs();
   rail = null;
+  shellWired = false;
   buildShell();
   const gridEl = document.getElementById('grid')!;
   const snapshot = readBootSnapshot();
@@ -1031,8 +1088,6 @@ export async function boot(): Promise<void> {
     lastTodos = todos;
     void notifyBackground('todos:changed');
   });
-  // Listen for a write made by another open tab for as long as this page lives.
-  store.listenForExternalChanges();
 
   let searchWired = false;
   const ensureSearch = () => {
@@ -1104,6 +1159,8 @@ export async function boot(): Promise<void> {
   }
 
   releaseBoot();
+  // Listen for a write made by another open tab only after boot has adopted the authoritative document.
+  store.listenForExternalChanges();
   if (loadNotice) reportLoadNotice(loadNotice);
 
   // Everything below needs the loaded document but not the first frame: rail,
@@ -1140,24 +1197,8 @@ export async function boot(): Promise<void> {
     }
     void migrateIconThumbs();
     void reclaimWallpaperBlobs();
-    void import('./ui/panels').then(({ createRail }) => {
-      rail = createRail(
-        {
-          getDoc: () => store.get(),
-          mutate,
-        },
-        document.body,
-        () => openSettingsPanel(),
-      );
-      rail.refresh();
-      rail.applyMode();
-    });
-
-    bindSystemThemeListener();
-    void import('./ui/shortcuts').then((mod) => bindGlobalShortcuts(mod));
+    wireInteractiveShell();
     void ensureSyncCoordinator().catch(() => undefined);
-    checkWallpaperRotation();
-    startRotationTimer();
 
     recordBootTimings(outcome);
     finalizeBootTiming(outcome.fromSnapshot ? 'warm' : 'cold', outcome.fullLoadMs);

@@ -34,7 +34,7 @@ import {
   type SyncState,
 } from '../sync/types';
 import { originPatternFor, requestOriginPermission, requestPermission } from '../platform/index';
-import { clearWebDavConfig, loadWebDavConfig, saveWebDavConfig, webdavGet } from '../sync/webdav';
+import { clearWebDavConfig, isValidWebDavUrl, loadWebDavConfig, saveWebDavConfig, webdavGet } from '../sync/webdav';
 import { confirmDialog, el, showUndoToast, toast } from './dom';
 import {
   openCreatePassphraseDialog,
@@ -354,10 +354,27 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
     const preview = await previewRemoteEnvelope(trimmed, { keyMaterial: key });
     if (!preview.ok) return 'merge';
     const localDoc = ctx.getDoc();
-    if (!shouldPromptFirstSyncChoice(localDoc, preview.doc, state)) return 'merge';
-    const starterOnly = isUntouchedStarterDoc(localDoc);
+    const localCounts = countDocContent(localDoc);
+    let localBookmarkCount = 0;
+    if (state.bookmarksEnabled) {
+      try {
+        const bmApi = getDefaultBookmarksApi();
+        if (bmApi) {
+          const localMap = await loadLocalBookmarksMap();
+          const snap = await readLocalBookmarks(bmApi, localMap);
+          localBookmarkCount = snap.payload.items.length;
+          if (localBookmarkCount > 0) localCounts.bookmarks = localBookmarkCount;
+        }
+      } catch {
+        /* ignore bookmark count error during preview */
+      }
+    }
+    const shouldPromptDoc = shouldPromptFirstSyncChoice(localDoc, preview.doc, state);
+    const shouldPromptBookmarks = localBookmarkCount > 0 && preview.hasBookmarks;
+    if (!shouldPromptDoc && !shouldPromptBookmarks) return 'merge';
+    const starterOnly = isUntouchedStarterDoc(localDoc) && localBookmarkCount === 0;
     return openFirstSyncChoiceDialog({
-      localCounts: countDocContent(localDoc),
+      localCounts,
       remoteCounts: preview.counts,
       defaultChoice: starterOnly ? 'replace' : 'merge',
       starterOnly,
@@ -692,6 +709,12 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               if (key && hasActiveTarget) {
                 const reenc = await coordinator.reencryptActiveTarget(created.keyMaterial, { previousKey: effectivePrevKey });
                 if (!reenc.ok) {
+                  if (reenc.wrotePrimary) {
+                    inlineSyncError = reenc.message;
+                    toast(reenc.message);
+                    await render();
+                    return;
+                  }
                   const latest = await loadSyncState();
                   await persistSyncKeyPreference(effectivePrevKey, prevRemember);
                   await safeSaveState({
@@ -910,8 +933,8 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               draftUsername = username;
               draftPassword = enteredPass;
 
-              if (!originPatternFor(rawUrl)) {
-                inlineDavError = 'Enter a valid https:// or http:// WebDAV file URL.';
+              if (!originPatternFor(rawUrl) || !isValidWebDavUrl(rawUrl)) {
+                inlineDavError = 'Enter a valid https:// WebDAV file URL (plain http:// is allowed only for localhost).';
                 davError.textContent = inlineDavError;
                 return;
               }

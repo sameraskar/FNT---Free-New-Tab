@@ -76,6 +76,7 @@ export interface SyncRunOutcome {
   report?: MergeReport | null;
   changed?: boolean;
   envelopeText?: string;
+  wrotePrimary?: boolean;
 }
 
 async function installSyncedWallpaperBlob(
@@ -481,7 +482,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         ...patch,
       },
     };
-    await saveState(next);
+    try {
+      await saveState(next);
+    } catch {
+      /* never mask the underlying sync outcome when status persistence hits quota */
+    }
     deps.onStatusChange?.(next);
     return next;
   };
@@ -769,6 +774,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
                 if (adoptedWallpaperBlob) {
                   const inst = await installSyncedWallpaperBlob(nextDoc, localDoc, adoptedWallpaperBlob, deps.putBlob, now);
                   if (inst.note) wallpaperNote = inst.note;
+                  if (!inst.installed && nextState.base) {
+                    const recomputed = await computeBaseSnapshot(nextDoc, nextState.base.generation, nextState.base.orderKeys, localWpPrep.blobHash);
+                    nextState.base.wallpaperHash = recomputed.wallpaperHash;
+                  }
                 }
                 const saved = await deps.replaceDoc(nextDoc);
                 if (!saved) {
@@ -889,6 +898,9 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         if (adoptedWallpaperBlob) {
           const inst = await installSyncedWallpaperBlob(nextDoc, localDoc, adoptedWallpaperBlob, deps.putBlob, now);
           if (inst.note) wallpaperNote = inst.note;
+          if (!inst.installed) {
+            outboundWpPrep = localWpPrep;
+          }
         }
         const saved = await deps.replaceDoc(nextDoc);
         if (!saved) {
@@ -1172,6 +1184,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         if (applied.adoptedWallpaperBlob) {
           const inst = await installSyncedWallpaperBlob(applied.doc, localDoc, applied.adoptedWallpaperBlob, deps.putBlob, now);
           if (inst.note) wallpaperNote = inst.note;
+          if (!inst.installed) {
+            const recomputed = await computeBaseSnapshot(applied.doc, applied.remoteBase.generation, applied.remoteBase.orderKeys, localWpPrep.blobHash);
+            applied.remoteBase.wallpaperHash = recomputed.wallpaperHash;
+          }
         }
         const saved = await deps.replaceDoc(applied.doc);
         if (!saved) {
@@ -1335,6 +1351,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     newKey: SyncKeyMaterial,
     opts?: { previousKey?: SyncKeyMaterial | null },
   ): Promise<SyncRunOutcome> => runExclusiveSync(async () => {
+    let wrotePrimary = false;
     try {
       pendingUndo = null;
       const state = await loadState();
@@ -1422,7 +1439,6 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         wpPrep,
         preservedBookmarks,
       );
-      let wrotePrimary = false;
       let nextEtag = state.lastEtag;
       let backupState: string | null = state.status.backupState ?? null;
       let mirrorFailedDetail: string | null = null;
@@ -1499,9 +1515,17 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         await saveState(nextState);
         deps.onStatusChange?.(nextState);
       }
-      return { ok: true, code: 'ok', message, envelopeText: packed.envelopeText };
+      return { ok: true, code: 'ok', message, envelopeText: packed.envelopeText, wrotePrimary };
     } catch (err) {
-      return { ok: false, code: 'error', message: (err as Error).message || 'Could not re-encrypt sync file.' };
+      const baseMsg = (err as Error).message || 'Could not re-encrypt sync file.';
+      return {
+        ok: false,
+        code: 'error',
+        wrotePrimary,
+        message: wrotePrimary
+          ? `The remote sync file was re-encrypted with your new passphrase, but local sync state could not be saved: ${baseMsg}`
+          : baseMsg,
+      };
     }
   });
 

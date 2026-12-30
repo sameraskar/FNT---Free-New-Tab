@@ -2,6 +2,7 @@ import type { Dial, Doc, Folder, Note, Settings, Todo, Tombstone, TombstoneKind,
 import { DEFAULT_GLOW_COLOR, DEFAULT_SETTINGS, createDefaultDoc, letterColor } from './defaults';
 import { BUILTIN_ENGINES, validateTemplate } from './engines';
 import { SCHEMA_VERSION } from '../config';
+import { MAX_ICON_DATA_URL_CHARS } from './icon-cap';
 import { isValidDueDate } from './todos';
 import { DATA_IMAGE_RE, isObj } from './util';
 
@@ -81,7 +82,7 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
   const num = (k: keyof Settings, min: number, max: number) => {
     const v = raw[k as string];
     if (typeof v === 'number' && Number.isFinite(v)) {
-      (s as unknown as Record<string, unknown>)[k as string] = Math.min(max, Math.max(min, v));
+      (s as unknown as Record<string, unknown>)[k as string] = Math.min(max, Math.max(min, Math.round(v)));
     }
   };
   num('columns', 3, 10);
@@ -120,23 +121,26 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
   if (raw.todoSort === 'manual' || raw.todoSort === 'dueDate' || raw.todoSort === 'createdAt') s.todoSort = raw.todoSort;
   if (typeof raw.todoCompletedCollapsed === 'boolean') s.todoCompletedCollapsed = raw.todoCompletedCollapsed;
   if (Array.isArray(raw.customEngines)) {
+    const builtinIds = new Set(BUILTIN_ENGINES.map((b) => b.id));
+    const seenEngineIds = new Set<string>();
     s.customEngines = raw.customEngines
       .filter(isObj)
       .map((e) => {
         const color = sanitizeColor(e.color, '#4F8DF7');
         if (typeof e.color === 'string' && color !== e.color.trim()) counts.colorsSanitised += 1;
         return {
-          id: String(e.id ?? ''),
+          id: String(e.id ?? '').trim(),
           name: String(e.name ?? 'Custom'),
-          urlTemplate: String(e.urlTemplate ?? ''),
+          urlTemplate: String(e.urlTemplate ?? '').trim(),
           color,
         };
       })
       .filter((e) => {
         // A template must be https and contain %s: an imported file must never
         // hand the search box a javascript: or plain-http destination.
-        const ok = Boolean(e.id) && validateTemplate(e.urlTemplate);
-        if (!ok) counts.enginesDropped += 1;
+        const ok = Boolean(e.id) && !builtinIds.has(e.id) && !seenEngineIds.has(e.id) && validateTemplate(e.urlTemplate);
+        if (ok) seenEngineIds.add(e.id);
+        else counts.enginesDropped += 1;
         return ok;
       });
   }
@@ -177,8 +181,8 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
       color,
       avgColor,
       imageKey: typeof w.imageKey === 'string' ? w.imageKey : null,
-      blur: typeof w.blur === 'number' && Number.isFinite(w.blur) ? Math.min(40, Math.max(0, w.blur)) : 0,
-      dim: typeof w.dim === 'number' && Number.isFinite(w.dim) ? Math.min(80, Math.max(0, w.dim)) : 28,
+      blur: typeof w.blur === 'number' && Number.isFinite(w.blur) ? Math.min(40, Math.max(0, Math.round(w.blur))) : 0,
+      dim: typeof w.dim === 'number' && Number.isFinite(w.dim) ? Math.min(80, Math.max(0, Math.round(w.dim))) : 28,
       storedKeys,
       storedAvgColors,
       rotateIntervalMinutes,
@@ -188,7 +192,21 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
   return s;
 }
 
-export function validateDoc(raw: unknown): ValidationResult {
+const MAX_SAFE_REVISION = Number.MAX_SAFE_INTEGER - 1_000_000;
+
+function uniqueId(rawId: unknown, prefix: string, index: number, seen: Set<string>): string {
+  const base = typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim() : `${prefix}-${index}`;
+  let id = base;
+  let suffix = 1;
+  while (seen.has(id)) {
+    id = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  seen.add(id);
+  return id;
+}
+
+export function validateDoc(raw: unknown, opts: { enforceIconCap?: boolean } = {}): ValidationResult {
   if (!isObj(raw)) return { ok: false, error: 'File is not a JSON object.' };
   if (raw.schemaVersion !== SCHEMA_VERSION) {
     return { ok: false, error: `Unsupported schema version: ${String(raw.schemaVersion)}` };
@@ -199,16 +217,18 @@ export function validateDoc(raw: unknown): ValidationResult {
   const now = Date.now();
   const parsedDocTs = typeof raw.updatedAt === 'string' ? Date.parse(raw.updatedAt) : NaN;
   const fallbackTs = Number.isFinite(parsedDocTs) && parsedDocTs >= 0 ? parsedDocTs : now;
+  const seenFolderIds = new Set<string>();
   const folders: Folder[] = raw.folders
     .filter(isObj)
     .map((f, i) => ({
-      id: String(f.id ?? `f-${i}`),
+      id: uniqueId(f.id, 'f', i, seenFolderIds),
       title: String(f.title ?? 'Folder'),
-      position: typeof f.position === 'number' && Number.isFinite(f.position) ? f.position : i,
+      position: typeof f.position === 'number' && Number.isFinite(f.position) ? Math.max(0, Math.min(100_000, Math.round(f.position))) : i,
       updatedAt: validTs(f.updatedAt, fallbackTs),
     }));
   const folderIds = new Set(folders.map((f) => f.id));
   const counts: SanitizeCounts = { ...EMPTY_SANITIZE_COUNTS };
+  const seenDialIds = new Set<string>();
   const dials: Dial[] = [];
   raw.dials.filter(isObj).forEach((d, i) => {
     const url = sanitizeUrl(d.url);
@@ -219,51 +239,60 @@ export function validateDoc(raw: unknown): ValidationResult {
       return;
     }
     const title = String(d.title ?? 'Untitled');
-    const iconData = sanitizeIconData(d.iconData) ?? undefined;
+    const rawIconData = sanitizeIconData(d.iconData) ?? undefined;
+    const iconData =
+      rawIconData && (!opts.enforceIconCap || rawIconData.length <= MAX_ICON_DATA_URL_CHARS)
+        ? rawIconData
+        : undefined;
     if (typeof d.iconData === 'string' && !iconData) counts.iconsDropped += 1;
-    const iconThumb = sanitizeIconData(d.iconThumb) ?? undefined;
+    const rawIconThumb = sanitizeIconData(d.iconThumb) ?? undefined;
+    const iconThumb =
+      rawIconThumb && rawIconThumb.length <= MAX_ICON_DATA_URL_CHARS
+        ? rawIconThumb
+        : undefined;
     if (typeof d.iconThumb === 'string' && !iconThumb) counts.iconsDropped += 1;
     const color = typeof d.color === 'string' ? sanitizeColor(d.color, letterColor(title)) : undefined;
     if (typeof d.color === 'string' && color !== d.color.trim()) counts.colorsSanitised += 1;
     const createdAt = validTs(d.createdAt, fallbackTs);
+    const safeSourceIcon = typeof d.sourceIconUrl === 'string' ? sanitizeUrl(d.sourceIconUrl.trim()) ?? undefined : undefined;
     dials.push({
-      id: String(d.id ?? `d-${i}`),
+      id: uniqueId(d.id, 'd', i, seenDialIds),
       title,
       url,
       folderId: typeof d.folderId === 'string' && folderIds.has(d.folderId) ? d.folderId : null,
-      position: typeof d.position === 'number' && Number.isFinite(d.position) ? d.position : i,
+      position: typeof d.position === 'number' && Number.isFinite(d.position) ? Math.max(0, Math.min(100_000, Math.round(d.position))) : i,
       iconType: (['favicon', 'upload', 'letter'] as const).includes(d.iconType as never)
         ? (d.iconType as Dial['iconType'])
         : 'letter',
       iconData,
       iconThumb,
       iconSource: d.iconSource === 'user' || d.iconSource === 'backup' ? (d.iconSource as Dial['iconSource']) : undefined,
-      sourceIconUrl: typeof d.sourceIconUrl === 'string' && /^https?:\/\//i.test(d.sourceIconUrl)
-        ? d.sourceIconUrl
-        : undefined,
+      sourceIconUrl: safeSourceIcon,
       color,
       createdAt,
       updatedAt: validTs(d.updatedAt, createdAt),
     });
   });
+  const seenTodoIds = new Set<string>();
   const todos: Todo[] = Array.isArray(raw.todos)
     ? raw.todos.filter(isObj).map((t, i) => {
         const createdAt = validTs(t.createdAt, fallbackTs);
         const dueDate = isValidDueDate(t.dueDate) ? t.dueDate : null;
         return {
-          id: String(t.id ?? `t-${i}`),
+          id: uniqueId(t.id, 't', i, seenTodoIds),
           text: String(t.text ?? ''),
           done: Boolean(t.done),
-          position: typeof t.position === 'number' && Number.isFinite(t.position) ? t.position : i,
+          position: typeof t.position === 'number' && Number.isFinite(t.position) ? Math.max(0, Math.min(100_000, Math.round(t.position))) : i,
           createdAt,
           updatedAt: validTs(t.updatedAt, createdAt),
           dueDate,
         };
       })
     : [];
+  const seenNoteIds = new Set<string>();
   const notes: Note[] = Array.isArray(raw.notes)
     ? raw.notes.filter(isObj).map((n, i) => ({
-        id: String(n.id ?? `n-${i}`),
+        id: uniqueId(n.id, 'n', i, seenNoteIds),
         title: String(n.title ?? ''),
         body: String(n.body ?? ''),
         updatedAt: validTs(n.updatedAt, fallbackTs),
@@ -285,17 +314,27 @@ export function validateDoc(raw: unknown): ValidationResult {
         .sort((a, b) => b.deletedAt - a.deletedAt)
         .slice(0, 500)
     : [];
+  const seenCityIds = new Set<string>();
   const weatherCities: WeatherCity[] = Array.isArray(raw.weatherCities)
     ? raw.weatherCities
         .filter(isObj)
-        .map((c, i) => ({
-          id: String(c.id ?? `w-${i}`),
-          name: String(c.name ?? ''),
-          latitude: c.latitude === undefined || c.latitude === null ? 0 : Number(c.latitude),
-          longitude: c.longitude === undefined || c.longitude === null ? 0 : Number(c.longitude),
-        }))
+        .map((c, i) => {
+          const lat = typeof c.latitude === 'number' ? c.latitude : (c.latitude === undefined && typeof c.lat === 'number' ? c.lat : NaN);
+          const lon = typeof c.longitude === 'number' ? c.longitude : (c.longitude === undefined && typeof c.lon === 'number' ? c.lon : NaN);
+          return {
+            id: uniqueId(c.id, 'w', i, seenCityIds),
+            name: String(c.name ?? ''),
+            latitude: lat,
+            longitude: lon,
+          };
+        })
         .filter((c) => Number.isFinite(c.latitude) && Number.isFinite(c.longitude) && c.latitude >= -90 && c.latitude <= 90 && c.longitude >= -180 && c.longitude <= 180)
     : [];
+  const rawRev = raw.revision;
+  const revision =
+    typeof rawRev === 'number' && Number.isFinite(rawRev) && rawRev >= 1 && rawRev <= MAX_SAFE_REVISION
+      ? Math.floor(rawRev)
+      : 1;
   const doc: Doc = {
     schemaVersion: SCHEMA_VERSION,
     settings: cleanSettings(raw.settings, counts),
@@ -306,9 +345,10 @@ export function validateDoc(raw: unknown): ValidationResult {
     tombstones,
     weatherCities,
     wallpaperMeta: isObj(raw.wallpaperMeta) ? { updatedAt: String(raw.wallpaperMeta.updatedAt ?? '') } : null,
-    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
-    deviceId: typeof raw.deviceId === 'string' ? raw.deviceId : createDefaultDoc(false).deviceId,
-    revision: typeof raw.revision === 'number' && Number.isFinite(raw.revision) && raw.revision >= 0 ? Math.floor(raw.revision) : 1,
+    updatedAt: typeof raw.updatedAt === 'string' && Number.isFinite(Date.parse(raw.updatedAt)) ? raw.updatedAt : new Date().toISOString(),
+    deviceId: typeof raw.deviceId === 'string' && raw.deviceId.trim().length > 0 ? raw.deviceId : createDefaultDoc(false).deviceId,
+    revision,
+    ...(typeof raw.writeNonce === 'string' && raw.writeNonce.length > 0 ? { writeNonce: raw.writeNonce } : {}),
   };
   return { ok: true, doc, sanitized: counts };
 }
@@ -318,6 +358,7 @@ export function normalizeForCompare(doc: Doc): string {
     const copy = structuredClone(d);
     delete (copy as Partial<Doc>).updatedAt;
     delete (copy as Partial<Doc>).revision;
+    delete (copy as Partial<Doc>).writeNonce;
     return copy;
   };
   return JSON.stringify(strip(doc));

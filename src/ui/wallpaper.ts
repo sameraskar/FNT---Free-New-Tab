@@ -374,7 +374,7 @@ export async function iconThumbFrom(iconData: string): Promise<string | null> {
   try {
     const { ICON_THUMB_SIZE } = await import('../data/icon-thumb');
     const thumb = await resizeIconDataUrl(iconData, ICON_THUMB_SIZE);
-    return thumb && thumb !== iconData ? thumb : null;
+    return thumb && thumb.length < iconData.length ? thumb : null;
   } catch {
     return null;
   }

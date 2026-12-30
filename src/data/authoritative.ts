@@ -117,7 +117,8 @@ export async function recoveryFileText(raw: unknown): Promise<string> {
   const migrated = migrateRawDoc(raw);
   const candidate = migrated.ok ? migrated.doc : raw;
   const checked = validateDoc(candidate);
-  if (checked.ok && checked.doc) {
+  const counts = checked.sanitized ?? EMPTY_SANITIZE_COUNTS;
+  if (checked.ok && checked.doc && sanitizeCountTotal(counts) === 0) {
     const { exportDoc } = await import('./backup');
     return exportDoc(checked.doc);
   }

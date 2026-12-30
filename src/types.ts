@@ -137,6 +137,8 @@ export interface Doc {
   updatedAt: string;
   deviceId: string;
   revision: number;
+  /** Per-write unique token for same-millisecond multi-tab conflict detection. */
+  writeNonce?: string;
 }
 
 export interface ImportReport {

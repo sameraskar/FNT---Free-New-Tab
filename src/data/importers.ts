@@ -155,11 +155,43 @@ function decodeHtmlEntities(input: string): string {
   });
 }
 
-function readAttr(tagAttrs: string, attrName: string): string | null {
-  const re = new RegExp(`(?:^|\\s)${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i');
-  const match = tagAttrs.match(re);
-  if (!match) return null;
-  return decodeHtmlEntities(match[1] ?? match[2] ?? match[3] ?? '');
+function parseTagAttributes(src: string, start: number): { attrs: Map<string, string>; end: number } {
+  const attrs = new Map<string, string>();
+  let i = start;
+  const len = src.length;
+  while (i < len) {
+    while (i < len && /\s/.test(src[i])) i += 1;
+    if (i >= len) return { attrs, end: len };
+    if (src[i] === '>') return { attrs, end: i + 1 };
+    if (src[i] === '/' && src[i + 1] === '>') return { attrs, end: i + 2 };
+
+    const nameStart = i;
+    while (i < len && !/[\s=/>]/.test(src[i])) i += 1;
+    const name = src.slice(nameStart, i).toLowerCase();
+    if (!name) {
+      i += 1;
+      continue;
+    }
+    while (i < len && /\s/.test(src[i])) i += 1;
+    let value = '';
+    if (i < len && src[i] === '=') {
+      i += 1;
+      while (i < len && /\s/.test(src[i])) i += 1;
+      if (i < len && (src[i] === '"' || src[i] === "'")) {
+        const quote = src[i++];
+        const valStart = i;
+        while (i < len && src[i] !== quote) i += 1;
+        value = decodeHtmlEntities(src.slice(valStart, i));
+        if (i < len && src[i] === quote) i += 1;
+      } else {
+        const valStart = i;
+        while (i < len && !/[\s>]/.test(src[i])) i += 1;
+        value = decodeHtmlEntities(src.slice(valStart, i));
+      }
+    }
+    if (!attrs.has(name)) attrs.set(name, value);
+  }
+  return { attrs, end: len };
 }
 
 export function parseNetscapeBookmarks(raw: string): ParseImportResult {
@@ -171,39 +203,86 @@ export function parseNetscapeBookmarks(raw: string): ParseImportResult {
   const skipped: ImportSkipReason[] = [];
   const seen = new Set<string>();
   const folderStack: Array<string | null> = [];
+  const activeFolders: string[] = [];
   let pendingFolder: string | null = null;
   let duplicatesInFile = 0;
   let unsafeUrlsDropped = 0;
   let iconsDropped = 0;
 
-  const tokenRe = /<(\/?)(dl|h3|a)\b([^>]*)>([^<]*)/gi;
-  let match: RegExpExecArray | null;
+  let i = 0;
+  const len = raw.length;
   let matchedAny = false;
-  while ((match = tokenRe.exec(raw)) !== null) {
-    matchedAny = true;
-    const isClose = match[1] === '/';
-    const tag = match[2].toLowerCase();
-    const attrs = match[3] ?? '';
-    const textAfter = decodeHtmlEntities((match[4] ?? '').trim());
+  while (i < len) {
+    const lt = raw.indexOf('<', i);
+    if (lt === -1) break;
+    if (raw.startsWith('<!--', lt)) {
+      const commentEnd = raw.indexOf('-->', lt + 4);
+      i = commentEnd === -1 ? len : commentEnd + 3;
+      continue;
+    }
+    let pos = lt + 1;
+    let isClose = false;
+    if (pos < len && raw[pos] === '/') {
+      isClose = true;
+      pos += 1;
+    }
+    const tagStart = pos;
+    while (pos < len && /[A-Za-z0-9:-]/.test(raw[pos])) pos += 1;
+    const tag = raw.slice(tagStart, pos).toLowerCase();
+    if (!tag) {
+      i = lt + 1;
+      continue;
+    }
+    const { attrs, end } = parseTagAttributes(raw, pos);
+    i = end;
+
+    let textRaw = '';
+    if (!isClose && (tag === 'h3' || tag === 'a')) {
+      let textPos = i;
+      while (textPos < len) {
+        const nextLt = raw.indexOf('<', textPos);
+        if (nextLt === -1) {
+          textRaw += raw.slice(textPos);
+          textPos = len;
+          break;
+        }
+        textRaw += raw.slice(textPos, nextLt);
+        if (raw.startsWith('<!--', nextLt)) {
+          const cEnd = raw.indexOf('-->', nextLt + 4);
+          textPos = cEnd === -1 ? len : cEnd + 3;
+          continue;
+        }
+        textPos = nextLt;
+        break;
+      }
+      i = textPos;
+    }
+    const textAfter = decodeHtmlEntities(textRaw.trim());
 
     if (tag === 'dl') {
+      matchedAny = true;
       if (!isClose) {
         folderStack.push(pendingFolder);
+        if (pendingFolder !== null) activeFolders.push(pendingFolder);
         pendingFolder = null;
       } else {
-        folderStack.pop();
+        const popped = folderStack.pop();
+        if (popped !== null && popped !== undefined) activeFolders.pop();
         pendingFolder = null;
       }
       continue;
     }
     if (tag === 'h3' && !isClose) {
+      matchedAny = true;
       const folderName = textAfter || 'Folder';
       pendingFolder = folderName;
       folders.add(folderName);
       continue;
     }
     if (tag === 'a' && !isClose) {
-      const rawUrl = readAttr(attrs, 'href') ?? '';
+      matchedAny = true;
+      pendingFolder = null;
+      const rawUrl = attrs.get('href') ?? '';
       const safeUrl = sanitizeUrl(rawUrl.trim());
       const title = textAfter || (safeUrl ? fallbackTitle(safeUrl) : 'Untitled');
       if (!safeUrl) {
@@ -218,11 +297,15 @@ export function parseNetscapeBookmarks(raw: string): ParseImportResult {
         continue;
       }
       seen.add(key);
-      const currentFolder = [...folderStack].reverse().find((f) => f !== null) ?? null;
-      const iconRaw = readAttr(attrs, 'icon');
+      const currentFolder = activeFolders.length > 0 ? activeFolders[activeFolders.length - 1] : null;
+      const iconRaw = attrs.get('icon') ?? null;
       const iconRes = sanitizeImportedIcon(iconRaw, skipped, title);
       iconsDropped += iconRes.dropped;
       dials.push({ title, url: safeUrl, folderName: currentFolder, iconData: iconRes.iconData });
+      continue;
+    }
+    if (!isClose && tag !== 'p' && tag !== 'dd' && tag !== 'dt') {
+      pendingFolder = null;
     }
   }
 
@@ -653,6 +736,10 @@ export async function commitImport(
   }
 
   const existingUrls = new Set(doc.dials.map((d) => canonicalUrlKey(d.url)));
+  const countByFolder = new Map<string | null, number>();
+  for (const d of doc.dials) {
+    countByFolder.set(d.folderId, (countByFolder.get(d.folderId) ?? 0) + 1);
+  }
   let extraIconsDropped = 0;
 
   for (const item of parsed.dials) {
@@ -668,7 +755,8 @@ export async function commitImport(
     }
 
     const folderId = item.folderName ? folderByLower.get(item.folderName.trim().toLowerCase())?.id ?? null : null;
-    const position = doc.dials.filter((d) => d.folderId === folderId).length;
+    const position = countByFolder.get(folderId) ?? 0;
+    countByFolder.set(folderId, position + 1);
     const dial: Dial = {
       id: uid(),
       title: item.title,

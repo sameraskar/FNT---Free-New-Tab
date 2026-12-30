@@ -507,6 +507,9 @@ export function openFirstSyncChoiceDialog(opts: FirstSyncChoiceOptions): Promise
           if (opts.localCounts.weatherCities > 0) {
             removeList.append(el('li', { text: plural(opts.localCounts.weatherCities, 'weather city', 'weather cities') }));
           }
+          if ((opts.localCounts.bookmarks ?? 0) > 0) {
+            removeList.append(el('li', { text: plural(opts.localCounts.bookmarks ?? 0, 'local bookmark item') }));
+          }
         }
         removeList.append(el('li', { text: 'Local layout, theme and synced settings will match the synced copy.' }));
       }

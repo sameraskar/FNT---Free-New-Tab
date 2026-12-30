@@ -72,6 +72,7 @@ export function parseLegacyBackup(raw: string): LegacyParseResult {
   }
 
   const dials: Dial[] = [];
+  const countByFolder = new Map<string | null, number>();
   const folders: Doc['folders'] = [];
   const skipped: ParsedLegacy['skipped'] = [];
   const pages = data.site.sites.length;
@@ -98,12 +99,14 @@ export function parseLegacyBackup(raw: string): LegacyParseResult {
     }
     const remoteImage = !isEmbedded && /^https?:\/\//i.test(rawImage.trim()) ? rawImage.trim() : undefined;
     const now = Date.now();
+    const position = countByFolder.get(folderId) ?? 0;
+    countByFolder.set(folderId, position + 1);
     dials.push({
       id: uid(),
       title,
       url,
       folderId,
-      position: dials.filter((d) => d.folderId === folderId).length,
+      position,
       iconType: embedded ? 'upload' : 'favicon',
       iconData: embedded ? rawImage : undefined,
       iconSource: embedded ? 'user' : undefined,

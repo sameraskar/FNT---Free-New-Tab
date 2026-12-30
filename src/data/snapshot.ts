@@ -40,8 +40,10 @@ function storage(): Storage | null {
  * until the serialised snapshot fits the budget. */
 export function fitToBudget(doc: Doc, maxChars = SNAPSHOT_MAX_CHARS): { doc: Doc; trimmed: number } {
   const copy = structuredClone(doc);
-  // Tombstones never render and should not consume the first-paint budget.
+  // Tombstones, notes and to-dos never render on frame 1 and should not consume the first-paint budget.
   copy.tombstones = [];
+  copy.notes = [];
+  copy.todos = [];
   let trimmed = 0;
   // Pass 1: dials that already carry an iconThumb paint instantly from the
   // thumbnail on frame 1 and upgrade to full iconData after authoritative load.
@@ -78,7 +80,13 @@ export function isSnapshotValid(raw: unknown): raw is BootSnapshot {
   const doc = s.doc;
   if (!doc || typeof doc !== 'object') return false;
   if (doc.schemaVersion !== SCHEMA_VERSION) return false;
-  if (!Array.isArray(doc.dials) || !Array.isArray(doc.folders) || !doc.settings) return false;
+  if (!Array.isArray(doc.dials) || !Array.isArray(doc.folders)) return false;
+  if (!Array.isArray(doc.todos) || !Array.isArray(doc.notes)) return false;
+  if (!doc.settings || typeof doc.settings !== 'object') return false;
+  const wp = (doc.settings as { wallpaper?: unknown }).wallpaper;
+  if (!wp || typeof wp !== 'object' || typeof (wp as { mode?: unknown }).mode !== 'string') return false;
+  if (!doc.dials.every((d) => Boolean(d) && typeof d === 'object')) return false;
+  if (!doc.folders.every((f) => Boolean(f) && typeof f === 'object')) return false;
   return true;
 }
 

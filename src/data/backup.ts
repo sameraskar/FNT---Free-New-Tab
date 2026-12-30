@@ -133,7 +133,7 @@ export async function importDoc(raw: string, passphrase?: string): Promise<Impor
       const doc = JSON.parse(new TextDecoder().decode(plain));
       const migrated = migrateRawDoc(doc);
       if (!migrated.ok) return { ok: false, error: migrated.error };
-      const checked = validateDoc(migrated.doc);
+      const checked = validateDoc(migrated.doc, { enforceIconCap: true });
       return checked.ok
         ? { ok: true, doc: checked.doc, sanitized: checked.sanitized }
         : { ok: false, error: checked.error };
@@ -143,7 +143,7 @@ export async function importDoc(raw: string, passphrase?: string): Promise<Impor
   }
   const migrated = migrateRawDoc(env.doc);
   if (!migrated.ok) return { ok: false, error: migrated.error };
-  const checked = validateDoc(migrated.doc);
+  const checked = validateDoc(migrated.doc, { enforceIconCap: true });
   return checked.ok
     ? { ok: true, doc: checked.doc, sanitized: checked.sanitized }
     : { ok: false, error: checked.error };

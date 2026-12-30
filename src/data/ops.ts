@@ -261,9 +261,19 @@ export function captureDialUndo(doc: Doc, dialId: string): DialUndoSnapshot | nu
   return dial ? { dial: structuredClone(dial) } : null;
 }
 
+function maxTombstoneDeletedAt(doc: Doc, kind: TombstoneKind, id: string): number {
+  let max = 0;
+  for (const t of doc.tombstones) {
+    if (t.kind === kind && t.id === id && t.deletedAt > max) max = t.deletedAt;
+  }
+  return max;
+}
+
 export function restoreDialUndo(doc: Doc, snapshot: DialUndoSnapshot): void {
   if (doc.dials.some((d) => d.id === snapshot.dial.id)) return;
   const restored = structuredClone(snapshot.dial);
+  const tombTs = maxTombstoneDeletedAt(doc, 'dial', restored.id);
+  restored.updatedAt = Math.max(Date.now(), restored.updatedAt + 1, tombTs + 1);
   const folderExists = restored.folderId === null || doc.folders.some((f) => f.id === restored.folderId);
   if (!folderExists) restored.folderId = null;
   const siblings = dialsIn(doc, restored.folderId);
@@ -296,7 +306,10 @@ export function captureFolderUndo(doc: Doc, folderId: string, keptDials: boolean
 
 export function restoreFolderUndo(doc: Doc, snapshot: FolderUndoSnapshot): void {
   if (doc.folders.some((f) => f.id === snapshot.folder.id)) return;
+  const now = Date.now();
   const restored = structuredClone(snapshot.folder);
+  const folderTombTs = maxTombstoneDeletedAt(doc, 'folder', restored.id);
+  restored.updatedAt = Math.max(now, restored.updatedAt + 1, folderTombTs + 1);
   const sorted = [...doc.folders].sort((a, b) => a.position - b.position);
   const at = Math.max(0, Math.min(restored.position, sorted.length));
   sorted.splice(at, 0, restored);
@@ -312,10 +325,13 @@ export function restoreFolderUndo(doc: Doc, snapshot: FolderUndoSnapshot): void 
       if (existing) {
         existing.folderId = restored.id;
         existing.position = child.position;
-        existing.updatedAt = child.updatedAt;
+        existing.updatedAt = Math.max(now, existing.updatedAt + 1, child.updatedAt + 1);
       }
     } else if (child.fullDial && !doc.dials.some((d) => d.id === child.id)) {
-      doc.dials.push(structuredClone(child.fullDial));
+      const restoredChild = structuredClone(child.fullDial);
+      const childTombTs = maxTombstoneDeletedAt(doc, 'dial', restoredChild.id);
+      restoredChild.updatedAt = Math.max(now, restoredChild.updatedAt + 1, childTombTs + 1);
+      doc.dials.push(restoredChild);
       removeTombstone(doc, 'dial', child.id);
     }
   }
@@ -337,6 +353,8 @@ export function captureTodoUndo(doc: Doc, todoId: string): TodoUndoSnapshot | nu
 export function restoreTodoUndo(doc: Doc, snapshot: TodoUndoSnapshot): void {
   if (doc.todos.some((t) => t.id === snapshot.todo.id)) return;
   const restored = structuredClone(snapshot.todo);
+  const tombTs = maxTombstoneDeletedAt(doc, 'todo', restored.id);
+  restored.updatedAt = Math.max(Date.now(), restored.updatedAt + 1, tombTs + 1);
   const at = Math.max(0, Math.min(snapshot.index, doc.todos.length));
   doc.todos.splice(at, 0, restored);
   doc.todos.forEach((t, i) => {
@@ -359,6 +377,8 @@ export function captureNoteUndo(doc: Doc, noteId: string): NoteUndoSnapshot | nu
 export function restoreNoteUndo(doc: Doc, snapshot: NoteUndoSnapshot): void {
   if (doc.notes.some((n) => n.id === snapshot.note.id)) return;
   const restored = structuredClone(snapshot.note);
+  const tombTs = maxTombstoneDeletedAt(doc, 'note', restored.id);
+  restored.updatedAt = Math.max(Date.now(), restored.updatedAt + 1, tombTs + 1);
   const at = Math.max(0, Math.min(snapshot.index, doc.notes.length));
   doc.notes.splice(at, 0, restored);
   removeTombstone(doc, 'note', restored.id);

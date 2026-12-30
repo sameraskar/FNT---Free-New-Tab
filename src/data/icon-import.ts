@@ -2,6 +2,7 @@ import type { Doc, ImportReport } from '../types';
 import type { ParsedLegacy } from './legacy';
 import { encodeBase64 } from './base64';
 import { MAX_ICON_DATA_URL_CHARS } from './icon-cap';
+import { DATA_IMAGE_RE } from './util';
 
 export const ICON_MAX_BYTES = 512 * 1024;
 export const ICON_TIMEOUT_MS = 10_000;
@@ -48,13 +49,68 @@ function toDataUrl(bytes: Uint8Array, mime: string): string {
   return `data:${mime};base64,${encodeBase64(bytes)}`;
 }
 
-function isHttpUrl(raw: string): boolean {
+const IMAGE_MIME_RE = /^image\/[a-z0-9.+-]+$/i;
+const MAX_ICON_REDIRECTS = 3;
+
+function isPrivateOrLocalHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (h === '::1' || h === '::' || /^fe[89ab][0-9a-f]:/i.test(h) || /^f[cd][0-9a-f]{2}:/i.test(h)) return true;
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+
+function isSafeIconUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    if (isPrivateOrLocalHost(parsed.hostname)) return false;
+    return true;
   } catch {
     return false;
   }
+}
+
+async function readBytesBounded(response: Response, maxBytes: number, timeout: Promise<never>): Promise<Uint8Array | 'too-large'> {
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await Promise.race([reader.read(), timeout]);
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            return 'too-large';
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return merged;
+  }
+  const bytes = new Uint8Array(await Promise.race([response.arrayBuffer(), timeout]));
+  return bytes.byteLength > maxBytes ? 'too-large' : bytes;
 }
 
 /**
@@ -62,7 +118,7 @@ function isHttpUrl(raw: string): boolean {
  * an IconDownloadFail so a bad icon can only cost that one dial its picture.
  */
 export async function downloadIcon(url: string, options: DownloadIconOptions = {}): Promise<IconDownload> {
-  if (!isHttpUrl(url)) return { ok: false, reason: 'invalid-url' };
+  if (!isSafeIconUrl(url)) return { ok: false, reason: 'invalid-url' };
   const fetchImpl = options.fetchImpl ?? (typeof fetch === 'function' ? (fetch as IconFetch) : null);
   if (!fetchImpl) return { ok: false, reason: 'network' };
 
@@ -81,24 +137,43 @@ export async function downloadIcon(url: string, options: DownloadIconOptions = {
   });
 
   try {
-    const request = fetchImpl(url, {
-      credentials: 'omit',
-      redirect: 'follow',
-      referrerPolicy: 'no-referrer',
-      signal: controller?.signal,
-    });
-    const response = await Promise.race([request, timeout]);
-    if (!response.ok) return { ok: false, reason: 'http' };
+    let currentUrl = url;
+    let response: Response | null = null;
+    for (let hop = 0; hop <= MAX_ICON_REDIRECTS; hop += 1) {
+      const request = fetchImpl(currentUrl, {
+        credentials: 'omit',
+        redirect: 'manual',
+        referrerPolicy: 'no-referrer',
+        signal: controller?.signal,
+      });
+      response = await Promise.race([request, timeout]);
+      if (response.status >= 300 && response.status < 400) {
+        const loc = response.headers.get('location');
+        if (!loc || hop === MAX_ICON_REDIRECTS) return { ok: false, reason: 'http' };
+        let nextUrl: string;
+        try {
+          nextUrl = new URL(loc, currentUrl).toString();
+        } catch {
+          return { ok: false, reason: 'invalid-url' };
+        }
+        if (!isSafeIconUrl(nextUrl)) return { ok: false, reason: 'invalid-url' };
+        currentUrl = nextUrl;
+        continue;
+      }
+      break;
+    }
+    if (!response || !response.ok) return { ok: false, reason: 'http' };
 
     const contentType = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
-    if (!contentType.startsWith('image/')) return { ok: false, reason: 'content-type' };
+    if (!IMAGE_MIME_RE.test(contentType)) return { ok: false, reason: 'content-type' };
 
     const declared = Number(response.headers.get('content-length') ?? '');
     if (Number.isFinite(declared) && declared > maxBytes) return { ok: false, reason: 'too-large' };
 
-    const bytes = new Uint8Array(await Promise.race([response.arrayBuffer(), timeout]));
+    const readResult = await readBytesBounded(response, maxBytes, timeout);
+    if (readResult === 'too-large') return { ok: false, reason: 'too-large' };
+    const bytes = readResult;
     if (bytes.byteLength === 0) return { ok: false, reason: 'empty' };
-    if (bytes.byteLength > maxBytes) return { ok: false, reason: 'too-large' };
 
     const dataUrl = toDataUrl(bytes, contentType);
     let finalDataUrl = dataUrl;
@@ -110,6 +185,9 @@ export async function downloadIcon(url: string, options: DownloadIconOptions = {
         // than failing the import for it.
         finalDataUrl = dataUrl;
       }
+    }
+    if (!DATA_IMAGE_RE.test(finalDataUrl)) {
+      return { ok: false, reason: 'content-type' };
     }
     if (finalDataUrl.length > MAX_ICON_DATA_URL_CHARS) {
       return { ok: false, reason: 'cap-exceeded' };
