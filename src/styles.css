@@ -4,9 +4,9 @@
   --fg: #f2f4f6;
   --muted: rgba(242, 244, 246, 0.62);
   --faint: rgba(242, 244, 246, 0.54);
-  --accent: #4f8df7;
-  --accent-btn: #2563eb;
-  --accent-soft: rgba(79, 141, 247, 0.16);
+  --accent: #38a8b8;
+  --accent-btn: #0f7688;
+  --accent-soft: rgba(56, 168, 184, 0.16);
   --line: rgba(242, 244, 246, 0.12);
   --line-strong: rgba(242, 244, 246, 0.22);
   --surface: rgba(18, 20, 23, 0.72);
@@ -390,8 +390,8 @@ main { flex: 1; }
   width: 100%;
   height: 100%;
   border-radius: var(--icon-radius, 18px);
-  background: color-mix(in srgb, var(--tile-color, #4f8df7) 24%, transparent);
-  border: 1px solid color-mix(in srgb, var(--tile-color, #4f8df7) 42%, transparent);
+  background: color-mix(in srgb, var(--tile-color, #38a8b8) 24%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tile-color, #38a8b8) 42%, transparent);
 }
 .grid[data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add) .dial-tile {
   background: rgba(255, 255, 255, 0.06);
@@ -462,10 +462,10 @@ main { flex: 1; }
    never change and nothing is drawn outside the tile. */
 .grid[data-hover-glow="on"] .dial-folder:hover .dial-tile,
 .grid[data-hover-glow="on"] .dial-folder:focus-visible .dial-tile {
-  border-color: color-mix(in srgb, var(--glow-color, #468cff) 55%, transparent);
+  border-color: color-mix(in srgb, var(--glow-color, #38a8b8) 55%, transparent);
   box-shadow:
-    0 0 10px color-mix(in srgb, var(--glow-color, #468cff) 45%, transparent),
-    0 0 22px color-mix(in srgb, var(--glow-color, #468cff) 25%, transparent);
+    0 0 10px color-mix(in srgb, var(--glow-color, #38a8b8) 45%, transparent),
+    0 0 22px color-mix(in srgb, var(--glow-color, #38a8b8) 25%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
   .dial-folder .dial-tile { transition: none; }
@@ -950,7 +950,7 @@ button.list-row {
 .style-option:hover { border-color: var(--line-strong, rgba(242, 244, 246, 0.24)); }
 .style-option.is-active { border-color: var(--accent); background: var(--accent-soft); }
 .style-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.style-swatch { flex: none; width: 30px; height: 30px; border-radius: 8px; background: #4F8DF7; opacity: 0.85; }
+.style-swatch { flex: none; width: 30px; height: 30px; border-radius: 8px; background: var(--accent); opacity: 0.88; }
 .style-swatch.style-boxed { background: rgba(242, 244, 246, 0.12); border: 1px solid var(--line); padding: 5px; background-clip: content-box; }
 .setting-row .control { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .setting-row input[type="range"] { width: 140px; accent-color: var(--accent); }
@@ -1179,9 +1179,9 @@ button.list-row {
   --fg: #111418;
   --muted: #2c333d;
   --faint: #4a5360;
-  --accent: #1a56c4;
-  --accent-btn: #1a56c4;
-  --accent-soft: rgba(26, 86, 196, 0.14);
+  --accent: #0e6c7d;
+  --accent-btn: #0e6c7d;
+  --accent-soft: rgba(14, 108, 125, 0.14);
   --line: rgba(17, 20, 24, 0.16);
   --line-strong: rgba(17, 20, 24, 0.3);
   --surface: rgba(255, 255, 255, 0.9);
@@ -1286,8 +1286,8 @@ button.list-row {
 }
 :root[data-theme="light"] .dial:not(.dial-folder):not(.dial-add) .dial-tile .letter {
   color: var(--fg);
-  background: color-mix(in srgb, var(--tile-color, #1a56c4) 18%, rgba(255, 255, 255, 0.88));
-  border: 1px solid color-mix(in srgb, var(--tile-color, #1a56c4) 38%, rgba(17, 20, 24, 0.16));
+  background: color-mix(in srgb, var(--tile-color, #0e6c7d) 18%, rgba(255, 255, 255, 0.88));
+  border: 1px solid color-mix(in srgb, var(--tile-color, #0e6c7d) 38%, rgba(17, 20, 24, 0.16));
 }
 :root[data-theme="light"] .grid[data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add) .dial-tile .letter {
   background: none;
@@ -1843,9 +1843,9 @@ body.is-reordering { cursor: grabbing; user-select: none; }
   object-fit: contain;
   border-radius: var(--icon-radius, 18px);
   filter:
-    drop-shadow(0 0 6px color-mix(in srgb, var(--glow-color, #468cff) 85%, transparent))
-    drop-shadow(0 0 14px color-mix(in srgb, var(--glow-color, #468cff) 65%, transparent))
-    drop-shadow(0 0 20px color-mix(in srgb, var(--glow-color, #468cff) 45%, transparent));
+    drop-shadow(0 0 6px color-mix(in srgb, var(--glow-color, #38a8b8) 85%, transparent))
+    drop-shadow(0 0 14px color-mix(in srgb, var(--glow-color, #38a8b8) 65%, transparent))
+    drop-shadow(0 0 20px color-mix(in srgb, var(--glow-color, #38a8b8) 45%, transparent));
 }
 .grid[data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add) .dial-tile .dial-glow-img {
   width: 58%;
@@ -1860,8 +1860,8 @@ body.is-reordering { cursor: grabbing; user-select: none; }
   content: attr(data-letter);
   color: transparent;
   text-shadow:
-    0 0 8px color-mix(in srgb, var(--glow-color, #468cff) 85%, transparent),
-    0 0 22px color-mix(in srgb, var(--glow-color, #468cff) 45%, transparent);
+    0 0 8px color-mix(in srgb, var(--glow-color, #38a8b8) 85%, transparent),
+    0 0 22px color-mix(in srgb, var(--glow-color, #38a8b8) 45%, transparent);
 }
 .grid[data-hover-glow="off"] .dial-glow {
   display: none;

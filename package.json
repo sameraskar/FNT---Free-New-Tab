@@ -3,7 +3,7 @@
   "version": "1.3.0",
   "private": true,
   "type": "module",
-  "description": "A quiet, fully local new tab page: speed dials, folders, search and panels.",
+  "description": "Speed dials, folders, notes, to-dos, and optional encrypted sync in your new tab. Stored locally with no account required.",
   "scripts": {
     "build": "node build.mjs",
     "build:chromium": "node build.mjs chromium",

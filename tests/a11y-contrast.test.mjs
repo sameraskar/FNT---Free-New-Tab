@@ -136,8 +136,8 @@ test('Light theme chrome surfaces and icons meet WCAG AA 4.5:1 on light and dark
   assert.equal(readCustomProp(darkRoot, '--fg'), '#f2f4f6', 'dark --fg unchanged');
   assert.equal(readCustomProp(darkRoot, '--muted'), 'rgba(242, 244, 246, 0.62)', 'dark --muted unchanged');
   assert.equal(readCustomProp(darkRoot, '--faint'), 'rgba(242, 244, 246, 0.54)', 'dark --faint unchanged');
-  assert.equal(readCustomProp(darkRoot, '--accent'), '#4f8df7', 'dark --accent unchanged');
-  assert.equal(readCustomProp(darkRoot, '--accent-btn'), '#2563eb', 'dark --accent-btn unchanged');
+  assert.equal(readCustomProp(darkRoot, '--accent'), '#38a8b8', 'dark --accent matches unified ocean-teal palette');
+  assert.equal(readCustomProp(darkRoot, '--accent-btn'), '#0f7688', 'dark --accent-btn matches unified ocean-teal palette');
   assert.equal(readCustomProp(darkRoot, '--surface-solid'), '#181b1f', 'dark --surface-solid unchanged');
 
   const lightStart = css.indexOf(':root[data-theme="light"]');

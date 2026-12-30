@@ -1767,10 +1767,41 @@ test('N15: README privacy text matches what Firefox actually contacts', () => {
   assert.equal(/then the browser's favicon service/.test(readme), false, 'the old unconditional favicon service wording is gone');
 });
 
-test('N16: internal audit notes are ignored by git', () => {
+test('N16: internal audit notes are ignored by git', async () => {
+  const { execFileSync } = await import('node:child_process');
   const ignore = readFileSync(new URL('../.gitignore', import.meta.url), 'utf8');
-  assert.match(ignore, /^REVIEW\*\.md$/m, 'REVIEW notes are ignored');
-  assert.match(ignore, /^REAUDIT\*\.md$/m, 're-audit notes are ignored');
+  for (const entry of [
+    '.local-notes/',
+    'reports/',
+    'AUDIT*.md',
+    'REVIEW*.md',
+    'REAUDIT*.md',
+    '*.code-workspace',
+    '*-mlai-code-session.json',
+    '.kiro/',
+    '.mlai/',
+    '.antigravity/',
+    '.agents/',
+    '.cursor/',
+    '.codex/',
+    '.claude/',
+    '.gemini/',
+    '.aider/',
+    '.continue/',
+    '.windsurf/',
+    '.trae/',
+  ]) {
+    assert.ok(ignore.split(/\r?\n/).includes(entry), `.gitignore includes ${entry}`);
+  }
+  const tracked = execFileSync('git', ['ls-files'], { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean);
+  const leaked = tracked.filter((f) =>
+    f.startsWith('reports/') ||
+    f.startsWith('.local-notes/') ||
+    /^(AUDIT|REVIEW|REAUDIT).+\.md$/i.test(f) ||
+    f.endsWith('.code-workspace') ||
+    f.endsWith('-mlai-code-session.json'),
+  );
+  assert.deepEqual(leaked, [], 'zero internal reports or session dumps are tracked in git');
 });
 
 test('U6: restoring a backup while saves are paused succeeds and saves resume', async () => {

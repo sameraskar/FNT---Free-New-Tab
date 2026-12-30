@@ -4,12 +4,27 @@ dist/
 .test-build/
 *.zip
 *.log
-# Internal review/audit notes generated during development; not product docs.
-reports/
-REVIEW*.md
-REAUDIT*.md
 .DS_Store
 
-# Local tooling state, never published
+# Internal notes, audit reports, session dumps, and local workspace files
+.local-notes/
+reports/
+AUDIT*.md
+REVIEW*.md
+REAUDIT*.md
+*.code-workspace
+*-mlai-code-session.json
+
+# Local tool directories
 .kiro/
 .mlai/
+.antigravity/
+.agents/
+.cursor/
+.codex/
+.claude/
+.gemini/
+.aider/
+.continue/
+.windsurf/
+.trae/

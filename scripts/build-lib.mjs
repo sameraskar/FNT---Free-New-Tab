@@ -14,8 +14,8 @@ const SHORT_NAME = configSource.match(/APP_SHORT_NAME = '([^']+)'/)?.[1] ?? APP_
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 const APP_VERSION = pkg.version;
 
-// Single source for the Firefox identity: the gecko id and the data collection
-// declaration are written from here, so both stay consistent.
+// Firefox add-on identity pinned by the live Mozilla Add-ons listing; changing
+// this ID would orphan existing Firefox users on update.
 const GECKO = {
   id: 'freenewtab@example.com',
   strict_min_version: '115.0',
@@ -28,7 +28,7 @@ function manifestFor(browser) {
     name: APP_NAME,
     short_name: SHORT_NAME,
     version: APP_VERSION,
-    description: 'A quiet, fully local new tab page: speed dials, folders, search and panels.',
+    description: 'Speed dials, folders, notes, to-dos, and optional encrypted sync in your new tab. Stored locally with no account required.',
     // The default policy is pinned here instead of relying on the browser's
     // default, so a future change cannot widen what the page may load.
     content_security_policy: {

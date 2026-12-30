@@ -1,133 +1,66 @@
 # Legacy backup format
 
-How the importer in `src/data/legacy.ts` reads a JSON backup exported from another new tab
-page. It is built only against the fields documented here. The automated tests use the
-anonymised fixture at `tests/fixtures/legacy-backup-anonymised.json`, which keeps the same
-shape and values with invented dial, note and city data.
+How the importer in `src/data/legacy.ts` reads a JSON backup exported from Infinity New Tab or compatible `v2` backup exports. Automated tests use the anonymised fixture at `tests/fixtures/legacy-backup-anonymised.json`.
 
 ## Top level
 
-Plain UTF-8 JSON, not compressed, not encrypted.
+Plain UTF-8 JSON, uncompressed and unencrypted:
 
 ```jsonc
 {
   "version": "v2",
-  "browserEnv": "chrome",
-  "editionEnv": "pro",
-  "backupType": "local",
-  "time": 1796139917301,       // ms since epoch
-  "extVersion": "11.0.41",
-  "data": { "site": {}, "setting": {}, "wallpaper": {}, "searcher": {}, "todo": {}, "note": {}, "weather": {} }
+  "data": {
+    "site": {},
+    "setting": {},
+    "wallpaper": {},
+    "searcher": {},
+    "todo": {},
+    "note": {},
+    "weather": {}
+  }
 }
 ```
 
-`version` must be `"v2"`; anything else is rejected with a clear error.
+`version` must be `"v2"`. Other versions are rejected with an error.
 
-## `data.site.sites`: dials, grouped by grid page
+## `data.site.sites`: dials and folders
 
-`sites` is an **array of pages**, each an array of dials. The sample has **2 pages** with
-**40** and **4** dials (**44 total**), consistent with the reference layout of 5 rows ×
-8 columns. The importer flattens pages in order into one growing grid.
+`sites` can be either a 2D array of grid pages (`[[...], [...]]`) or a flat array of site entries. Pages are flattened in order into the grid.
 
-Dial fields, as present in every sampled dial:
+Each web entry (`type: "web"`) supports:
 
-```jsonc
-{
-  "uuid": "site-…",            // unique id
-  "id": "siteId-…",            // alternate id
-  "type": "web",               // "web" for URL dials; folders would use "folder"
-  "name": "Example site 1",    // display title
-  "target": "https://example.com/site-1",
-  "updatetime": 1795080666198,
-  "bgType": "image",
-  "bgImage": "https://cdn.example.com/icon-1.png",  // vendor-hosted icon: downloaded only with the import option on
-  "bgColor": "rgba(255,255,255,0)",
-  "bgFont": 30,
-  "bgText": "Fa",              // short letter used by the reference's letter tile
-  "bgColorImage": null
-}
-```
+- `name`: dial title (falls back to hostname)
+- `target` or `url`: must be a valid `http://` or `https://` URL
+- `bgImage`: inline `data:image/*` icons under the 32 KB cap are imported directly; `http`/`https` icon URLs are stored as `sourceIconUrl` and downloaded once only if the user leaves the icon-download option ticked
 
-There is **no `type: "folder"` entry in the sample** and no child array, so no folder
-membership format could be observed. The importer reports any folder-type item as skipped
-rather than inventing a structure.
-
-Mapping used (the fixture in the tests keeps these values):
-
-| Legacy backup | This project |
-| --- | --- |
-| `name` | `Dial.title` (fallback: hostname) |
-| `target` | `Dial.url` |
-| array order | `Dial.position` (0..n across pages) |
-| `type: "web"` | `Dial` |
-| `bgImage` (vendor URL) | stored as `sourceIconUrl`; the icon is downloaded only when the import dialog's icon option is ticked (≥ v1.1). Otherwise `iconType: "favicon"` → browser favicon or letter tile. |
-| everything else (`uuid`, `bgText`, `bgColor`, …) | not imported |
+Folder entries (`type: "folder"`) with a non-empty `children` array are imported as folders with their child web dials mapped inside. Empty or unstructured folder entries are reported as skipped.
 
 ## `data.todo`
 
-`todo.todoList` is an array of items shaped as:
-
-```jsonc
-{ "todoId": "…", "text": "…", "done": false, "time": 1700000000000 }
-```
-
-The sample has **0 todos**. Mapping: `text` → `Todo.text`, `done` → `Todo.done`,
-`time` → `Todo.createdAt`, array index → `position`.
+`todo.todoList` entries (`{ text, done, time }`) map to `Todo` items (`text`, `done`, `createdAt`, `updatedAt`, sequential `position`).
 
 ## `data.note`
 
-`note.list` items:
-
-```jsonc
-{ "id": "…", "title": "", "content": "", "time": 1700000000000, "updatetime": 1700000000000, "fontSize": 12 }
-```
-
-The sample has **1 note, with an empty title and empty content** (a blank note). It is
-imported as an “Untitled note” so the imported count matches the sample. Mapping:
-`title` → `Note.title`, `content` → `Note.body`, `updatetime` → `Note.updatedAt`.
+`note.list` entries (`{ title, content, updatetime }`) map to `Note` items (`title` defaulting to `"Untitled note"`, `body`, `updatedAt`).
 
 ## `data.weather`
 
-`weather.list` items: `{ "cid": "D4540", "name": "…", "updateTime", "updateIntervalMills", "items" }`.
-The sample has **1 city**, keyed by the old page's own city id and a display name.
-There are **no latitude/longitude coordinates** and no forecast payload. It is therefore
-**skipped** with a reason, because this project resolves cities through Open-Meteo
-coordinates and never calls a vendor weather service.
+`weather.list` entries store vendor city IDs without coordinates. They are skipped with a clear explanation because Free New Tab resolves cities via Open-Meteo coordinates only when the user adds them.
 
 ## `data.wallpaper`
 
-Keys: `id, rawUrl, wpSourceName, type, switchType, color, timeEnd, index, opacity, blur,
-cloudRecentUsed, cloudRecentUsedOrder, customColorItems, nextPage, totalPage, wpExt`.
-
-Sample: `type: "color"`, `color: "rgba(27,27,27,1)"`, `opacity: 0`, `blur: 0`. Mapping:
-RGBA → `#1b1b1b`, `opacity×100` → dark mask, `blur` → blur. Non-colour wallpapers are
-skipped (their URLs are never fetched).
+Solid colour wallpapers (`type: "color"` with an `rgb()`/`rgba()` or 6-digit hex value) map to a local solid colour wallpaper with clamped blur and tint values. Remote wallpaper URLs are never fetched.
 
 ## `data.searcher`
 
-`searcher.searchEngine = { current, custom, addList, all }`; `current.name` is the active
-engine. Mapped only when the name matches a bundled engine (sample: Google). Custom engines
-in the reference format are not imported.
+If `searcher.searchEngine.current.name` matches one of the bundled search engines, it is mapped in Replace mode.
 
 ## `data.setting.setting`
 
-Groups: `notice, link, view, layout, animation, icon, search, font, _v1Setting`.
-Mapped settings:
-`layout.col/row/colGap`, `icon.radius/isHideIconName/scale`, `search.hide`,
-`_v1Setting.tempUnitC`, plus wallpaper and the search engine. Grouped skips are reported:
-suggestions, pagination, animation easing, font size, UI scale, Gmail badge, bookmark link,
-auto-sync.
+In **Replace** mode, supported layout and display settings (`layout.col`, `layout.row`, `layout.colGap`, `icon.radius`, `icon.isHideIconName`, `icon.scale`, `search.hide`, `_v1Setting.tempUnitC`, solid wallpaper, and matched search engine) are applied. In **Merge** mode, existing user settings and local wallpapers are preserved untouched.
 
-## Sample counts (authoritative)
+Unsupported legacy keys (search suggestions, pagination, animation easing, font size, zoom scale, Gmail unread badge, legacy bookmark link, and legacy auto-sync) are listed in the import report as skipped.
 
-| Entity | Count found | Imported |
-| --- | --- | --- |
-| Dials | 44 (2 grid pages: 40 + 4) | 44 |
-| Folders | 0 | 0 |
-| To-dos | 0 | 0 |
-| Notes | 1 (blank) | 1 |
-| Weather cities | 1 (vendor id only, no coordinates) | 0, skipped with reason |
-| Settings | 22 keys across 9 groups | 10 keys mapped, the rest reported as skipped |
+## Import report
 
-The importer returns these baseline counts with every report, and the report shows any
-mismatch instead of hiding it. Tests use the anonymised fixture and assert the same numbers.
+Every import reports the actual counts found and imported from the selected file (dials found, folders found, dials added, folders added, to-dos added, notes added, duplicates skipped, safety removals, skipped settings, and icon download results).

@@ -1,7 +1,7 @@
 import type { Doc, Settings, Dial } from '../types';
 import { SCHEMA_VERSION } from '../config';
 
-export const DEFAULT_GLOW_COLOR = '#468cff';
+export const DEFAULT_GLOW_COLOR = '#38a8b8';
 
 export const DEFAULT_SETTINGS: Settings = {
   columns: 6,

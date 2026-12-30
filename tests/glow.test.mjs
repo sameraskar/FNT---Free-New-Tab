@@ -46,7 +46,7 @@ test('glow CSS removes tile hover outline and applies var(--glow-color) strictly
   assert.match(iconTileRule, /overflow:\s*visible/, 'icon-only tile does not clip drop-shadow into a rounded square');
 
   const glowBlock = css.slice(css.indexOf('/* ---------- hover glow ---------- */'));
-  assert.ok(glowBlock.includes('var(--glow-color, #468cff)'), 'glow uses the configurable CSS variable');
+  assert.ok(glowBlock.includes(`var(--glow-color, ${DEFAULT_GLOW_COLOR})`), 'glow uses the configurable CSS variable');
   assert.doesNotMatch(glowBlock, /\.dial-label/, 'label never glows');
   assert.doesNotMatch(glowBlock, /box-shadow\s*:/, 'no tile box-shadow outline glow in icon-only or boxed mode');
   assert.match(glowBlock, /data-dial-style="boxed"[^}]*\.dial-glow/, 'boxed mode glows via the under-layer only');
