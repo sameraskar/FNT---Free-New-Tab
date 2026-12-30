@@ -11,6 +11,7 @@ import { letterColor } from './defaults';
 import { EMPTY_SANITIZE_COUNTS, validateDoc } from './doc';
 import { BUILTIN_ENGINES } from './engines';
 import { MAX_ICON_DATA_URL_CHARS } from './icon-cap';
+import { safeJsonParse } from './importers';
 import { clamp, isObj, uid as makeUid } from './util';
 
 export interface ParsedLegacy {
@@ -56,12 +57,11 @@ function mapSetting(
 }
 
 export function parseLegacyBackup(raw: string): LegacyParseResult {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
+  const parsedRes = safeJsonParse(raw);
+  if (!parsedRes.ok) {
     return { ok: false, error: 'That file is not valid JSON. Choose a backup exported from your previous new tab page.' };
   }
+  const parsed: unknown = parsedRes.value;
   if (!isObj(parsed)) return { ok: false, error: 'Backup root is not an object.' };
   if (parsed.version !== 'v2') {
     return { ok: false, error: `Unsupported legacy backup version: ${String(parsed.version)}. Expected v2.` };
@@ -117,8 +117,9 @@ export function parseLegacyBackup(raw: string): LegacyParseResult {
     });
   };
 
-  // Support both 2D page arrays ([[...], [...]]) and flat site array variants.
-  const siteGroups: unknown[][] = data.site.sites.every((entry) => isObj(entry))
+  // Support both 2D page arrays ([[...], [...]]) and flat site array variants (even with null entries).
+  const hasPageArrays = data.site.sites.some((entry) => Array.isArray(entry));
+  const siteGroups: unknown[][] = !hasPageArrays
     ? [data.site.sites]
     : data.site.sites.filter((entry): entry is unknown[] => {
         if (!Array.isArray(entry)) {
@@ -229,18 +230,22 @@ export function parseLegacyBackup(raw: string): LegacyParseResult {
       settingsPatch.roundedIcons = radiusValue > 0.2;
     }, skipped, settingsApplied);
   }
-  mapSetting('icon.isHideIconName', () => {
-    settingsPatch.showLabels = !icon.isHideIconName;
-  }, skipped, settingsApplied);
+  if ('isHideIconName' in icon) {
+    mapSetting('icon.isHideIconName', () => {
+      settingsPatch.showLabels = !icon.isHideIconName;
+    }, skipped, settingsApplied);
+  }
   const scaleValue = finite(icon.scale) ? icon.scale : null;
   if (scaleValue !== null) {
     mapSetting('icon.scale', () => {
       settingsPatch.iconSize = clamp(Math.round(scaleValue * 92), 40, 96);
     }, skipped, settingsApplied);
   }
-  mapSetting('search.hide', () => {
-    settingsPatch.showSearch = !search.hide;
-  }, skipped, settingsApplied);
+  if ('hide' in search) {
+    mapSetting('search.hide', () => {
+      settingsPatch.showSearch = !search.hide;
+    }, skipped, settingsApplied);
+  }
   mapSetting('search.searchSuggest', () => undefined, skipped, settingsApplied,
     'search suggestions are not built (they would leak keystrokes)');
   mapSetting('view.pagin', () => undefined, skipped, settingsApplied,
@@ -254,9 +259,11 @@ export function parseLegacyBackup(raw: string): LegacyParseResult {
     'the bookmarks panel always uses the browser bookmarks API');
   mapSetting('_v1Setting.isAutoSync', () => undefined, skipped, settingsApplied,
     'legacy auto-sync is not imported; configure optional encrypted sync in Settings instead');
-  mapSetting('_v1Setting.tempUnitC', () => {
-    settingsPatch.temperatureUnit = v1.tempUnitC === false ? 'f' : 'c';
-  }, skipped, settingsApplied);
+  if ('tempUnitC' in v1) {
+    mapSetting('_v1Setting.tempUnitC', () => {
+      settingsPatch.temperatureUnit = v1.tempUnitC === false ? 'f' : 'c';
+    }, skipped, settingsApplied);
+  }
 
   const wallpaper = isObj(data.wallpaper) ? data.wallpaper : {};
   const hex = rgbaToHex(wallpaper.color);

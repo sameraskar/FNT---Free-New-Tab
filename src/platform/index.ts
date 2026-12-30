@@ -98,8 +98,16 @@ export function faviconUrl(url: string, size = 64): string | null {
 }
 
 export function openUrl(url: string): void {
-  if (api?.tabs?.create) void Promise.resolve(api.tabs.create({ url })).catch(() => undefined);
-  else window.open(url, '_blank', 'noopener');
+  let safe: string | null = null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') safe = parsed.href;
+  } catch {
+    safe = null;
+  }
+  if (!safe) return;
+  if (api?.tabs?.create) void Promise.resolve(api.tabs.create({ url: safe })).catch(() => undefined);
+  else window.open(safe, '_blank', 'noopener');
 }
 
 export function downloadText(filename: string, text: string, mime = 'application/json'): void {

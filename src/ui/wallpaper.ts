@@ -144,6 +144,17 @@ export function revokeWallpaperUrl(key: string): void {
   }
 }
 
+export function revokeAllWallpaperUrls(): void {
+  for (const url of objectUrlCache.values()) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      /* ignore */
+    }
+  }
+  objectUrlCache.clear();
+}
+
 export function resolveSyncWallpaper(settings: Settings): { image?: string; color?: string } | null {
   const wp = settings.wallpaper;
   const mode = wp.mode;
@@ -185,6 +196,10 @@ export async function resolveWallpaperBackground(
   if (wp.mode === 'image' && wp.imageKey) {
     const blob = await adapter.getBlob(wp.imageKey);
     if (blob) {
+      const prev = objectUrlCache.get(wp.imageKey);
+      if (prev) {
+        try { URL.revokeObjectURL(prev); } catch { /* ignore */ }
+      }
       const url = URL.createObjectURL(blob);
       objectUrlCache.set(wp.imageKey, url);
       return { image: `url("${url}")` };

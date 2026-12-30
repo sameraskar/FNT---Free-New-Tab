@@ -94,7 +94,7 @@ test('a QuotaExceededError gets a friendlier, specific message', async () => {
   );
 });
 
-test('R3: when the pre-read fails the save is refused and nothing is written', async () => {
+test('when the pre-read fails the save is refused and nothing is written', async () => {
   let stored = createDefaultDoc();
   let writes = 0;
   const adapter = {
@@ -142,7 +142,7 @@ test('restore is allowed while saves are paused and resumes ordinary saves', asy
   assert.equal(stored.dials.length, 6, 'ordinary saves resume from the restored document');
 });
 
-test('R4: blob reads share one IndexedDB connection until it closes', async () => {
+test('blob reads share one IndexedDB connection until it closes', async () => {
   const { createStorage } = await import('../.test-build/data/store.js');
   const g = globalThis;
   const hadChrome = 'chrome' in g;

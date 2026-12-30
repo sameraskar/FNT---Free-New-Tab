@@ -62,11 +62,12 @@ export function clearIconCache(): void {
   pending.clear();
 }
 
-async function resolve(rawUrl: string): Promise<string | null> {
+async function resolve(rawUrl: string, skipFaviconIco = false): Promise<string | null> {
   if (!probesIconsHere()) return null;
   const candidates = iconCandidates(rawUrl, faviconUrl(rawUrl, 64));
   for (const candidate of candidates) {
     if (candidate.source === 'browser') continue;
+    if (skipFaviconIco && candidate.source === 'favicon.ico') continue;
     if (await probe(candidate.url)) return candidate.url;
   }
   const browserSrc = candidates.find((c) => c.source === 'browser')?.url;
@@ -105,7 +106,11 @@ export function isGenericPlaceholder(img: HTMLImageElement): boolean {
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
       if (lum < minLum) minLum = lum;
       if (lum > maxLum) maxLum = lum;
-      if (Math.max(r, g, b) - Math.min(r, g, b) <= 12 && r >= 100 && r <= 190) midGrey += 1;
+      const isLowChroma = Math.max(r, g, b) - Math.min(r, g, b) <= 12;
+      const isChromeLightGlobe = lum >= 90 && lum <= 112 && b >= r;
+      const isClassicMidGrey = lum >= 135 && lum <= 190;
+      const isChromeDarkGlobe = lum >= 226 && lum <= 242 && b >= r;
+      if (isLowChroma && (isChromeLightGlobe || isClassicMidGrey || isChromeDarkGlobe)) midGrey += 1;
     }
     return opaque > 0 && midGrey / opaque > 0.9 && maxLum - minLum <= 35;
   } catch {
@@ -113,11 +118,11 @@ export function isGenericPlaceholder(img: HTMLImageElement): boolean {
   }
 }
 
-export function resolveDialIcon(rawUrl: string): Promise<string | null> {
+export function resolveDialIcon(rawUrl: string, opts?: { skipFaviconIco?: boolean }): Promise<string | null> {
   if (resolved.has(rawUrl)) return Promise.resolve(resolved.get(rawUrl) ?? null);
   const running = pending.get(rawUrl);
   if (running) return running;
-  const task = resolve(rawUrl).then((src) => {
+  const task = resolve(rawUrl, Boolean(opts?.skipFaviconIco)).then((src) => {
     resolved.set(rawUrl, src);
     pending.delete(rawUrl);
     return src;

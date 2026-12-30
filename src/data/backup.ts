@@ -1,6 +1,7 @@
 import type { Doc } from '../types';
 import { APP_NAME, SCHEMA_VERSION } from '../config';
 import { validateDoc, type SanitizeCounts } from './doc';
+import { safeJsonParse } from './importers';
 import { migrateRawDoc } from './migrate';
 import { encodeBase64 as toB64, decodeBase64 as fromB64 } from './base64';
 
@@ -105,12 +106,9 @@ export interface ImportResult {
 }
 
 export async function importDoc(raw: string, passphrase?: string): Promise<ImportResult> {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { ok: false, error: 'That file is not valid JSON.' };
-  }
+  const parsedRes = safeJsonParse(raw);
+  if (!parsedRes.ok) return { ok: false, error: parsedRes.error };
+  const parsed: unknown = parsedRes.value;
   if (typeof parsed !== 'object' || parsed === null) return { ok: false, error: 'Unrecognised backup file.' };
   const env = parsed as Record<string, unknown>;
   if (env.version === 'v2') {

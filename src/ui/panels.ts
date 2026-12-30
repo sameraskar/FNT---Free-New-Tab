@@ -1,6 +1,6 @@
 import type { Doc, Settings } from '../types';
 import { openTodoCount } from '../data/ops';
-import { api, hasPermission, type PermName } from '../platform/index';
+import { api, hasPermission, requestPermission, type PermName } from '../platform/index';
 import { el, icon, isDialogOpen, toast } from './dom';
 
 export interface PanelContext {
@@ -128,6 +128,14 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
   let lastTrigger: HTMLElement | null = null;
   let lastTriggerKind: PanelKind | null = null;
   let panelRenderSeq = 0;
+  let panelCleanup: (() => void) | null = null;
+  const runPanelCleanup = () => {
+    const fn = panelCleanup;
+    panelCleanup = null;
+    if (fn) {
+      try { fn(); } catch { /* ignore */ }
+    }
+  };
   const renderRail = () => {
     rail.replaceChildren();
     for (const kind of order) {
@@ -153,17 +161,20 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
       rail.append(btn);
       buttons.set(kind, btn);
     }
-    rail.append(el('div', { class: 'rail-spacer' }));
-    const settingsBtn = el('button', {
-      class: 'rail-item',
-      type: 'button',
-      'aria-label': 'Settings',
-      onclick: () => settingsOpen(),
-    }, icon('settings'), el('span', { class: 'rail-tip', 'aria-hidden': 'true', text: 'Settings' }));
-    rail.append(settingsBtn);
+    if (mode !== 'always') {
+      rail.append(el('div', { class: 'rail-spacer' }));
+      const settingsBtn = el('button', {
+        class: 'rail-item',
+        type: 'button',
+        'aria-label': 'Settings',
+        onclick: () => settingsOpen(),
+      }, icon('settings'), el('span', { class: 'rail-tip', 'aria-hidden': 'true', text: 'Settings' }));
+      rail.append(settingsBtn);
+    }
   };
 
   function close() {
+    runPanelCleanup();
     const hadFocus = panel.contains(document.activeElement);
     const prevKind = active ?? lastTriggerKind;
     active = null;
@@ -216,27 +227,30 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
       const gateEl = el('div', { class: 'permission-gate' }, el('p', { text: reason }), note, allowed);
       body.replaceChildren(gateEl);
       titleEl.textContent = panelKind ? PANEL_META[panelKind].title : 'Permission needed';
-      allowed.addEventListener('click', async () => {
-        const { requestPermission } = await import('../platform/index');
-        const granted = await requestPermission(perm);
-        if (seq !== panelRenderSeq || active !== panelKind) {
-          resolve(false);
-          return;
-        }
-        if (granted && panelKind) {
-          active = panelKind;
-          void renderPanel(panelKind);
-        } else {
-          note.textContent = 'Access was declined. Nothing was read. You can try again below, or allow it later from the extension details page.';
-          allowed.textContent = 'Try again';
-          toast('Permission declined');
-        }
-        resolve(granted);
+      allowed.addEventListener('click', () => {
+        // Call requestPermission synchronously inside the click handler to keep Firefox's user gesture alive.
+        const req = requestPermission(perm);
+        void req.then((granted) => {
+          if (seq !== panelRenderSeq || active !== panelKind) {
+            resolve(false);
+            return;
+          }
+          if (granted && panelKind) {
+            active = panelKind;
+            void renderPanel(panelKind);
+          } else {
+            note.textContent = 'Access was declined. Nothing was read. You can try again below, or allow it later from the extension details page.';
+            allowed.textContent = 'Try again';
+            toast('Permission declined');
+          }
+          resolve(granted);
+        });
       });
     });
   }
 
   async function renderPanel(kind: PanelKind) {
+    runPanelCleanup();
     const seq = ++panelRenderSeq;
     const meta = PANEL_META[kind];
     titleEl.textContent = meta.title;
@@ -256,6 +270,17 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
       body,
       rerender: () => {
         if (active === kind) void renderPanel(kind);
+      },
+      onCleanup: (fn: () => void) => {
+        if (seq !== panelRenderSeq || active !== kind) {
+          try { fn(); } catch { /* ignore */ }
+          return;
+        }
+        const prev = panelCleanup;
+        panelCleanup = () => {
+          prev?.();
+          fn();
+        };
       },
     };
     try {
@@ -329,9 +354,9 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
   });
 
   railDocEscape = () => {
-    // A dialog above the rail owns Escape until it is closed: one press must
-    // not close the dialog and the panel together.
-    if (isDialogOpen()) return;
+    // A dialog or popup menu above the rail owns Escape until it is closed: one
+    // press must not close the menu/dialog and the panel together.
+    if (isDialogOpen() || document.querySelector('.ctx-menu, .engine-menu:not([hidden])')) return;
     if (active) close();
     else if (mode === 'auto' && railed) {
       setRaised(false);
@@ -343,6 +368,7 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
   const refresh = () => {
     renderRail();
     if (active === 'todos' || active === 'notes') {
+      if (active === 'notes' && panel.querySelector('.note-inline')) return;
       const focused = document.activeElement;
       const typingInsidePanel = focused instanceof HTMLElement
         && panel.contains(focused)
@@ -351,8 +377,8 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
     }
   };
 
-  renderRail();
   applyMode();
+  renderRail();
 
   return {
     element: rail,

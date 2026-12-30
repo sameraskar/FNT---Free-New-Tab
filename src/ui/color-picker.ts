@@ -1,4 +1,4 @@
-import { el } from './dom';
+import { el, registerPopoverCloser } from './dom';
 import { clamp } from '../data/util';
 
 export interface RgbColor {
@@ -306,6 +306,8 @@ export function createColorPickerControl(opts: ColorPickerOpts): HTMLElement {
       draggingSv = false;
       document.removeEventListener('pointermove', onPointerMove);
       document.removeEventListener('pointerup', onPointerUp);
+      document.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('blur', onPointerUp);
     };
 
     svPad.addEventListener('pointerdown', (e) => {
@@ -315,6 +317,8 @@ export function createColorPickerControl(opts: ColorPickerOpts): HTMLElement {
       updateFromSvPointer(e.clientX, e.clientY);
       document.addEventListener('pointermove', onPointerMove);
       document.addEventListener('pointerup', onPointerUp);
+      document.addEventListener('pointercancel', onPointerUp);
+      window.addEventListener('blur', onPointerUp);
     });
 
     svPad.addEventListener('keydown', (e) => {
@@ -450,9 +454,12 @@ export function createColorPickerControl(opts: ColorPickerOpts): HTMLElement {
       positionPopover();
     };
 
+    let unregisterDialogClose: (() => void) | null = null;
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      unregisterDialogClose?.();
+      unregisterDialogClose = null;
       onPointerUp();
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('pointerdown', onOutsidePointer, true);
@@ -506,6 +513,7 @@ export function createColorPickerControl(opts: ColorPickerOpts): HTMLElement {
 
     openState = { popover, svPad, cleanup, cancel };
     activeCloser = closeAsCancel;
+    unregisterDialogClose = registerPopoverCloser(closeAsCancel);
     svPad.focus();
   };
 

@@ -138,6 +138,8 @@ export interface SyncBaseSnapshot {
   weatherCities?: Record<string, string>;
   bookmarks?: Record<string, string>;
   bookmarkOrderKeys?: Record<string, string>;
+  /** Carried-forward deletion tombstones for weather cities and custom engines. */
+  metaTombstones?: Array<{ id: string; kind: 'weatherCity' | 'customEngine'; deletedAt: number }>;
 }
 
 export interface SyncConflict {

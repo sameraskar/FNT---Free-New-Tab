@@ -206,6 +206,7 @@ export async function loadRememberedSyncKey(): Promise<SyncKeyMaterial | null> {
         /* ignore */
       }
     }
+    if (keepingSessionKeyInMemory && sessionKey) return sessionKey;
     sessionKey = null;
     return null;
   }
@@ -259,14 +260,16 @@ async function bumpKeyEpoch(): Promise<number> {
     } catch {
       /* ignore */
     }
+    const prevEpoch = sessionKeyEpoch;
     const next = cur + 1;
     sessionKeyEpoch = next;
     try {
       await st.set({ [SYNC_KEY_EPOCH_KEY]: next });
     } catch {
-      /* non-fatal */
+      // Revert sessionKeyEpoch on write failure so this tab stays aligned with stored epoch.
+      sessionKeyEpoch = prevEpoch;
     }
-    return next;
+    return sessionKeyEpoch;
   }
   const cur = typeof memStore.get(SYNC_KEY_EPOCH_KEY) === 'number' ? (memStore.get(SYNC_KEY_EPOCH_KEY) as number) : sessionKeyEpoch;
   const next = cur + 1;
@@ -291,7 +294,8 @@ export async function persistSyncKeyPreference(key: SyncKeyMaterial | null, reme
       try {
         await sess.set({ [SYNC_KEY_STORAGE_KEY]: { ...key } });
       } catch {
-        /* non-fatal: in-memory sessionKey still holds it for this tab */
+        // Fallback to in-memory session key for this tab when storage.session refuses writes.
+        keepingSessionKeyInMemory = true;
       }
     } else {
       memSessionStore.set(SYNC_KEY_STORAGE_KEY, { ...key });

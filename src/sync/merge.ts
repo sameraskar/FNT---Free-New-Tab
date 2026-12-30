@@ -84,13 +84,25 @@ export async function hasLocalChangesSinceBase(
     !(doc.settings.wallpaper.mode === 'image' && !wallpaperOpts?.blobHash) &&
     base.wallpaperHash !== undefined &&
     current.wallpaperHash !== base.wallpaperHash;
+  let settingsChanged = current.settingsHash !== base.settingsHash;
+  if (
+    settingsChanged &&
+    normalizedSettingValue(doc.settings, 'iconShadow') === DEFAULT_SETTINGS.iconShadow &&
+    !(base.settingsFields && 'iconShadow' in base.settingsFields)
+  ) {
+    // 1.2.0 base snapshots were hashed without iconShadow; treat untouched default iconShadow as unchanged.
+    const legacyShape = syncSettingsShape(doc.settings);
+    delete legacyShape.iconShadow;
+    const legacyHash = await sha256Hex(canonicalStringify(legacyShape));
+    if (legacyHash === base.settingsHash) settingsChanged = false;
+  }
   return (
     canonicalStringify(current.dials) !== canonicalStringify(base.dials) ||
     canonicalStringify(current.folders) !== canonicalStringify(base.folders) ||
     canonicalStringify(current.todos) !== canonicalStringify(base.todos) ||
     canonicalStringify(current.notes) !== canonicalStringify(base.notes) ||
     canonicalStringify(current.orderKeys) !== canonicalStringify(base.orderKeys) ||
-    current.settingsHash !== base.settingsHash ||
+    settingsChanged ||
     wallpaperChanged ||
     (base.weatherCitiesHash !== undefined && current.weatherCitiesHash !== base.weatherCitiesHash)
   );
@@ -422,6 +434,8 @@ export async function mergeDocuments(
     remoteWallpaperBlob?: SyncWallpaperBlob;
     localWallpaperBlobHash?: string | null;
     localWallpaperOversized?: boolean;
+    hadPriorBase?: boolean;
+    priorBase?: SyncBaseSnapshot | null;
   } = {},
 ): Promise<MergeDocumentsResult> {
   const now = options.now ?? Date.now();
@@ -602,6 +616,14 @@ export async function mergeDocuments(
         isConflict = true;
         takeRemote = remoteDocTs > localDocTs;
       }
+    } else if (options.hadPriorBase) {
+      const priorHash = options.priorBase?.settingsFields?.[key];
+      if (priorHash !== undefined && lHash === priorHash && remoteDocTs >= localDocTs) {
+        takeRemote = true;
+      } else {
+        isConflict = true;
+        takeRemote = remoteDocTs > localDocTs;
+      }
     } else if (lHash === defHash && rHash !== defHash) {
       takeRemote = true;
     } else if (rHash === defHash && lHash !== defHash) {
@@ -684,23 +706,45 @@ export async function mergeDocuments(
       continue;
     }
     if (l && !r) {
+      const engTomb = combinedTombstones.get(`customEngine:${id}`);
+      if (engTomb && engTomb.deletedAt >= localDocTs) {
+        settingsChanged = true;
+        nextTombstones.push(engTomb);
+        continue;
+      }
       if (baseEngines && id in baseEngines) {
         const lHash = await hashObj(l);
         if (lHash === baseEngines[id]) {
           settingsChanged = true;
+          nextTombstones.push({ id, kind: 'customEngine', deletedAt: now });
           continue;
         }
       }
       mergedEngines.push(structuredClone(l));
+      if (engTomb) nextTombstones.push(engTomb);
       continue;
     }
     if (!l && r) {
+      const engTomb = combinedTombstones.get(`customEngine:${id}`);
+      if (engTomb && engTomb.deletedAt >= remoteDocTs) {
+        nextTombstones.push(engTomb);
+        continue;
+      }
       if (baseEngines && id in baseEngines) {
         const rHash = await hashObj(r);
-        if (rHash === baseEngines[id]) continue;
+        if (rHash === baseEngines[id]) {
+          nextTombstones.push({ id, kind: 'customEngine', deletedAt: now });
+          continue;
+        }
       }
       mergedEngines.push(structuredClone(r));
+      if (engTomb) nextTombstones.push(engTomb);
       settingsChanged = true;
+    }
+  }
+  for (const [k, t] of combinedTombstones.entries()) {
+    if (k.startsWith('customEngine:') && !engineIds.has(t.id)) {
+      nextTombstones.push(t);
     }
   }
   mergedSettings.customEngines = mergedEngines;
@@ -727,6 +771,14 @@ export async function mergeDocuments(
         if (rChanged && !lChanged) takeRemoteWp = true;
         else if (lChanged && !rChanged) takeRemoteWp = false;
         else {
+          isWpConflict = true;
+          takeRemoteWp = remoteDocTs > localDocTs;
+        }
+      } else if (options.hadPriorBase) {
+        const priorWpHash = options.priorBase?.wallpaperHash;
+        if (priorWpHash !== undefined && localWpHash === priorWpHash && remoteDocTs >= localDocTs) {
+          takeRemoteWp = true;
+        } else {
           isWpConflict = true;
           takeRemoteWp = remoteDocTs > localDocTs;
         }
@@ -795,27 +847,47 @@ export async function mergeDocuments(
       continue;
     }
     if (l && !r) {
+      const cityTomb = combinedTombstones.get(`weatherCity:${id}`);
+      if (cityTomb && cityTomb.deletedAt >= localDocTs) {
+        report.deleted += 1;
+        nextTombstones.push(cityTomb);
+        continue;
+      }
       if (baseCities && id in baseCities) {
         const lHash = await hashObj(l);
         if (lHash === baseCities[id]) {
           // Deleted on remote, unchanged locally: keep deleted.
           report.deleted += 1;
+          nextTombstones.push({ id, kind: 'weatherCity', deletedAt: now });
           continue;
         }
       }
       mergedCities.push(structuredClone(l));
+      if (cityTomb) nextTombstones.push(cityTomb);
       continue;
     }
     if (!l && r) {
+      const cityTomb = combinedTombstones.get(`weatherCity:${id}`);
+      if (cityTomb && cityTomb.deletedAt >= remoteDocTs) {
+        nextTombstones.push(cityTomb);
+        continue;
+      }
       if (baseCities && id in baseCities) {
         const rHash = await hashObj(r);
         if (rHash === baseCities[id]) {
           // Deleted locally, unchanged remotely: do not resurrect.
+          nextTombstones.push({ id, kind: 'weatherCity', deletedAt: now });
           continue;
         }
       }
       mergedCities.push(structuredClone(r));
+      if (cityTomb) nextTombstones.push(cityTomb);
       report.added += 1;
+    }
+  }
+  for (const [k, t] of combinedTombstones.entries()) {
+    if (k.startsWith('weatherCity:') && !cityIds.has(t.id)) {
+      nextTombstones.push(t);
     }
   }
 

@@ -48,35 +48,54 @@ function openNoteInline(ctx: PanelRendererCtx, noteId: string): void {
   area.value = note.body;
 
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
   const savedLabel = el('span', { class: 'row-sub', text: 'Saved' });
-  const flush = async () => {
-    if (timer) {
+  const clearTimer = () => {
+    if (timer !== null) {
       clearTimeout(timer);
       timer = null;
     }
-    await ctx.mutate((d) => {
-      const n = d.notes.find((x) => x.id === note.id);
-      if (n) {
-        n.title = title.value.trim() || 'Untitled note';
-        n.body = area.value;
-        n.updatedAt = Date.now();
-      }
-    });
-    savedLabel.textContent = 'Saved just now';
+  };
+  const flush = async () => {
+    clearTimer();
+    try {
+      await ctx.mutate((d) => {
+        const n = d.notes.find((x) => x.id === note.id);
+        if (n) {
+          n.title = title.value.trim() || 'Untitled note';
+          n.body = area.value;
+          n.updatedAt = Date.now();
+        }
+      });
+      if (!disposed && savedLabel.isConnected) savedLabel.textContent = 'Saved just now';
+    } catch {
+      if (!disposed && savedLabel.isConnected) savedLabel.textContent = 'Could not save';
+    }
   };
   const schedule = () => {
+    if (disposed) return;
     savedLabel.textContent = 'Saving...';
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => void flush(), 500);
+    clearTimer();
+    timer = setTimeout(() => {
+      timer = null;
+      if (!disposed && inlineEl.isConnected) void flush();
+    }, 500);
+    (timer as unknown as { unref?: () => void }).unref?.();
   };
   title.addEventListener('input', schedule);
   area.addEventListener('input', schedule);
+
+  ctx.onCleanup?.(() => {
+    disposed = true;
+    clearTimer();
+  });
 
   const backBtn = el('button', {
     class: 'btn',
     type: 'button',
     onclick: async () => {
       if (timer) await flush();
+      disposed = true;
       ctx.rerender();
     },
   }, icon('chevronLeft'), el('span', { text: 'Notes' }));
@@ -86,10 +105,8 @@ function openNoteInline(ctx: PanelRendererCtx, noteId: string): void {
     type: 'button',
     text: 'Delete note',
     onclick: async () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
+      disposed = true;
+      clearTimer();
       const snap = captureNoteUndo(ctx.getDoc(), note.id);
       await ctx.mutate((d) => { deleteNote(d, note.id); });
       if (snap) {
@@ -104,6 +121,7 @@ function openNoteInline(ctx: PanelRendererCtx, noteId: string): void {
 
   const nav = el('div', { class: 'note-inline-nav' }, backBtn, savedLabel);
   const foot = el('div', { class: 'note-inline-foot' }, delBtn);
-  body.replaceChildren(el('div', { class: 'note-inline' }, nav, title, area, foot));
+  const inlineEl = el('div', { class: 'note-inline' }, nav, title, area, foot);
+  body.replaceChildren(inlineEl);
   area.focus();
 }

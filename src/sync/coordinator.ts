@@ -228,7 +228,6 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
-  let lastSeenRemoteBookmarks: SyncBookmarksPayload | undefined;
   let pendingUndo: {
     preMergeDoc: Doc;
     postMergeRevision: number;
@@ -455,11 +454,22 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
 
   const mirrorToFile = async (
     envelopeText: string,
+    generation: number,
   ): Promise<{ ok: boolean; detail: string }> => {
     const handle = await getHandle();
     if (!handle) return { ok: false, detail: 'No sync file selected.' };
     const perm = await queryHandlePermission(handle, 'readwrite');
     if (perm !== 'granted') return { ok: false, detail: 'Sync file needs reconnect (write permission lost).' };
+    const existing = await readSyncFileFromHandle(handle);
+    if (existing.ok && existing.text.trim().length > 0) {
+      const shape = parseEnvelopeShape(existing.text);
+      if (shape.ok && shape.envelope.generation > generation) {
+        return {
+          ok: false,
+          detail: `Sync file backup already has a newer generation (${shape.envelope.generation}).`,
+        };
+      }
+    }
     try {
       await writeSyncFileAtomic(handle, envelopeText);
       return { ok: true, detail: 'Sync file backup updated' };
@@ -655,7 +665,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           const isSameAsLast = state.lastEnvelopeHash !== null && check.hash === state.lastEnvelopeHash;
           if (isSameAsLast && !localDirty && !forceReadRemoteForBookmarks) {
             let backupState: string | null = state.status.backupState ?? null;
-            if (runOpts?.forceMirror) {
+            const retryFailedMirror = Boolean(backupState && /failed/i.test(backupState));
+            if (runOpts?.forceMirror || retryFailedMirror) {
               const mirrored = await transport.mirrorSecondary(nextState, remote.text, state.lastGeneration);
               if (mirrored !== null) backupState = mirrored;
             }
@@ -688,7 +699,6 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
               return { ok: false, code: 'error', message: inspected.error, wallpaperNote };
             }
             outboundBookmarks = inspected.bookmarks;
-            if (outboundBookmarks) lastSeenRemoteBookmarks = outboundBookmarks;
           }
           if (!isSameAsLast || forceReadRemoteForBookmarks) {
             const effectiveBmMode: FirstSyncMode | undefined =
@@ -738,7 +748,6 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
               adoptedBookmarkIds = applied.adoptedBookmarkIds;
             } else if (!bmPrep.active && applied.remoteBookmarks) {
               outboundBookmarks = applied.remoteBookmarks;
-              lastSeenRemoteBookmarks = applied.remoteBookmarks;
             }
             if (adoptedWallpaperBlob) {
               outboundWpPrep = {
@@ -839,7 +848,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
                 }
                 nextState.bookmarksInitialized = true;
               }
-              nextState.previousBase = state.base;
+              nextState.previousBase = nextPreviousBase(state, applied.generation);
               nextState.lastVaultSalt = key.vaultSalt;
               nextState.lastKdfIterations = key.iterations;
               transport.applyReadEtag?.(nextState, state, remote.etag);
@@ -983,6 +992,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       nextState.base = {
         ...(await computeBaseSnapshot(nextDoc, packed.generation, packed.orderKeys, outboundWpPrep.blobHash)),
         envelopeHash: envHash,
+        ...(packed.metaTombstones.length > 0 ? { metaTombstones: packed.metaTombstones } : {}),
       };
       if (bmPrep.active && outboundBookmarks) {
         await attachBookmarksToBase(nextState.base, outboundBookmarks);
@@ -1072,6 +1082,12 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       const bmPrep = await prepareBookmarksForRun(state, now);
       // Reconcile current local order keys before packing manual export.
       const currentKeys = reconcileOrderKeys(doc, state.base?.orderKeys);
+      const docDirty = await hasLocalChangesSinceBase(doc, state.base, currentKeys, {
+        blobHash: wpPrep.blobHash,
+        oversized: wpPrep.oversized,
+      });
+      const bmDirty = bmPrep.active ? await hasLocalBookmarkChanges(bmPrep.snap.payload, state.base) : false;
+      const keepSameGen = state.lastGeneration > 0 && state.base !== null && !docDirty && !bmDirty;
       const packed = await packSyncEnvelope(
         doc,
         state,
@@ -1080,12 +1096,14 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         undefined,
         wpPrep,
         bmPrep.active ? bmPrep.snap.payload : undefined,
+        keepSameGen ? { generationOverride: state.lastGeneration } : undefined,
       );
       if (bmPrep.active) await commitLocalBookmarksMapOnly(bmPrep);
       const envHash = await sha256Hex(packed.envelopeText.trim());
       const baseSnap = {
         ...(await computeBaseSnapshot(doc, packed.generation, packed.orderKeys, wpPrep.blobHash)),
         envelopeHash: envHash,
+        ...(packed.metaTombstones.length > 0 ? { metaTombstones: packed.metaTombstones } : {}),
       };
       if (bmPrep.active) await attachBookmarksToBase(baseSnap, bmPrep.snap.payload);
       const nextState: SyncState = {
@@ -1246,7 +1264,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       const nextState: SyncState = {
         ...state,
         bookmarksInitialized: bmPrep.active ? true : state.bookmarksInitialized,
-        previousBase: state.base,
+        previousBase: nextPreviousBase(state, applied.generation),
         lastGeneration: Math.max(state.lastGeneration, applied.generation),
         lastEnvelopeHash: check.hash,
         knownAncestors: applied.nextState.knownAncestors,
@@ -1319,13 +1337,13 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         if (!put.ok) return { ok: false, message: put.error };
         return { ok: true, etag: put.etag };
       },
-      mirrorSecondary: async (nextState, envelopeText) => {
+      mirrorSecondary: async (nextState, envelopeText, generation) => {
         if (!nextState.fileEnabled) return null;
-        const mirrored = await mirrorToFile(envelopeText);
+        const mirrored = await mirrorToFile(envelopeText, generation);
         return mirrored.ok ? `Backup mirror: ${mirrored.detail}.` : `Backup mirror failed: ${mirrored.detail}`;
       },
-      applyReadEtag: (nextState, state, etag) => {
-        nextState.lastEtag = etag ?? state.lastEtag;
+      applyReadEtag: (nextState, _state, etag) => {
+        nextState.lastEtag = etag ?? null;
       },
       applyWriteEtag: (nextState, etag) => {
         nextState.lastEtag = etag ?? null;
@@ -1371,16 +1389,22 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       if (useWebDavPrimary) {
         activeDavCfg = await getWebDavConfig();
         if (!activeDavCfg) return { ok: false, code: 'error', message: 'WebDAV is not configured.' };
-        if (!bmPrep.active && !lastSeenRemoteBookmarks && prevKey) {
-          const got = await webdavGet(activeDavCfg, fetchImpl);
-          if (!got.ok) {
-            return {
-              ok: false,
-              code: 'error',
-              message: got.error || 'Could not read existing WebDAV sync file before changing passphrase. Passphrase was not changed.',
-            };
+        const got = await webdavGet(activeDavCfg, fetchImpl);
+        if (!got.ok) {
+          return {
+            ok: false,
+            code: 'error',
+            message: got.error || 'Could not read existing WebDAV sync file before changing passphrase. Passphrase was not changed.',
+          };
+        }
+        if (!got.empty) {
+          if (state.lastEtag === null && state.lastEnvelopeHash !== null) {
+            const curHash = await sha256Hex(got.text.trim());
+            if (curHash !== state.lastEnvelopeHash) {
+              return { ok: false, code: 'error', message: 'The WebDAV sync file changed before passphrase update finished. Sync again first.' };
+            }
           }
-          if (!got.empty) existingRemoteText = got.text;
+          existingRemoteText = got.text;
         }
       } else if (useFilePrimary) {
         activeFileHandle = await getHandle();
@@ -1408,8 +1432,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         }
       }
 
-      let preservedBookmarks: SyncBookmarksPayload | undefined = bmPrep.active ? bmPrep.snap.payload : lastSeenRemoteBookmarks;
-      if (!bmPrep.active && !preservedBookmarks && existingRemoteText && (prevKey || newKey)) {
+      let preservedBookmarks: SyncBookmarksPayload | undefined = bmPrep.active ? bmPrep.snap.payload : undefined;
+      if (!bmPrep.active && existingRemoteText && (prevKey || newKey)) {
         const shape = parseEnvelopeShape(existingRemoteText);
         const decryptKey =
           shape.ok && shape.envelope.kdf.vaultSalt === newKey.vaultSalt
@@ -1425,7 +1449,6 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         }
         if (inspected.bookmarks) {
           preservedBookmarks = inspected.bookmarks;
-          lastSeenRemoteBookmarks = inspected.bookmarks;
         }
       }
 
@@ -1453,7 +1476,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         nextEtag = put.etag;
         wrotePrimary = true;
         if (state.fileEnabled) {
-          const mirrored = await mirrorToFile(packed.envelopeText);
+          const mirrored = await mirrorToFile(packed.envelopeText, packed.generation);
           if (mirrored.ok) {
             backupState = `Backup mirror: ${mirrored.detail}.`;
           } else {
@@ -1485,6 +1508,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         const nextBase = {
           ...(await computeBaseSnapshot(doc, packed.generation, packed.orderKeys, wpPrep.blobHash)),
           envelopeHash: envHash,
+          ...(packed.metaTombstones.length > 0 ? { metaTombstones: packed.metaTombstones } : {}),
         };
         if (bmPrep.active) {
           await commitLocalBookmarksMapOnly(bmPrep);
@@ -1529,6 +1553,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     }
   });
 
+  const resetSessionCaches = () => {
+    pendingUndo = null;
+  };
+
   return {
     runFileSync,
     runWebDavSync,
@@ -1539,6 +1567,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     canUndo,
     lastUndoKind,
     clearPendingUndo,
+    resetSessionCaches,
     undoLastMerge,
     scheduleAutoSync,
     cancelScheduledSync,

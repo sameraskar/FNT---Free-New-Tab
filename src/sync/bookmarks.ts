@@ -161,6 +161,14 @@ export async function saveLocalBookmarksMap(map: LocalBookmarksMap): Promise<voi
   memBookmarkMaps.set(SYNC_BOOKMARKS_MAP_KEY, structuredClone(clean));
 }
 
+export async function clearLocalBookmarksMap(): Promise<void> {
+  memBookmarkMaps.delete(SYNC_BOOKMARKS_MAP_KEY);
+  const st = getExtLocalStorage();
+  if (st) {
+    try { await st.remove(SYNC_BOOKMARKS_MAP_KEY); } catch { /* ignore */ }
+  }
+}
+
 interface DiscoveredRoots {
   canonicalToBrowser: Map<SyncBookmarkRootId, string>;
   browserToCanonical: Map<string, SyncBookmarkRootId>;
@@ -405,7 +413,16 @@ export async function readLocalBookmarks(
         const fallbackTs = typeof node.dateAdded === 'number' && Number.isFinite(node.dateAdded) && node.dateAdded > 0
           ? node.dateAdded
           : now;
-        const updatedAt = match ? (changed ? now : match.updatedAt) : fallbackTs;
+        const readdedNewer = Boolean(
+          !existing &&
+          match &&
+          typeof node.dateAdded === 'number' &&
+          Number.isFinite(node.dateAdded) &&
+          node.dateAdded > match.updatedAt,
+        );
+        const updatedAt = match
+          ? (changed ? now : (readdedNewer ? fallbackTs : match.updatedAt))
+          : fallbackTs;
 
         items.push({
           id: syncedId,
@@ -999,29 +1016,41 @@ export async function mergeBookmarkTrees(
     for (const item of effectiveLocal.items) parentLookup.set(item.id, item.parentId);
     for (const item of outItems) parentLookup.set(item.id, item.parentId);
 
-    const survivingById = new Set(outItems.map((x) => x.id));
+    const outById = new Map(outItems.map((x) => [x.id, x]));
     const cascadedIds = new Set<string>();
-    const ancestorDeletedAt = (item: SyncBookmarkItem): number | null => {
-      let cur = item.parentId;
-      const seen = new Set<string>([item.id]);
-      let maxDel: number | null = null;
-      while (!CANONICAL_ROOTS.has(cur) && !seen.has(cur)) {
-        seen.add(cur);
-        const ts = deletedFolderTs.get(cur);
-        if (ts !== undefined && !survivingById.has(cur)) {
-          if (maxDel === null || ts > maxDel) maxDel = ts;
+    const deleteTsMemo = new Map<string, number | null>();
+    const effectiveDeleteTs = (id: string, visiting: Set<string>): number | null => {
+      if (CANONICAL_ROOTS.has(id)) return null;
+      if (deleteTsMemo.has(id)) return deleteTsMemo.get(id)!;
+      if (visiting.has(id)) return null;
+      visiting.add(id);
+
+      const live = outById.get(id);
+      if (!live) {
+        const directDel = deletedFolderTs.get(id) ?? null;
+        if (directDel !== null) {
+          deleteTsMemo.set(id, directDel);
+          return directDel;
         }
-        const nextParent = parentLookup.get(cur);
-        if (!nextParent) break;
-        cur = nextParent;
+        const p = parentLookup.get(id);
+        const inherited = p ? effectiveDeleteTs(p, visiting) : null;
+        deleteTsMemo.set(id, inherited);
+        return inherited;
       }
-      return maxDel;
+      const parentDel = effectiveDeleteTs(live.parentId, visiting);
+      if (parentDel !== null && parentDel >= live.updatedAt) {
+        deleteTsMemo.set(id, parentDel);
+        return parentDel;
+      }
+      // Surviving concurrently edited folder stops cascade for its descendants.
+      deleteTsMemo.set(id, null);
+      return null;
     };
 
     for (let i = outItems.length - 1; i >= 0; i -= 1) {
       const item = outItems[i];
-      const delTs = ancestorDeletedAt(item);
-      if (delTs !== null && delTs >= item.updatedAt) {
+      const delTs = effectiveDeleteTs(item.id, new Set());
+      if (delTs !== null) {
         outItems.splice(i, 1);
         delete outOrder[item.id];
         cascadedIds.add(item.id);
@@ -1255,9 +1284,27 @@ export async function applyBookmarksToBrowser(
       for (const ch of node.children) markRemovedSubtree(ch.id);
     }
   };
+  const folderHasUnsyncedBookmark = (id: string): boolean => {
+    const node = liveById.get(id);
+    if (!node?.children) return false;
+    for (const ch of node.children) {
+      if (removedIds.has(ch.id)) continue;
+      if (typeof ch.url === 'string') {
+        if (!sanitizeUrl(ch.url)) return true;
+      } else if (ch.type !== 'separator' && folderHasUnsyncedBookmark(ch.id)) {
+        return true;
+      }
+    }
+    return false;
+  };
   try {
     for (const rem of candidateRemovals) {
       if (removedIds.has(rem.browserId)) continue;
+      if (rem.kind === 'folder' && folderHasUnsyncedBookmark(rem.browserId)) {
+        // Keep folder intact when it holds non-http(s) bookmarks (e.g. bookmarklets);
+        // its synced http(s) children were already removed individually above.
+        continue;
+      }
       try {
         if (rem.kind === 'folder') await bookmarksApi.removeTree(rem.browserId);
         else await bookmarksApi.remove(rem.browserId);

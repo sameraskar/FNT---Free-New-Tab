@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Wallpaper sync across browsers: solid colours, gradients, presets, blur, tint, and uploaded images up to 1.5 MB sync inside the encrypted sync file. Larger uploaded images stay local with a clear note in Settings.
 - Optional encrypted bookmarks sync (off by default): turning on **Also sync bookmarks** requests the existing optional `bookmarks` permission only then and syncs bookmark folders, titles, `http`/`https` URLs, order, and deletions inside the same AES-256-GCM encrypted sync file without creating duplicates. Turning it off stops sync immediately and deletes nothing.
 - Rows slider in Settings > Grid so page density can be adjusted directly alongside Columns and Row gap.
+- Resting icon shadow toggle in Settings > Appearance (default on), tuned separately for dark and light themes and layered cleanly with hover glow.
 
 ### Changed
 

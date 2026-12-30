@@ -110,7 +110,8 @@ export function safeJsonParse(
 
   let protoKeysStripped = 0;
   try {
-    const parsed: unknown = JSON.parse(raw, function (key, value) {
+    const cleanRaw = raw.replace(/^\uFEFF/, '');
+    const parsed: unknown = JSON.parse(cleanRaw, function (key, value) {
       if (DANGEROUS_KEYS.has(key)) {
         protoKeysStripped += 1;
         return undefined;
@@ -479,11 +480,13 @@ export function parseCsvDials(raw: string): ParseImportResult {
   let startRow = 1;
 
   if (urlIdx === -1) {
-    // Headerless CSV: infer URL column from first row.
+    // Headerless CSV: infer URL column from first row without colliding folderIdx with urlIdx.
     urlIdx = rows[0].findIndex((c) => /^https?:\/\//i.test(c));
     if (urlIdx === -1) urlIdx = 0;
     titleIdx = rows[0].length >= 2 ? (urlIdx === 0 ? 1 : 0) : -1;
-    folderIdx = rows[0].length >= 3 ? 2 : -1;
+    folderIdx = rows[0].length >= 3
+      ? ([0, 1, 2].find((idx) => idx !== urlIdx && idx !== titleIdx) ?? -1)
+      : -1;
     iconIdx = -1;
     startRow = 0;
   }
@@ -719,6 +722,12 @@ export async function commitImport(
   const preview = previewImport(parsed, base, mode);
 
   if (mode === 'replace') {
+    for (const oldDial of doc.dials) {
+      doc.tombstones.push({ id: oldDial.id, kind: 'dial', deletedAt: now });
+    }
+    for (const oldFolder of doc.folders) {
+      doc.tombstones.push({ id: oldFolder.id, kind: 'folder', deletedAt: now });
+    }
     doc.dials = [];
     doc.folders = [];
   }
@@ -766,7 +775,7 @@ export async function commitImport(
       iconType: cappedIcon ? 'upload' : 'favicon',
       iconData: cappedIcon,
       iconSource: cappedIcon ? 'backup' : undefined,
-      color: letterColor(item.title),
+      color: item.color ? sanitizeColor(item.color, letterColor(item.title)) : letterColor(item.title),
       createdAt: now,
       updatedAt: now,
     };

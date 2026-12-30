@@ -1,5 +1,5 @@
 import type { Dial, Doc, Folder } from './types';
-import { createStorage, DocStore, SaveBlockedError, SaveConflictError, StorageWriteError, type SanitizeNotice, type SaveOptions } from './data/store';
+import { createStorage, DocStore, SaveBlockedError, StorageWriteError, type SanitizeNotice, type SaveOptions } from './data/store';
 import { DEFAULT_GLOW_COLOR, createDefaultDoc } from './data/defaults';
 import {
   addFolder,
@@ -34,16 +34,45 @@ import {
 import { createSearch } from './ui/search';
 import { clearSkeleton, faviconHints, openDialEditor, primeFaviconHints, refreshDialTiles, renderGrid, renderSkeleton, dialTile } from './ui/grid';
 import type { RailHandle } from './ui/panels';
-import { applyWallpaper, compressImage, computeAverageColor, iconThumbFrom, resizeIconDataUrl, revokeWallpaperUrl, selectRotatedWallpaperKey } from './ui/wallpaper';
+import { applyWallpaper, compressImage, computeAverageColor, iconThumbFrom, resizeIconDataUrl, revokeAllWallpaperUrls, revokeWallpaperUrl, selectRotatedWallpaperKey } from './ui/wallpaper';
 import { MAX_ICON_DATA_URL_CHARS, enforceIconCap } from './data/icon-cap';
 import { resolveTheme } from './data/theme';
-import { downloadText, notifyBackground, openUrl } from './platform/index';
+import { downloadText, extensionApi, notifyBackground, openUrl } from './platform/index';
 import { closeAllDialogs, confirmDialog, el, icon, isDialogOpen, isOverlayOpen, openDialog, showUndoToast } from './ui/dom';
 
 type SyncCoordinator = ReturnType<typeof import('./sync/coordinator').createSyncCoordinator>;
 type ShortcutsModule = typeof import('./ui/shortcuts');
 let syncCoordinator: SyncCoordinator | null = null;
 let syncCoordinatorPromise: Promise<SyncCoordinator> | null = null;
+
+async function hasSyncEnabledInStorage(): Promise<boolean> {
+  try {
+    const st = extensionApi('storage')?.storage?.local;
+    if (!st?.get) return false;
+    const got = await st.get('sync.state.v1');
+    const raw = got?.['sync.state.v1'] as { fileEnabled?: unknown; webdavEnabled?: unknown } | undefined;
+    return Boolean(raw && (raw.fileEnabled === true || raw.webdavEnabled === true));
+  } catch {
+    return false;
+  }
+}
+
+function notifySyncOfLocalMutation(): void {
+  if (syncCoordinator) {
+    syncCoordinator.clearPendingUndo();
+    syncCoordinator.scheduleAutoSync();
+    return;
+  }
+  void hasSyncEnabledInStorage()
+    .then((enabled) => {
+      if (!enabled) return;
+      return ensureSyncCoordinator().then((c) => {
+        c.clearPendingUndo();
+        c.scheduleAutoSync();
+      });
+    })
+    .catch(() => undefined);
+}
 
 function ensureSyncCoordinator(): Promise<SyncCoordinator> {
   if (syncCoordinator) return Promise.resolve(syncCoordinator);
@@ -156,18 +185,7 @@ function mutate(fn: (doc: Doc) => void, message?: string, options?: SaveOptions)
     .then(() => store.save(fn, options))
     .then(() => {
       rerender();
-      // Ensure mutations made before afterPaint finishes still schedule auto-sync.
-      if (syncCoordinator) {
-        syncCoordinator.clearPendingUndo();
-        syncCoordinator.scheduleAutoSync();
-      } else {
-        void ensureSyncCoordinator()
-          .then((c) => {
-            c.clearPendingUndo();
-            c.scheduleAutoSync();
-          })
-          .catch(() => undefined);
-      }
+      notifySyncOfLocalMutation();
       if (message) void import('./ui/dom').then(({ toast }) => toast(message));
     })
     .catch((err) => {
@@ -178,9 +196,8 @@ function mutate(fn: (doc: Doc) => void, message?: string, options?: SaveOptions)
         // The authoritative read has not succeeded, so this change was refused
         // rather than queued. Say so plainly instead of failing silently.
         void import('./ui/dom').then(({ toast }) => toast(err.reason));
-      } else if (err instanceof SaveConflictError) {
-        void import('./ui/dom').then(({ showConflictError }) => showConflictError());
       }
+      // SaveConflictError already notifies via store's onExternalUpdate('conflict').
       throw err;
     });
 }
@@ -240,7 +257,9 @@ const gridCtx = {
   openFolder: (folder: Folder) => openFolderOverlay(folder),
 };
 
+let closeActiveFolderOverlay: (() => void) | null = null;
 function openFolderOverlay(folder: Folder): void {
+  closeActiveFolderOverlay?.();
   const folderId = folder.id;
   const scrim = el('div', { class: 'folder-panel', role: 'dialog', 'aria-modal': 'true' });
   const sheet = el('div', { class: 'folder-sheet' });
@@ -267,6 +286,7 @@ function openFolderOverlay(folder: Folder): void {
   const unsubscribe = store.subscribe(() => draw());
 
   const close = () => {
+    closeActiveFolderOverlay = null;
     closeMenu();
     unsubscribe();
     document.removeEventListener('keydown', onKey);
@@ -471,6 +491,9 @@ function openFolderOverlay(folder: Folder): void {
     else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
   };
   document.addEventListener('keydown', onKey);
+  closeActiveFolderOverlay = () => {
+    close();
+  };
   scrim.addEventListener('click', (e) => {
     if (e.target === scrim) close();
     else if (menu && !menu.contains(e.target as Node)) closeMenu();
@@ -569,6 +592,7 @@ function openSettingsPanel(): void {
         rerender();
         return false;
       }
+      notifySyncOfLocalMutation();
       rerender();
       return true;
     },
@@ -585,6 +609,8 @@ function openSettingsPanel(): void {
         rerender();
         return false;
       }
+      revokeAllWallpaperUrls();
+      notifySyncOfLocalMutation();
       wireInteractiveShell();
       rerender();
       return true;
@@ -598,6 +624,8 @@ function openSettingsPanel(): void {
         rerender();
         return false;
       }
+      revokeAllWallpaperUrls();
+      notifySyncOfLocalMutation();
       rerender();
       return true;
     },
@@ -618,14 +646,19 @@ function openSettingsPanel(): void {
       }
       const key = `wallpaper-${Date.now()}`;
       await adapter.putBlob(key, blob);
+      const evictedKeys: string[] = [];
       try {
         // Through mutate, so a paused or failed save reports itself the way
         // every other change does, and a pick made before the authoritative
         // load resolves waits for it instead of writing over it.
         await mutate((d) => {
           const wp = d.settings.wallpaper;
-          const pool = [...new Set([...(wp.storedKeys ?? []), key])].slice(-12);
+          const allKeys = [...new Set([...(wp.storedKeys ?? []), key])];
+          const pool = allKeys.slice(-12);
           const poolSet = new Set(pool);
+          for (const k of allKeys) {
+            if (!poolSet.has(k)) evictedKeys.push(k);
+          }
           const prevAvg = wp.storedAvgColors ?? null;
           const avgMap: Record<string, string> = Object.create(null);
           if (prevAvg) {
@@ -651,6 +684,7 @@ function openSettingsPanel(): void {
         rerender();
         throw err;
       }
+      for (const evicted of evictedKeys) revokeWallpaperUrl(evicted);
       rerender();
       return key;
     },
@@ -721,6 +755,7 @@ async function reclaimWallpaperBlobs(): Promise<void> {
   }
   for (const key of reclaimableWallpaperKeys(keys, inUse, Date.now())) {
     try {
+      revokeWallpaperUrl(key);
       await adapter.deleteBlob(key);
     } catch {
       // A blob that cannot be removed now is tried again on the next start.
@@ -992,7 +1027,7 @@ function reportLoadNotice(notice: SanitizeNotice): void {
     // Only once the original is kept: store the cleaned document so the next
     // boot does not remove and report the same values again.
     try {
-      await store.save(() => undefined);
+      await store.save(() => undefined, { acceptNoChange: true });
     } catch (err) {
       bootLog(`cleaned document not saved after load: ${(err as Error).message}`);
     }
@@ -1046,6 +1081,8 @@ async function startFresh(): Promise<void> {
     return;
   }
   clearBootSnapshot();
+  revokeAllWallpaperUrls();
+  void notifyBackground('todos:changed');
   await boot();
 }
 
@@ -1053,6 +1090,8 @@ export async function boot(): Promise<void> {
   // A retry replaces the previous store; release its storage subscription so
   // one external write never reaches two stores.
   startBootTiming();
+  stopRotationTimer();
+  closeActiveFolderOverlay?.();
   store?.dispose();
   closeAllDialogs();
   rail = null;
@@ -1198,7 +1237,12 @@ export async function boot(): Promise<void> {
     void migrateIconThumbs();
     void reclaimWallpaperBlobs();
     wireInteractiveShell();
-    void ensureSyncCoordinator().catch(() => undefined);
+    void hasSyncEnabledInStorage()
+      .then((enabled) => {
+        if (enabled) return ensureSyncCoordinator();
+        return undefined;
+      })
+      .catch(() => undefined);
 
     recordBootTimings(outcome);
     finalizeBootTiming(outcome.fromSnapshot ? 'warm' : 'cold', outcome.fullLoadMs);
@@ -1212,6 +1256,15 @@ export async function boot(): Promise<void> {
 }
 
 let rotationTimer: ReturnType<typeof setInterval> | null = null;
+let rotationTimerKey: string | null = null;
+function stopRotationTimer(): void {
+  if (rotationTimer !== null) {
+    clearInterval(rotationTimer);
+    rotationTimer = null;
+  }
+  rotationTimerKey = null;
+}
+
 function checkWallpaperRotation(): void {
   const wp = store?.get().settings.wallpaper;
   if (!wp) return;
@@ -1227,12 +1280,17 @@ function checkWallpaperRotation(): void {
 }
 
 function startRotationTimer(): void {
-  if (rotationTimer !== null) {
-    clearInterval(rotationTimer);
-    rotationTimer = null;
-  }
   const wp = store?.get().settings.wallpaper;
-  if ((wp?.rotateIntervalMinutes ?? 0) <= 0 || (wp?.storedKeys?.length ?? 0) < 2) return;
+  const mins = wp?.rotateIntervalMinutes ?? 0;
+  const poolLen = wp?.storedKeys?.length ?? 0;
+  if (mins <= 0 || poolLen < 2) {
+    stopRotationTimer();
+    return;
+  }
+  const key = `${mins}:${poolLen}`;
+  if (rotationTimer !== null && rotationTimerKey === key) return;
+  stopRotationTimer();
+  rotationTimerKey = key;
   rotationTimer = setInterval(checkWallpaperRotation, 60_000);
   (rotationTimer as unknown as { unref?: () => void }).unref?.();
 }

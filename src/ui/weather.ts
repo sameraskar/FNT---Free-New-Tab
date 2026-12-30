@@ -61,9 +61,12 @@ function mountWeatherView(
   ctx: { getDoc: () => Doc; mutate: (fn: (doc: Doc) => void, msg?: string) => Promise<void> },
 ): void {
   let selectedId: string | null = ctx.getDoc().weatherCities[0]?.id ?? null;
+  const viewRoot = el('div', { class: 'weather-view' });
+  body.replaceChildren(viewRoot);
 
   const draw = async () => {
-    body.replaceChildren();
+    if (!viewRoot.isConnected) return;
+    viewRoot.replaceChildren();
     const doc = ctx.getDoc();
     const cities = doc.weatherCities;
 
@@ -81,6 +84,7 @@ function mountWeatherView(
         const res = await fetchWithTimeout(`${GEO_URL}?name=${encodeURIComponent(q)}&count=6&language=en&format=json`);
         if (!res.ok) throw new Error(`Weather service answered ${res.status}`);
         const data = await res.json();
+        if (!viewRoot.isConnected) return;
         results.replaceChildren();
         const list = (data.results ?? []) as Array<{ id: number; name: string; country?: string; admin1?: string; latitude: number; longitude: number }>;
         if (list.length === 0) {
@@ -100,8 +104,10 @@ function mountWeatherView(
                   longitude: place.longitude,
                 };
                 await ctx.mutate((d) => {
+                  d.tombstones = d.tombstones.filter((t) => !(t.kind === 'weatherCity' && t.id === city.id));
                   if (!d.weatherCities.some((c) => c.id === city.id)) d.weatherCities.push(city);
                 }, `${place.name} added`);
+                if (!viewRoot.isConnected) return;
                 selectedId = city.id;
                 search.value = '';
                 results.replaceChildren();
@@ -111,6 +117,7 @@ function mountWeatherView(
           );
         }
       } catch (err) {
+        if (!viewRoot.isConnected) return;
         results.replaceChildren(
           el('div', { class: 'permission-gate', role: 'alert' },
             el('p', { text: `Could not search for a city: ${(err as Error).message}` }),
@@ -119,10 +126,10 @@ function mountWeatherView(
       }
     });
 
-    body.append(form, results);
+    viewRoot.append(form, results);
 
     if (cities.length === 0) {
-      body.append(
+      viewRoot.append(
         el('p', { class: 'panel-empty', text: 'Search for a city above for current conditions and a 5-day forecast.' }),
         el('p', { class: 'row-sub', text: 'Forecast data from Open-Meteo.' }),
       );
@@ -151,27 +158,31 @@ function mountWeatherView(
           const idx = cities.findIndex((c) => c.id === selectedId);
           const removed = idx >= 0 ? structuredClone(cities[idx]) : null;
           const removedId = selectedId;
-          await ctx.mutate((d) => { d.weatherCities = d.weatherCities.filter((c) => c.id !== removedId); });
+          await ctx.mutate((d) => {
+            d.weatherCities = d.weatherCities.filter((c) => c.id !== removedId);
+            d.tombstones.push({ id: removedId, kind: 'weatherCity', deletedAt: Date.now() });
+          });
           selectedId = ctx.getDoc().weatherCities[0]?.id ?? null;
-          await draw();
+          if (viewRoot.isConnected) await draw();
           if (removed) {
             showUndoToast('City removed', async () => {
               await ctx.mutate((d) => {
+                d.tombstones = d.tombstones.filter((t) => !(t.kind === 'weatherCity' && t.id === removed.id));
                 if (d.weatherCities.some((c) => c.id === removed.id)) return;
                 const at = Math.max(0, Math.min(idx, d.weatherCities.length));
                 d.weatherCities.splice(at, 0, structuredClone(removed));
               });
               selectedId = removed.id;
-              await draw();
+              if (viewRoot.isConnected) await draw();
             });
           }
         },
       }, icon('trash')),
     );
-    body.append(chips);
+    viewRoot.append(chips);
 
     const output = el('div', {});
-    body.append(output, el('p', { class: 'row-sub', style: 'margin-top:14px', text: 'Forecast data from Open-Meteo.' }));
+    viewRoot.append(output, el('p', { class: 'row-sub', style: 'margin-top:14px', text: 'Forecast data from Open-Meteo.' }));
     const activeCity = cities.find((c) => c.id === selectedId) ?? cities[0];
     if (!activeCity) return;
     void renderForecast(activeCity, output, ctx.getDoc().settings.temperatureUnit, () => void draw());
@@ -247,11 +258,14 @@ async function renderForecast(
     const windParam = unit === 'f' ? '&wind_speed_unit=mph' : '&wind_speed_unit=kmh';
     const url = `${FORECAST_URL}?latitude=${city.latitude}&longitude=${city.longitude}&current=temperature_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=5&timezone=auto&temperature_unit=${unit === 'c' ? 'celsius' : 'fahrenheit'}${windParam}`;
     const res = await fetchWithTimeout(url);
+    if (!container.isConnected) return;
     if (!res.ok) throw new Error(`Open-Meteo answered ${res.status}`);
     const data = await res.json();
+    if (!container.isConnected) return;
     writeCache(city.id, unit, data);
     paint(data, false);
   } catch (err) {
+    if (!container.isConnected) return;
     if (cached) {
       paint(cached.data, true);
       toast('Offline. Showing cached weather');

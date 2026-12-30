@@ -114,12 +114,13 @@ export function resequence(doc: Doc, folderId: string | null): void {
 export function moveDial(doc: Doc, dialId: string, targetFolderId: string | null, beforeDialId: string | null): void {
   const dial = doc.dials.find((d) => d.id === dialId);
   if (!dial) return;
+  const resolvedFolder = targetFolderId && doc.folders.some((f) => f.id === targetFolderId) ? targetFolderId : null;
   const now = Date.now();
   const from = dial.folderId;
-  dial.folderId = targetFolderId;
+  dial.folderId = resolvedFolder;
   dial.updatedAt = now;
   resequence(doc, from);
-  const list = dialsIn(doc, targetFolderId).filter((d) => d.id !== dialId);
+  const list = dialsIn(doc, resolvedFolder).filter((d) => d.id !== dialId);
   const index = beforeDialId ? list.findIndex((d) => d.id === beforeDialId) : -1;
   if (index >= 0) list.splice(index, 0, dial);
   else list.push(dial);

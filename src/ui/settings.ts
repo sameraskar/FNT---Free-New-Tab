@@ -116,7 +116,7 @@ export function openSettings(ctx: SettingsCtx): void {
         ctx.rerenderAll();
       }, 'Applies to both icon-only and boxed dials.'),
       el('div', { class: 'setting-row' },
-        el('div', {}, el('div', { text: 'Icons' }), el('div', { class: 'hint', text: 'Re-check site icons for dials currently showing a letter tile.' })),
+        el('div', {}, el('div', { text: 'Icons' }), el('div', { class: 'hint', text: 'Re-download backup icons and re-check site icons for your dials.' })),
         el('button', {
           class: 'btn',
           type: 'button',
@@ -769,6 +769,7 @@ function searchSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
           onclick: async () => {
             await ctx.mutate((d) => {
               d.settings.customEngines = d.settings.customEngines.filter((e) => e.id !== engine.id);
+              d.tombstones.push({ id: engine.id, kind: 'customEngine', deletedAt: Date.now() });
               if (d.settings.searchEngineId === engine.id) d.settings.searchEngineId = 'google';
             }, 'Engine removed');
             ctx.rerenderAll();

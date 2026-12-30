@@ -114,13 +114,13 @@ export class SaveConflictError extends Error {
 function toStorageWriteError(err: unknown): StorageWriteError {
   if (err instanceof StorageWriteError) return err;
   const name = (err as { name?: string } | null | undefined)?.name;
-  if (name === 'QuotaExceededError') {
+  const message = err instanceof Error ? err.message : 'Could not save your change.';
+  if (name === 'QuotaExceededError' || /quota/i.test(message)) {
     return new StorageWriteError(
       'Storage is full. Free up space (for example, remove a wallpaper or large icons) and try again.',
       err,
     );
   }
-  const message = err instanceof Error ? err.message : 'Could not save your change.';
   return new StorageWriteError(message, err);
 }
 
@@ -250,6 +250,10 @@ function openDb(): Promise<IDBDatabase> {
       dbConnection = null;
       reject(req.error);
     };
+    req.onblocked = () => {
+      dbConnection = null;
+      reject(new Error('Storage database is blocked by another open tab.'));
+    };
   });
   const opened = dbConnection;
   return dbConnection;
@@ -259,9 +263,26 @@ async function blobTx<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) =
   const db = await openDb();
   return new Promise<T>((resolve, reject) => {
     const tx = db.transaction('blobs', mode);
+    let settled = false;
+    let reqResult: T;
+    const finish = (err?: unknown) => {
+      if (settled) return;
+      settled = true;
+      if (err !== undefined) reject(err);
+      else resolve(reqResult);
+    };
     const req = fn(tx.objectStore('blobs'));
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    const waitForCommit = mode === 'readwrite' && 'oncomplete' in tx;
+    req.onsuccess = () => {
+      reqResult = req.result;
+      if (!waitForCommit) finish();
+    };
+    req.onerror = () => finish(req.error ?? new Error('Storage request failed.'));
+    if (waitForCommit) {
+      tx.oncomplete = () => finish();
+      tx.onerror = () => finish(tx.error ?? new Error('Storage transaction failed.'));
+      tx.onabort = () => finish(tx.error ?? new Error('Storage transaction aborted.'));
+    }
   });
 }
 
@@ -791,7 +812,11 @@ export class DocStore {
       next.deviceId = this.doc.deviceId;
       next.revision = Math.max(this.doc.revision, storedRevision, next.revision ?? 0) + 1;
       next.schemaVersion = SCHEMA_VERSION;
-      next.updatedAt = new Date().toISOString();
+      const nowMs = Date.now();
+      const parsedTargetMs = typeof next.updatedAt === 'string' ? Date.parse(next.updatedAt) : NaN;
+      next.updatedAt = Number.isFinite(parsedTargetMs) && parsedTargetMs > nowMs
+        ? next.updatedAt
+        : new Date(nowMs).toISOString();
       next.writeNonce = nextWriteNonce();
       const beforeReplace = structuredClone(this.doc);
       try {

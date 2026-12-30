@@ -161,11 +161,16 @@ export function trapFocus(container: HTMLElement): () => void {
     if (n === document.activeElement) return true;
     if (n.closest('[hidden], [inert]')) return false;
     if (typeof getComputedStyle === 'function') {
-      const style = getComputedStyle(n);
-      if (style.display === 'none' || style.visibility === 'hidden') return false;
-      if (style.position === 'fixed') return true;
+      let cur: HTMLElement | null = n;
+      while (cur) {
+        const style = getComputedStyle(cur);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+        if (cur === container) break;
+        cur = cur.parentElement;
+      }
+      return true;
     }
-    return n.offsetParent !== null || typeof getComputedStyle === 'function';
+    return n.offsetParent !== null;
   };
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== 'Tab') return;
@@ -191,6 +196,18 @@ export function trapFocus(container: HTMLElement): () => void {
  * tear down the whole stack.
  */
 const dialogStacks = new WeakMap<Document, Array<{ close: () => void; root: HTMLElement }>>();
+const popoverClosers = new Set<() => void>();
+
+export function registerPopoverCloser(fn: () => void): () => void {
+  popoverClosers.add(fn);
+  return () => { popoverClosers.delete(fn); };
+}
+
+function closeRegisteredPopovers(): void {
+  for (const fn of [...popoverClosers]) {
+    try { fn(); } catch { /* ignore */ }
+  }
+}
 
 /** One stack per document: two pages in one process never share a dialog stack. */
 function dialogStack(): Array<{ close: () => void; root: HTMLElement }> {
@@ -209,6 +226,7 @@ function dialogStack(): Array<{ close: () => void; root: HTMLElement }> {
 }
 
 export function closeAllDialogs(): void {
+  closeRegisteredPopovers();
   const stack = dialogStacks.get(document);
   if (!stack) return;
   while (stack.length > 0) {
@@ -258,6 +276,7 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
   const close = () => {
     if (closed) return;
     closed = true;
+    closeRegisteredPopovers();
     const stack = dialogStacks.get(document);
     if (stack) {
       const stackIndex = stack.indexOf(entry);

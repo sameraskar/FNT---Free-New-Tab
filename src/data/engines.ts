@@ -71,5 +71,14 @@ export function buildSearchUrl(engine: SearchEngine, query: string): string {
 }
 
 export function validateTemplate(template: string): boolean {
-  return /^https:\/\/[^\s]+%s/.test(template.trim());
+  const trimmed = template.trim();
+  if (!/^https:\/\/[^\s]+%s/.test(trimmed)) return false;
+  try {
+    const sample = new URL(trimmed.replace(/%s/g, 'query-placeholder'));
+    if (sample.protocol !== 'https:') return false;
+    if (!sample.hostname || sample.hostname.includes('query-placeholder')) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }

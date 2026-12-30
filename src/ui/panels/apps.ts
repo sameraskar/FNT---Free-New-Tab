@@ -31,7 +31,7 @@ export async function renderAppsPanel(ctx: PanelRendererCtx): Promise<void> {
             try {
               await api.management.setEnabled(app.id, !prev);
               toast(`${app.name} ${prev ? 'disabled' : 'enabled'}`);
-              void renderAppsPanel(ctx);
+              ctx.rerender();
             } catch {
               btn.setAttribute('aria-checked', String(prev));
               toast('The browser refused that change');

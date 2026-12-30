@@ -7,7 +7,7 @@ async function refreshTodoBadge(): Promise<void> {
   try {
     const got = await api.storage.local.get('doc.v1');
     const doc = got?.['doc.v1'];
-    const open = Array.isArray(doc?.todos) ? doc.todos.filter((t: { done?: boolean }) => !t.done).length : 0;
+    const open = Array.isArray(doc?.todos) ? doc.todos.filter((t: { done?: boolean } | null) => t && !t.done).length : 0;
     if (api.action?.setBadgeText) {
       await api.action.setBadgeText({ text: open > 0 ? String(open) : '' });
       if (api.action.setBadgeBackgroundColor) {
@@ -17,6 +17,12 @@ async function refreshTodoBadge(): Promise<void> {
   } catch {
     /* storage unavailable */
   }
+}
+
+if (api?.storage?.onChanged) {
+  api.storage.onChanged.addListener((changes: Record<string, unknown>, area: string) => {
+    if (area === 'local' && 'doc.v1' in changes) void refreshTodoBadge();
+  });
 }
 
 if (api?.runtime?.onInstalled) {

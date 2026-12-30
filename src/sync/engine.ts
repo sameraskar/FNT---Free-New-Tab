@@ -50,6 +50,7 @@ export interface PackSyncResult {
   generation: number;
   orderKeys: SyncOrderKeys;
   ancestorHashes: string[];
+  metaTombstones: Array<{ id: string; kind: 'weatherCity' | 'customEngine'; deletedAt: number }>;
 }
 
 export async function packSyncEnvelope(
@@ -60,11 +61,52 @@ export async function packSyncEnvelope(
   extraAncestors?: ReadonlyArray<string | null | undefined>,
   wallpaperPrep?: LocalWallpaperPrep,
   bookmarksPayload?: SyncBookmarksPayload,
+  options?: { generationOverride?: number },
 ): Promise<PackSyncResult> {
-  const generation = Math.max(0, state.lastGeneration) + 1;
+  const generation =
+    typeof options?.generationOverride === 'number' && options.generationOverride >= 1
+      ? Math.floor(options.generationOverride)
+      : Math.max(0, state.lastGeneration) + 1;
   const resolvedOrderKeys = orderKeys ?? reconcileOrderKeys(doc, state.base?.orderKeys);
   const ancestorHashes = mergeAncestorHashes([state.lastEnvelopeHash], state.knownAncestors, extraAncestors);
-  const payload = await buildSyncPayload(doc, resolvedOrderKeys, ancestorHashes, wallpaperPrep, bookmarksPayload);
+  // Synthesize and carry forward tombstones for weather cities or custom engines
+  // deleted locally, so deletions survive >64 offline generations.
+  const nowMs = Date.now();
+  const docTs = Date.parse(doc.updatedAt || '');
+  const tombTs = Math.max(nowMs, Number.isFinite(docTs) ? docTs : 0);
+  const liveCityIds = new Set(doc.weatherCities.map((c) => c.id));
+  const liveEngineIds = new Set((doc.settings.customEngines ?? []).map((e) => e.id));
+  const metaMap = new Map<string, { id: string; kind: 'weatherCity' | 'customEngine'; deletedAt: number }>();
+  const addMeta = (t: { id: string; kind: 'weatherCity' | 'customEngine'; deletedAt: number }) => {
+    if (t.kind === 'weatherCity' && liveCityIds.has(t.id)) return;
+    if (t.kind === 'customEngine' && liveEngineIds.has(t.id)) return;
+    const key = `${t.kind}:${t.id}`;
+    const prev = metaMap.get(key);
+    if (!prev || t.deletedAt > prev.deletedAt) metaMap.set(key, t);
+  };
+  for (const t of state.base?.metaTombstones ?? []) addMeta(t);
+  for (const t of doc.tombstones ?? []) {
+    if (t.kind === 'weatherCity' || t.kind === 'customEngine') {
+      addMeta({ id: t.id, kind: t.kind, deletedAt: t.deletedAt });
+    }
+  }
+  if (state.base?.weatherCities) {
+    for (const id of Object.keys(state.base.weatherCities)) {
+      if (!liveCityIds.has(id)) addMeta({ id, kind: 'weatherCity', deletedAt: tombTs });
+    }
+  }
+  if (state.base?.customEngines) {
+    for (const id of Object.keys(state.base.customEngines)) {
+      if (!liveEngineIds.has(id)) addMeta({ id, kind: 'customEngine', deletedAt: tombTs });
+    }
+  }
+  const metaTombstones = [...metaMap.values()];
+  const existingTombKeys = new Set((doc.tombstones ?? []).map((t) => `${t.kind}:${t.id}`));
+  const extraTombs = metaTombstones.filter((t) => !existingTombKeys.has(`${t.kind}:${t.id}`));
+  const docForPayload = extraTombs.length > 0
+    ? { ...doc, tombstones: [...(doc.tombstones ?? []), ...extraTombs] }
+    : doc;
+  const payload = await buildSyncPayload(docForPayload, resolvedOrderKeys, ancestorHashes, wallpaperPrep, bookmarksPayload);
   const plaintext = canonicalStringify(payload);
   const envelope = await encryptSyncPayload(plaintext, keyMaterial, {
     generation,
@@ -75,7 +117,7 @@ export async function packSyncEnvelope(
     throw new Error('Encrypted sync envelope exceeds the 16 MB limit. Reduce large custom icons or wallpaper and try again.');
   }
   const envelopeHash = await sha256Hex(envelopeText.trim());
-  return { envelopeText, envelopeHash, generation, orderKeys: payload.orderKeys, ancestorHashes };
+  return { envelopeText, envelopeHash, generation, orderKeys: payload.orderKeys, ancestorHashes, metaTombstones };
 }
 
 export async function inspectRemoteBookmarks(
@@ -301,6 +343,8 @@ export async function applyRemoteEnvelope(
         remoteWallpaperBlob: hydrated.wallpaperBlob,
         localWallpaperBlobHash: options.localWallpaperPrep?.blobHash ?? null,
         localWallpaperOversized: options.localWallpaperPrep?.oversized ?? false,
+        hadPriorBase: Boolean(state.base && state.lastGeneration > 0),
+        priorBase: state.base,
       });
 
   const remoteBase: SyncBaseSnapshot = {

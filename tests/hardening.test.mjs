@@ -405,7 +405,7 @@ test('a save is verified against storage, and a write that lost the race is a co
 
 /* External storage listener lifecycle */
 
-test('C14: asking for external changes twice leaves a single subscription', () => {
+test('asking for external changes twice leaves a single subscription', () => {
   let subscriptions = 0;
   let unsubscribes = 0;
   const adapter = {
@@ -422,7 +422,7 @@ test('C14: asking for external changes twice leaves a single subscription', () =
 
 /* Firefox detection */
 
-test('C15: Firefox is recognised by getBrowserInfo, and never by the chrome shim', async () => {
+test('Firefox is recognised by getBrowserInfo, and never by the chrome shim', async () => {
   const { isFirefox } = await import('../.test-build/platform/index.js');
   const g = globalThis;
   const hadBrowser = 'browser' in g;
@@ -447,7 +447,7 @@ test('C15: Firefox is recognised by getBrowserInfo, and never by the chrome shim
 
 /* Optional top sites permission */
 
-test('C16: top sites and every panel reader stays in optional_permissions', async () => {
+test('top sites and every panel reader stays in optional_permissions', async () => {
   const { manifestFor } = await import('../scripts/build-lib.mjs');
   for (const target of ['chromium', 'firefox']) {
     const manifest = manifestFor(target);

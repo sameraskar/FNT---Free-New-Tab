@@ -1,5 +1,4 @@
 import type { Doc } from '../types';
-import { openImportFilePreview } from './import-preview';
 import { el, icon } from './dom';
 
 export const ONBOARDING_DISMISSED_KEY = 'fnt.onboardingDismissed';
@@ -72,9 +71,25 @@ export function mountOnboarding(host: HTMLElement, ctx: OnboardingCtx): HTMLElem
     const file = fileInput.files?.[0];
     fileInput.value = '';
     if (!file) return;
+    const { openImportFilePreview } = await import('./import-preview');
     await openImportFilePreview(file, {
       getDoc: ctx.getDoc,
-      replaceDoc: ctx.replaceDoc,
+      replaceDoc: async (nextDoc) => {
+        const nextWithDone: Doc = {
+          ...nextDoc,
+          settings: { ...nextDoc.settings, onboardingCompleted: true },
+        };
+        const ok = await ctx.replaceDoc(nextWithDone);
+        if (ok) {
+          try {
+            localStorage.setItem(ONBOARDING_DISMISSED_KEY, '1');
+          } catch {
+            /* ignore */
+          }
+          bar.remove();
+        }
+        return ok;
+      },
       rerenderAll: ctx.rerenderAll,
     });
   });
@@ -85,7 +100,7 @@ export function mountOnboarding(host: HTMLElement, ctx: OnboardingCtx): HTMLElem
     el('h2', { text: 'Welcome to Free New Tab' }),
     el('p', {
       class: 'hint',
-      text: 'Bring bookmarks, Bonjourr, CSV, JSON, or an Infinity New Tab backup from Settings.',
+      text: 'Bring bookmarks, Bonjourr, CSV, or JSON here, or restore an Infinity New Tab backup in Settings.',
     }),
   );
 

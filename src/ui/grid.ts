@@ -175,7 +175,7 @@ function swapInIcon(tile: HTMLElement, src: string, dial: Dial, mode: DialStyle,
   img.addEventListener(
     'error',
     () =>
-      void resolveDialIcon(dial.url).then((resolved) => {
+      void resolveDialIcon(dial.url, { skipFaviconIco: src === initialIconSrc(dial.url) }).then((resolved) => {
         faviconCache.set(dial.url, resolved);
         if (!tile.isConnected) return;
         if (resolved && resolved !== src) swapInIcon(tile, resolved, dial, mode, withGlow);
@@ -414,7 +414,8 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
                 created.iconThumb = thumb;
                 created.iconSource = iconData ? 'user' : undefined;
                 created.sourceIconUrl = undefined;
-                created.folderId = folderSelect.value || folderId;
+                const requestedFolder = folderSelect.value || folderId;
+                created.folderId = requestedFolder && d.folders.some((f) => f.id === requestedFolder) ? requestedFolder : null;
                 if (created.folderId) {
                   const max = Math.max(-1, ...d.dials.filter((x) => x.folderId === created.folderId).map((x) => x.position));
                   created.position = max + 1;
@@ -432,7 +433,8 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
                   target.iconSource = iconData ? 'user' : undefined;
                   target.sourceIconUrl = undefined;
                 }
-                const nextFolder = folderSelect.value || null;
+                const requestedFolder = folderSelect.value || null;
+                const nextFolder = requestedFolder && d.folders.some((f) => f.id === requestedFolder) ? requestedFolder : null;
                 if (target.folderId !== nextFolder) {
                   moveDial(d, target.id, nextFolder, null);
                 }
@@ -473,6 +475,8 @@ function bindContextMenuDoc(): void {
     if (!menu) return;
     if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
       closeContextMenus(true);
       return;
     }

@@ -40,7 +40,7 @@ const COLOR_KEYWORD = /^[a-z]{3,24}$/i;
  * `data:image/svg+xml,%3Csvg...` and `data:image/png;name=a%20b.png;base64,...`,
  * so the parameter part must accept percent-encoding as well.
  */
-const VALID_TOMBSTONE_KINDS = new Set<TombstoneKind>(['dial', 'folder', 'todo', 'note']);
+const VALID_TOMBSTONE_KINDS = new Set<TombstoneKind>(['dial', 'folder', 'todo', 'note', 'weatherCity', 'customEngine']);
 
 /** Only http and https survive: no javascript:, no file:, no protocol-relative. */
 export function sanitizeUrl(value: unknown): string | null {
@@ -123,8 +123,12 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
   if (Array.isArray(raw.customEngines)) {
     const builtinIds = new Set(BUILTIN_ENGINES.map((b) => b.id));
     const seenEngineIds = new Set<string>();
-    s.customEngines = raw.customEngines
-      .filter(isObj)
+    const validEngineObjects: Array<Record<string, unknown>> = [];
+    for (const entry of raw.customEngines) {
+      if (isObj(entry)) validEngineObjects.push(entry);
+      else counts.enginesDropped += 1;
+    }
+    s.customEngines = validEngineObjects
       .map((e) => {
         const color = sanitizeColor(e.color, '#4F8DF7');
         if (typeof e.color === 'string' && color !== e.color.trim()) counts.colorsSanitised += 1;
@@ -153,7 +157,11 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
     const w = raw.wallpaper;
     const color = sanitizeColor(w.color, '#121417');
     if (typeof w.color === 'string' && color !== w.color.trim()) counts.colorsSanitised += 1;
-    const avgColor = typeof w.avgColor === 'string' ? sanitizeColor(w.avgColor, color) : undefined;
+    let avgColor: string | undefined;
+    if (typeof w.avgColor === 'string') {
+      avgColor = sanitizeColor(w.avgColor, color);
+      if (avgColor !== w.avgColor.trim()) counts.colorsSanitised += 1;
+    }
     const storedKeys = Array.isArray(w.storedKeys)
       ? [...new Set(w.storedKeys.filter((k): k is string => typeof k === 'string' && k.length > 0))].slice(0, 12)
       : [];
@@ -161,7 +169,11 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
     const storedAvgColors: Record<string, string> = Object.create(null);
     if (isObj(w.storedAvgColors)) {
       for (const [k, v] of Object.entries(w.storedAvgColors)) {
-        if (storedKeySet.has(k) && typeof v === 'string') storedAvgColors[k] = sanitizeColor(v, color);
+        if (storedKeySet.has(k) && typeof v === 'string') {
+          const cleanV = sanitizeColor(v, color);
+          if (cleanV !== v.trim()) counts.colorsSanitised += 1;
+          storedAvgColors[k] = cleanV;
+        }
       }
     }
     const rotateIntervalMinutes =
@@ -230,7 +242,12 @@ export function validateDoc(raw: unknown, opts: { enforceIconCap?: boolean } = {
   const counts: SanitizeCounts = { ...EMPTY_SANITIZE_COUNTS };
   const seenDialIds = new Set<string>();
   const dials: Dial[] = [];
-  raw.dials.filter(isObj).forEach((d, i) => {
+  raw.dials.forEach((entry, i) => {
+    if (!isObj(entry)) {
+      counts.dialsDropped += 1;
+      return;
+    }
+    const d = entry;
     const url = sanitizeUrl(d.url);
     if (!url) {
       // A javascript:, file: or malformed URL never becomes an anchor: the dial

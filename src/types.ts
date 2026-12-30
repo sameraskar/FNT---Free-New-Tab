@@ -1,6 +1,6 @@
 export type IconType = 'favicon' | 'upload' | 'letter';
 
-export type TombstoneKind = 'dial' | 'folder' | 'todo' | 'note';
+export type TombstoneKind = 'dial' | 'folder' | 'todo' | 'note' | 'weatherCity' | 'customEngine';
 
 export interface Tombstone {
   id: string;

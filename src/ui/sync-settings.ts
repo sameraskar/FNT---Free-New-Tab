@@ -23,7 +23,7 @@ import { createSyncCoordinator } from '../sync/coordinator';
 import { decryptSyncEnvelope, deriveMasterKey, parseEnvelopeShape } from '../sync/crypto';
 import { previewRemoteEnvelope } from '../sync/engine';
 import { countDocContent, isUntouchedStarterDoc, shouldPromptFirstSyncChoice } from '../sync/merge';
-import { getDefaultBookmarksApi, loadLocalBookmarksMap, readLocalBookmarks } from '../sync/bookmarks';
+import { clearLocalBookmarksMap, getDefaultBookmarksApi, loadLocalBookmarksMap, readLocalBookmarks } from '../sync/bookmarks';
 import { decodeBase64 } from '../data/base64';
 import {
   SYNC_PBKDF2_ITERATIONS,
@@ -280,7 +280,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
 
     // Never offer Create when a passphrase already exists in state.
     const st = await loadSyncState();
-    if (st.lastGeneration > 0 && st.lastVaultSalt) {
+    if (st.lastVaultSalt) {
       // When rememberKey is off, storage.local keeps no verifier.
       // Require double-entry confirmation and offer optional verification against
       // an existing sync file so single-keystroke typos cannot slip into exports.
@@ -292,7 +292,11 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               requireConfirm: true,
               onVerifyFile: async (text, passphrase) => {
                 const dec = await decryptSyncEnvelope(text, { passphrase });
-                return dec.ok ? { ok: true, keyMaterial: dec.keyMaterial } : { ok: false, error: dec.error };
+                if (!dec.ok) return { ok: false, error: dec.error };
+                if (st.lastVaultSalt && dec.keyMaterial.vaultSalt !== st.lastVaultSalt) {
+                  return { ok: false, error: 'That sync file belongs to a different vault passphrase.' };
+                }
+                return { ok: true, keyMaterial: dec.keyMaterial };
               },
             },
       );
@@ -553,12 +557,14 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           onclick: async () => {
             try {
               ctx.cancelAutoSync?.();
+              coordinator.resetSessionCaches?.();
               await clearSyncFileHandle();
               const cur = await loadSyncState();
               await safeSaveState({
                 ...cur,
                 fileEnabled: false,
-                status: { ...cur.status, needsReconnect: false, result: 'File sync turned off.' },
+                primaryRoute: cur.webdavEnabled ? 'webdav' : cur.primaryRoute,
+                status: { ...cur.status, backupState: null, needsReconnect: false, result: 'File sync turned off.' },
               });
             } catch (err) {
               toast(reportErr(err, 'Could not turn off file sync.'));
@@ -1020,6 +1026,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                   try {
                     inlineDavError = '';
                     ctx.cancelAutoSync?.();
+                    coordinator.resetSessionCaches?.();
                     await clearWebDavConfig();
                     draftPassword = '';
                     const cur = await loadSyncState();
@@ -1084,6 +1091,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
         inlineSyncError = '';
         const cur = await loadSyncState();
         if (cur.bookmarksEnabled) {
+          await clearLocalBookmarksMap();
           const saved = await safeSaveState({
             ...cur,
             bookmarksEnabled: false,

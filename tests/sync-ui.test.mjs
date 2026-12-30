@@ -558,8 +558,8 @@ test('Change passphrase reloads post-sync WebDAV ETag/generation and rolls back 
   const { saveSyncState, loadSyncState, persistSyncKeyPreference, loadRememberedSyncKey } = await import('../.test-build/sync/state.js');
   const { saveSyncFileHandle, clearSyncFileHandle } = await import('../.test-build/sync/file-route.js');
 
-  const OLD_PASS = 'old-passphrase-for-p5-test!';
-  const NEW_PASS = 'new-passphrase-for-p5-test!';
+  const OLD_PASS = 'old-passphrase-for-change-test!';
+  const NEW_PASS = 'new-passphrase-for-change-test!';
   const oldKey = await deriveMasterKey(OLD_PASS);
 
   let serverDoc = createDefaultDoc(false);
@@ -1196,8 +1196,8 @@ test('offline Firefox manual export with rememberKey false requires double-entry
   const { SYNC_KEY_STORAGE_KEY, SYNC_STATE_KEY, saveSyncState } = await import('../.test-build/sync/state.js');
   const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
 
-  const realPass = 'c07-real-firefox-passphrase!';
-  const typoPass = 'c07-real-firefox-passphrasX!';
+  const realPass = 'offline-real-firefox-passphrase!';
+  const typoPass = 'offline-real-firefox-passphrasX!';
   const key = await deriveMasterKey(realPass);
   const existingEnv = await packSyncEnvelope(createDefaultDoc(false), createEmptySyncState(), key);
 

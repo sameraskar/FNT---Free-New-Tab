@@ -2003,7 +2003,7 @@ test('early mutation before afterPaint completes still triggers auto-sync once c
   const { SYNC_KEY_STORAGE_KEY, SYNC_STATE_KEY } = await import('../.test-build/sync/state.js');
   const { WEBDAV_CONFIG_KEY } = await import('../.test-build/sync/webdav.js');
 
-  const key = await deriveMasterKey('c09-early-mutation-passphrase!');
+  const key = await deriveMasterKey('early-mutation-passphrase!');
   for (const k of Object.keys(store)) delete store[k];
   dom.window.localStorage.clear();
   store['doc.v1'] = createDefaultDoc();
@@ -2047,7 +2047,7 @@ test('early mutation before afterPaint completes still triggers auto-sync once c
 
   try {
     // Load a fresh module instance so syncCoordinator starts strictly null.
-    const freshApp = await import(`../.test-build/app.js?c09=${Date.now()}`);
+    const freshApp = await import(`../.test-build/app.js?fresh=${Date.now()}`);
     await freshApp.boot();
     await new Promise((r) => setTimeout(r, 20));
     const toggle = domDoc.querySelector('[data-role="focus-toggle"]');

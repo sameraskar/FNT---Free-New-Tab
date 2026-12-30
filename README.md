@@ -22,7 +22,7 @@ Settings can import backups from Infinity New Tab (carrying over dials, folders,
 ## Features
 
 - **Speed dials and folders**: add, edit, delete, and reorder with live-reflow drag and drop, or drop a dial onto a folder. Folders show a mini preview and open an overlay panel for their dials.
-- **Appearance and focus mode**: icon-only or boxed dials, custom hover glow colour under the icon artwork, System/Dark/Light themes, `prefers-reduced-motion` support, and Focus mode (`F`) to hide side chrome while keeping search and dials stationary.
+- **Appearance and focus mode**: icon-only or boxed dials, subtle resting icon shadow (default on, toggleable in Settings), custom hover glow colour under the icon artwork, System/Dark/Light themes, `prefers-reduced-motion` support, and Focus mode (`F`) to hide side chrome while keeping search and dials stationary.
 - **Side rail panels**: bookmarks, browsing history, top sites, installed apps and extensions, to-dos (with due dates, sorting, drag reorder, completed collapse, and rail count badge), inline notes, and weather. The rail can stay pinned, auto-hide at the right edge, or stay hidden.
 - **Search**: 11 bundled search engines, an engine picker beside the box, `!` bang prefixes (such as `!ddg query`) and `Alt+ArrowDown`/`Alt+ArrowUp` switching, plus custom `https://.../%s` templates. Search suggestions are not fetched.
 - **Wallpapers**: minimal dark and light vector themes, CSS gradients, solid colours with an in-page colour picker, local photo uploads, blur, tint, daily/random preset options, and local photo rotation.
@@ -73,7 +73,7 @@ Sync is optional and off by default. With sync off, nothing leaves your browser.
 - **First-sync Merge or Replace**: connecting to an existing sync file with content on both sides lets you choose **Merge** (default, keeps both) or **Replace this browser with the synced copy** (with local counts, confirmation, and Undo). Fresh installs with only starter dials default to Replace.
 - **Optional bookmarks sync (off by default)**: turning on **Also sync bookmarks** in Settings requests the existing optional `bookmarks` permission only then and syncs bookmark folders, titles, `http`/`https` URLs, order, and deletions inside the same encrypted file (up to 20,000 items). Turning it off stops sync immediately and deletes nothing.
 
-If you enable both a synced folder and WebDAV, one acts as the primary sync target and the second mirrors the same encrypted file as a backup. Every sync shows a summary report and offers an Undo option.
+If you enable both a synced folder and WebDAV, one acts as the primary sync target and the second mirrors the same encrypted file as a backup. Syncs that change your local page show a summary report and offer an Undo option.
 
 ## Network calls the extension can make
 

@@ -18,7 +18,7 @@ Features:
 
 - Speed dials with live-reflow drag and drop and configurable columns, rows, icon size, and spacing.
 - Folders with mini previews and an overlay panel for organising related dials.
-- Icon-only or boxed dials with a live hover glow colour picker and System, Dark, and Light themes.
+- Icon-only or boxed dials with a subtle resting icon shadow (toggleable in Settings), live hover glow colour picker, and System, Dark, and Light themes.
 - A right rail for bookmarks, history, top sites, installed apps and extensions, to-dos with due dates, inline notes, and weather.
 - Auto-hide, pinned, or hidden sidebar modes, plus Focus mode (`F`) to hide surrounding chrome.
 - Search with 11 bundled engines, `!` bang engine switching, and custom `https://.../%s` engines with no search suggestions sent while typing.

@@ -646,7 +646,7 @@ test('WebDAV mirror clears stale lastEtag when PUT returns 204 No Content with n
 });
 
 test('failed outbound WebDAV PUT (412) leaves local doc, state.base and pendingUndo untouched with zero undo callbacks', async () => {
-  const key = await deriveMasterKey('c04-webdav-412-passphrase!');
+  const key = await deriveMasterKey('failed-webdav-412-passphrase!');
   const baseDoc = createDefaultDoc(false);
   baseDoc.dials = [];
   addDial(baseDoc, 'https://base.example/', 'Base');
