@@ -91,6 +91,7 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
   if (typeof raw.showLabels === 'boolean') s.showLabels = raw.showLabels;
   if (raw.dialStyle === 'icon' || raw.dialStyle === 'boxed') s.dialStyle = raw.dialStyle;
   if (typeof raw.roundedIcons === 'boolean') s.roundedIcons = raw.roundedIcons;
+  if (typeof raw.iconShadow === 'boolean') s.iconShadow = raw.iconShadow;
   if (typeof raw.hoverGlow === 'boolean') s.hoverGlow = raw.hoverGlow;
   if (typeof raw.hoverGlowColor === 'string') {
     const trimmedGlow = raw.hoverGlowColor.trim();

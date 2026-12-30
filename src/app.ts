@@ -319,6 +319,8 @@ function openFolderOverlay(folder: Folder): void {
     const grid = el('div', { class: 'grid' });
     grid.dataset.dialStyle = doc.settings.dialStyle ?? 'icon';
     grid.dataset.hoverGlow = doc.settings.hoverGlow === false ? 'off' : 'on';
+    if (doc.settings.iconShadow !== false) grid.dataset.iconShadow = 'on';
+    else delete grid.dataset.iconShadow;
     grid.classList.toggle('no-labels', doc.settings.showLabels === false);
     scrim.setAttribute('aria-label', `Folder ${live.title}`);
     const title = el('h2', { style: 'margin:0 0 16px;font-size:18px;font-weight:600', text: live.title });

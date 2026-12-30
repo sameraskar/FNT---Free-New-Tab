@@ -11,6 +11,7 @@ export const DEFAULT_SETTINGS: Settings = {
   dialStyle: 'icon',
   showLabels: true,
   roundedIcons: true,
+  iconShadow: true,
   hoverGlow: true,
   hoverGlowColor: DEFAULT_GLOW_COLOR,
   sidebarMode: 'auto',

@@ -96,6 +96,10 @@ export function openSettings(ctx: SettingsCtx): void {
         await ctx.mutate((d) => { d.settings.roundedIcons = v; });
         ctx.rerenderAll();
       }),
+      toggleRow('Icon shadow', s.iconShadow !== false, async (v) => {
+        await ctx.mutate((d) => { d.settings.iconShadow = v; });
+        ctx.rerenderAll();
+      }, 'Subtle drop shadow under dial and folder preview icons.'),
       toggleRow('Hover glow', s.hoverGlow !== false, async (v) => {
         await ctx.mutate((d) => { d.settings.hoverGlow = v; });
         ctx.rerenderAll();

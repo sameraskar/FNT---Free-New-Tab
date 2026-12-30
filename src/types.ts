@@ -104,6 +104,7 @@ export interface Settings {
   dialStyle: DialStyle;
   showLabels: boolean;
   roundedIcons: boolean;
+  iconShadow: boolean;
   hoverGlow: boolean;
   hoverGlowColor?: string;
   sidebarMode: SidebarMode;

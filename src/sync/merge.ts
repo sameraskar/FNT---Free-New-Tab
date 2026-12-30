@@ -104,6 +104,7 @@ const SYNCED_SETTING_KEYS: ReadonlyArray<keyof Settings> = [
   'dialStyle',
   'showLabels',
   'roundedIcons',
+  'iconShadow',
   'hoverGlow',
   'hoverGlowColor',
   'sidebarMode',

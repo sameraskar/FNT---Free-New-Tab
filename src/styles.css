@@ -14,6 +14,10 @@
   --radius: 16px;
   --radius-sm: 10px;
   --shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  --icon-shadow: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.52)) drop-shadow(0 6px 12px rgba(0, 0, 0, 0.42));
+  --icon-shadow-mini: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.52)) drop-shadow(0 2px 4px rgba(0, 0, 0, 0.36));
+  --icon-shadow-mini-box: 0 1px 2px rgba(0, 0, 0, 0.44), 0 2px 4px rgba(0, 0, 0, 0.32);
+  --folder-shadow: 0 2px 4px rgba(0, 0, 0, 0.38), 0 6px 14px rgba(0, 0, 0, 0.32);
   --font: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
   --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
 }
@@ -33,6 +37,10 @@
     --surface: rgba(255, 255, 255, 0.9);
     --surface-solid: #ffffff;
     --shadow: 0 20px 50px rgba(15, 23, 42, 0.14);
+    --icon-shadow: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.15)) drop-shadow(0 4px 9px rgba(15, 23, 42, 0.12));
+    --icon-shadow-mini: drop-shadow(0 1px 1.5px rgba(15, 23, 42, 0.18)) drop-shadow(0 2px 3px rgba(15, 23, 42, 0.11));
+    --icon-shadow-mini-box: 0 1px 2px rgba(15, 23, 42, 0.14), 0 2px 3px rgba(15, 23, 42, 0.08);
+    --folder-shadow: 0 2px 6px rgba(15, 23, 42, 0.09), 0 5px 12px rgba(15, 23, 42, 0.08);
   }
 }
 
@@ -409,12 +417,35 @@ main { flex: 1; }
 }
 .dial-folder .folder-empty-glyph { display: grid; place-items: center; width: 46%; height: 46%; }
 .dial-folder .folder-empty-glyph svg { width: 100%; height: 100%; }
+/* Resting icon drop shadow: static on foreground icons so hover glow layers
+   cleanly behind them with zero compositor blink or layout shift. */
+.grid[data-icon-shadow="on"] .dial:not(.dial-folder):not(.dial-add) .dial-tile > img,
+.grid[data-icon-shadow="on"] .dial:not(.dial-folder):not(.dial-add) .dial-tile > .letter {
+  filter: var(--icon-shadow);
+}
+.grid[data-icon-shadow="on"] .dial-folder .dial-tile {
+  box-shadow: var(--folder-shadow);
+}
+.grid[data-icon-shadow="on"] .dial-folder .mini:not(.mini-empty) {
+  box-shadow: var(--icon-shadow-mini-box);
+}
+.grid[data-icon-shadow="on"] .dial-folder .mini img,
+.grid[data-icon-shadow="on"] .dial-folder .folder-empty-glyph svg {
+  filter: var(--icon-shadow-mini);
+}
 /* Folder hover glow: only the tile's own shadow fades in, so the preview icons
    never change and nothing is drawn outside the tile. */
 .grid[data-hover-glow="on"] .dial-folder:hover .dial-tile,
 .grid[data-hover-glow="on"] .dial-folder:focus-visible .dial-tile {
   border-color: color-mix(in srgb, var(--glow-color, #38a8b8) 55%, transparent);
   box-shadow:
+    0 0 10px color-mix(in srgb, var(--glow-color, #38a8b8) 45%, transparent),
+    0 0 22px color-mix(in srgb, var(--glow-color, #38a8b8) 25%, transparent);
+}
+.grid[data-icon-shadow="on"][data-hover-glow="on"] .dial-folder:hover .dial-tile,
+.grid[data-icon-shadow="on"][data-hover-glow="on"] .dial-folder:focus-visible .dial-tile {
+  box-shadow:
+    var(--folder-shadow),
     0 0 10px color-mix(in srgb, var(--glow-color, #38a8b8) 45%, transparent),
     0 0 22px color-mix(in srgb, var(--glow-color, #38a8b8) 25%, transparent);
 }
@@ -1175,6 +1206,10 @@ button.list-row {
   --chrome-scrim-hover: rgba(255, 255, 255, 0.94);
   --chrome-border: rgba(17, 20, 24, 0.16);
   --shadow: 0 20px 50px rgba(15, 23, 42, 0.14);
+  --icon-shadow: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.15)) drop-shadow(0 4px 9px rgba(15, 23, 42, 0.12));
+  --icon-shadow-mini: drop-shadow(0 1px 1.5px rgba(15, 23, 42, 0.18)) drop-shadow(0 2px 3px rgba(15, 23, 42, 0.11));
+  --icon-shadow-mini-box: 0 1px 2px rgba(15, 23, 42, 0.14), 0 2px 3px rgba(15, 23, 42, 0.08);
+  --folder-shadow: 0 2px 6px rgba(15, 23, 42, 0.09), 0 5px 12px rgba(15, 23, 42, 0.08);
 }
 :root[data-theme="light"] #wallpaper .wp-dim { background: #ffffff; }
 :root[data-theme="light"] #wallpaper[data-wallpaper-tone="light"] .wp-dim { background: #111418; }

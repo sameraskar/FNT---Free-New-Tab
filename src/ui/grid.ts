@@ -571,6 +571,8 @@ export function renderGrid(container: HTMLElement, ctx: GridContext): void {
   const style: DialStyle = settings.dialStyle ?? 'icon';
   container.dataset.dialStyle = style;
   container.dataset.hoverGlow = settings.hoverGlow === false ? 'off' : 'on';
+  if (settings.iconShadow !== false) container.dataset.iconShadow = 'on';
+  else delete container.dataset.iconShadow;
   container.classList.toggle('no-labels', settings.showLabels === false);
   const rootDials = doc.dials.filter((d) => d.folderId === null).sort((a, b) => a.position - b.position);
   const folders = [...doc.folders].sort((a, b) => a.position - b.position);
