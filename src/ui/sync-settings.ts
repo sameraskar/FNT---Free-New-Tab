@@ -493,9 +493,20 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               const fileText = await (await picked.getFile()).text().catch(() => '');
               const cur = await loadSyncState();
               const actingAsMirror = cur.webdavEnabled && cur.primaryRoute === 'webdav';
-              const envText = fileText.trim().length > 0 ? fileText : await readAnyActiveEnvelopeText(cur);
+              const envText = actingAsMirror
+                ? await readAnyActiveEnvelopeText(cur)
+                : (fileText.trim().length > 0 ? fileText : await readAnyActiveEnvelopeText(cur));
               const k = await ensureKeyForFile(envText);
               if (!k) return;
+              if (actingAsMirror && fileText.trim().length > 0) {
+                const secondaryShape = parseEnvelopeShape(fileText);
+                if (secondaryShape.ok && secondaryShape.envelope.kdf.vaultSalt !== k.vaultSalt) {
+                  inlineSyncError = 'That secondary sync file uses a different passphrase than your primary sync target. Pick an empty file or one from the same sync vault.';
+                  toast(inlineSyncError);
+                  await render();
+                  return;
+                }
+              }
               const firstMode = actingAsMirror ? 'merge' : await resolveFirstSyncMode(fileText, k, cur);
               if (!firstMode) return;
               await saveSyncFileHandle(picked);
@@ -928,7 +939,10 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                   return;
                 }
                 const cur = await loadSyncState();
-                const envForKey = probe.empty ? await readAnyActiveEnvelopeText(cur) : probe.text;
+                const actingAsMirror = cur.fileEnabled && cur.primaryRoute === 'file';
+                const envForKey = actingAsMirror
+                  ? await readAnyActiveEnvelopeText(cur)
+                  : (probe.empty ? await readAnyActiveEnvelopeText(cur) : probe.text);
                 const k = await ensureKeyForFile(envForKey);
                 if (!k) {
                   inlineDavError = 'WebDAV was not enabled because passphrase setup was cancelled.';
@@ -936,7 +950,15 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                   await render();
                   return;
                 }
-                const actingAsMirror = cur.fileEnabled && cur.primaryRoute === 'file';
+                if (actingAsMirror && !probe.empty) {
+                  const secondaryShape = parseEnvelopeShape(probe.text);
+                  if (secondaryShape.ok && secondaryShape.envelope.kdf.vaultSalt !== k.vaultSalt) {
+                    inlineDavError = 'That secondary WebDAV file uses a different passphrase than your primary sync target. Use an empty file or one from the same sync vault.';
+                    davError.textContent = inlineDavError;
+                    await render();
+                    return;
+                  }
+                }
                 const firstMode = probe.empty || actingAsMirror ? 'merge' : await resolveFirstSyncMode(probe.text, k, cur);
                 if (!firstMode) {
                   inlineDavError = 'WebDAV was not enabled because first sync was cancelled.';

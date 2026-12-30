@@ -29,6 +29,7 @@ export interface BrowserBookmarkNode {
   index?: number;
   title: string;
   url?: string;
+  type?: 'bookmark' | 'folder' | 'separator';
   dateAdded?: number;
   folderType?: string;
   children?: BrowserBookmarkNode[];
@@ -168,7 +169,15 @@ interface DiscoveredRoots {
   fallbackCanonicalRoot: SyncBookmarkRootId;
 }
 
+function isIgnoredSpecialRoot(node: BrowserBookmarkNode): boolean {
+  if (node.folderType === 'managed') return true;
+  const title = (node.title ?? '').toLowerCase();
+  if (/managed\s*(bookmarks|favorites)|^trash$/.test(title)) return true;
+  return false;
+}
+
 function classifyRootNode(node: BrowserBookmarkNode): SyncBookmarkRootId | null {
+  if (isIgnoredSpecialRoot(node)) return null;
   const id = node.id;
   if (id === 'toolbar_____' || node.folderType === 'bookmarks-bar' || id === '1') return 'toolbar';
   if (id === 'unfiled_____' || node.folderType === 'other' || id === '2') return 'other';
@@ -206,14 +215,17 @@ function discoverBrowserRoots(tree: BrowserBookmarkNode[]): DiscoveredRoots {
       browserToCanonical.set(child.id, kind);
     }
   }
-  // If a browser uses unusual root IDs/titles, map remaining top-level folder roots cleanly.
-  const order: SyncBookmarkRootId[] = ['toolbar', 'other', 'menu', 'mobile'];
-  for (const child of topChildren) {
-    if (browserToCanonical.has(child.id)) continue;
-    const nextKind = order.find((k) => !canonicalToBrowser.has(k));
-    if (nextKind) {
-      canonicalToBrowser.set(nextKind, child.id);
-      browserToCanonical.set(child.id, nextKind);
+  // Only fall back to positional root mapping if a browser matched zero standard roots,
+  // so extra Chromium roots (Managed Bookmarks, Account Bookmarks Bar, Trash) are never hijacked.
+  if (canonicalToBrowser.size === 0) {
+    const order: SyncBookmarkRootId[] = ['toolbar', 'other', 'menu', 'mobile'];
+    for (const child of topChildren) {
+      if (browserToCanonical.has(child.id) || isIgnoredSpecialRoot(child)) continue;
+      const nextKind = order.find((k) => !canonicalToBrowser.has(k));
+      if (nextKind) {
+        canonicalToBrowser.set(nextKind, child.id);
+        browserToCanonical.set(child.id, nextKind);
+      }
     }
   }
   const fallbackCanonicalRoot: SyncBookmarkRootId = canonicalToBrowser.has('other')
@@ -356,6 +368,7 @@ export async function readLocalBookmarks(
         );
       }
 
+      if (node.type === 'separator') continue;
       const isBookmark = typeof node.url === 'string';
       if (isBookmark) {
         const safeUrl = canonicalBookmarkUrl(node.url);
@@ -1127,6 +1140,7 @@ export async function applyBookmarksToBrowser(
   localBrowserIdBySyncedId: Record<string, string>,
   _mode: FirstSyncMode = 'merge',
   adoptedIdMap?: Record<string, string>,
+  onCheckpoint?: (partial: LocalBookmarksMap) => Promise<void> | void,
 ): Promise<LocalBookmarksMap> {
   const initialTree = await bookmarksApi.getTree();
   const roots = discoverBrowserRoots(initialTree);
@@ -1144,7 +1158,7 @@ export async function applyBookmarksToBrowser(
   const syncedToBrowser = new Map<string, string>();
   const seedPair = (syncedId: string, browserId: string, expectedKind?: 'bookmark' | 'folder') => {
     const live = liveById.get(browserId);
-    if (!live || roots.rootBrowserIds.has(browserId)) return;
+    if (!live || live.type === 'separator' || roots.rootBrowserIds.has(browserId)) return;
     const liveKind = typeof live.url === 'string' ? 'bookmark' : 'folder';
     if (expectedKind && liveKind !== expectedKind) return;
     syncedToBrowser.set(syncedId, browserId);
@@ -1159,6 +1173,40 @@ export async function applyBookmarksToBrowser(
     }
   }
 
+  const removedIds = new Set<string>();
+  const buildPartialMap = (): LocalBookmarksMap => {
+    const partialEntries: Record<string, LocalBookmarkMapEntry> = {};
+    for (const entry of Object.values(localMap.entries)) {
+      if (removedIds.has(entry.browserId)) continue;
+      const mappedSid = adoptedIdMap?.[entry.syncedId] ?? entry.syncedId;
+      partialEntries[mappedSid] = { ...entry, syncedId: mappedSid };
+    }
+    for (const item of merged.items) {
+      const bid = syncedToBrowser.get(item.id);
+      if (!bid || removedIds.has(bid)) continue;
+      const live = liveById.get(bid);
+      const liveUrl =
+        item.kind === 'bookmark'
+          ? (canonicalBookmarkUrl(live?.url) ?? canonicalBookmarkUrl(item.url) ?? item.url)
+          : undefined;
+      partialEntries[item.id] = {
+        syncedId: item.id,
+        browserId: bid,
+        kind: item.kind,
+        parentId: item.parentId,
+        title: typeof live?.title === 'string' ? live.title : item.title,
+        ...(liveUrl ? { url: liveUrl } : {}),
+        position: item.position,
+        updatedAt: item.updatedAt,
+      };
+    }
+    return {
+      entries: partialEntries,
+      tombstones: structuredClone(localMap.tombstones),
+      orderKeys: structuredClone(localMap.orderKeys),
+    };
+  };
+
   // Step 1: Remove items that were deleted remotely (or removed by Replace).
   const candidateRemovals: Array<{ browserId: string; kind: 'bookmark' | 'folder' }> = [];
   const queuedRemoval = new Set<string>();
@@ -1166,7 +1214,7 @@ export async function applyBookmarksToBrowser(
     if (mergedById.has(syncedId)) return;
     if (queuedRemoval.has(browserId) || roots.rootBrowserIds.has(browserId)) return;
     const live = liveById.get(browserId);
-    if (!live) return;
+    if (!live || live.type === 'separator') return;
     if (typeof live.url === 'string' && !sanitizeUrl(live.url)) return;
     queuedRemoval.add(browserId);
     candidateRemovals.push({
@@ -1200,7 +1248,6 @@ export async function applyBookmarksToBrowser(
     return depthOfLive(b.browserId) - depthOfLive(a.browserId);
   });
 
-  const removedIds = new Set<string>();
   const markRemovedSubtree = (id: string) => {
     removedIds.add(id);
     const node = liveById.get(id);
@@ -1208,129 +1255,140 @@ export async function applyBookmarksToBrowser(
       for (const ch of node.children) markRemovedSubtree(ch.id);
     }
   };
-  for (const rem of candidateRemovals) {
-    if (removedIds.has(rem.browserId)) continue;
-    try {
-      if (rem.kind === 'folder') await bookmarksApi.removeTree(rem.browserId);
-      else await bookmarksApi.remove(rem.browserId);
-      markRemovedSubtree(rem.browserId);
-    } catch {
-      /* node may already have been removed with its parent folder */
-    }
-  }
-
-  // Drop deleted browser IDs from syncedToBrowser / liveById.
-  for (const id of removedIds) liveById.delete(id);
-  for (const [sid, bid] of [...syncedToBrowser.entries()]) {
-    if (removedIds.has(bid)) syncedToBrowser.delete(sid);
-  }
-
-  // Step 2: Create or update folders in topological order (parents before children).
-  const folderItems = merged.items.filter((x) => x.kind === 'folder');
-  const folderById = new Map(folderItems.map((f) => [f.id, f]));
-  const folderDepth = (f: SyncBookmarkItem): number => {
-    let d = 0;
-    let cur = f.parentId;
-    const seen = new Set<string>([f.id]);
-    while (!CANONICAL_ROOTS.has(cur) && !seen.has(cur)) {
-      seen.add(cur);
-      const p = folderById.get(cur);
-      if (!p) break;
-      d += 1;
-      cur = p.parentId;
-    }
-    return d;
-  };
-  folderItems.sort((a, b) => folderDepth(a) - folderDepth(b) || a.position - b.position || a.id.localeCompare(b.id));
-
-  for (const folder of folderItems) {
-    const targetParent = resolveBrowserParentId(folder.parentId, roots, syncedToBrowser);
-    if (!targetParent) continue;
-    const existingBid = syncedToBrowser.get(folder.id);
-    const live = existingBid ? liveById.get(existingBid) : undefined;
-    if (existingBid && live && typeof live.url !== 'string') {
-      if (live.title !== folder.title) {
-        await bookmarksApi.update(existingBid, { title: folder.title });
-        live.title = folder.title;
+  try {
+    for (const rem of candidateRemovals) {
+      if (removedIds.has(rem.browserId)) continue;
+      try {
+        if (rem.kind === 'folder') await bookmarksApi.removeTree(rem.browserId);
+        else await bookmarksApi.remove(rem.browserId);
+        markRemovedSubtree(rem.browserId);
+      } catch {
+        /* node may already have been removed with its parent folder */
       }
-      if (live.parentId !== targetParent) {
-        await bookmarksApi.move(existingBid, { parentId: targetParent });
-        live.parentId = targetParent;
-      }
-    } else {
-      const created = await bookmarksApi.create({ parentId: targetParent, title: folder.title });
-      syncedToBrowser.set(folder.id, created.id);
-      liveById.set(created.id, created);
     }
-  }
 
-  // Step 3: Create or update bookmarks (http and https strictly enforced).
-  const bookmarkItems = merged.items.filter((x) => x.kind === 'bookmark');
-  bookmarkItems.sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
-
-  for (const bm of bookmarkItems) {
-    const safeUrl = canonicalBookmarkUrl(bm.url);
-    if (!safeUrl) continue;
-    const targetParent = resolveBrowserParentId(bm.parentId, roots, syncedToBrowser);
-    if (!targetParent) continue;
-    const existingBid = syncedToBrowser.get(bm.id);
-    const live = existingBid ? liveById.get(existingBid) : undefined;
-    if (existingBid && live && typeof live.url === 'string') {
-      const liveCanon = canonicalBookmarkUrl(live.url) ?? live.url;
-      if (live.title !== bm.title || liveCanon !== safeUrl) {
-        const updated = await bookmarksApi.update(existingBid, { title: bm.title, url: safeUrl });
-        live.title = updated?.title ?? bm.title;
-        live.url = updated?.url ?? safeUrl;
-      }
-      if (live.parentId !== targetParent) {
-        await bookmarksApi.move(existingBid, { parentId: targetParent });
-        live.parentId = targetParent;
-      }
-    } else {
-      const created = await bookmarksApi.create({ parentId: targetParent, title: bm.title, url: safeUrl });
-      syncedToBrowser.set(bm.id, created.id);
-      liveById.set(created.id, created);
+    // Drop deleted browser IDs from syncedToBrowser / liveById.
+    for (const id of removedIds) liveById.delete(id);
+    for (const [sid, bid] of [...syncedToBrowser.entries()]) {
+      if (removedIds.has(bid)) syncedToBrowser.delete(sid);
     }
-  }
 
-  // Step 4: Enforce exact sibling order within each browser parent.
-  const latestTree = await bookmarksApi.getTree();
-  const latestById = indexLiveNodes(latestTree);
-  const desiredByBrowserParent = new Map<string, SyncBookmarkItem[]>();
-  const rootPriority = (parentId: string): number => {
-    if (parentId === 'toolbar') return 0;
-    if (parentId === 'other') return 1;
-    if (parentId === 'menu') return 2;
-    if (parentId === 'mobile') return 3;
-    return 0;
-  };
-  for (const item of merged.items) {
-    const bid = syncedToBrowser.get(item.id);
-    if (!bid) continue;
-    const targetParent = resolveBrowserParentId(item.parentId, roots, syncedToBrowser);
-    if (!targetParent) continue;
-    const list = desiredByBrowserParent.get(targetParent) ?? [];
-    list.push(item);
-    desiredByBrowserParent.set(targetParent, list);
-  }
+    // Step 2: Create or update folders in topological order (parents before children).
+    const folderItems = merged.items.filter((x) => x.kind === 'folder');
+    const folderById = new Map(folderItems.map((f) => [f.id, f]));
+    const folderDepth = (f: SyncBookmarkItem): number => {
+      let d = 0;
+      let cur = f.parentId;
+      const seen = new Set<string>([f.id]);
+      while (!CANONICAL_ROOTS.has(cur) && !seen.has(cur)) {
+        seen.add(cur);
+        const p = folderById.get(cur);
+        if (!p) break;
+        d += 1;
+        cur = p.parentId;
+      }
+      return d;
+    };
+    folderItems.sort((a, b) => folderDepth(a) - folderDepth(b) || a.position - b.position || a.id.localeCompare(b.id));
 
-  for (const [browserParentId, desiredItems] of desiredByBrowserParent.entries()) {
-    desiredItems.sort((a, b) => {
-      if (a.parentId !== b.parentId) return rootPriority(a.parentId) - rootPriority(b.parentId);
-      return a.position - b.position || a.id.localeCompare(b.id);
-    });
-    const parentNode = latestById.get(browserParentId);
-    const liveOrder = (parentNode?.children ?? []).map((c) => c.id);
-    // Keep non-synced siblings untouched at their relative prefix/suffix; place synced siblings in exact order.
-    const desiredIds = desiredItems.map((it) => syncedToBrowser.get(it.id)!).filter(Boolean);
-    for (let i = 0; i < desiredIds.length; i += 1) {
-      const bid = desiredIds[i];
-      const currentIdx = liveOrder.indexOf(bid);
-      if (currentIdx === i) continue;
-      await bookmarksApi.move(bid, { parentId: browserParentId, index: i });
-      if (currentIdx >= 0) liveOrder.splice(currentIdx, 1);
-      liveOrder.splice(i, 0, bid);
+    for (const folder of folderItems) {
+      const targetParent = resolveBrowserParentId(folder.parentId, roots, syncedToBrowser);
+      if (!targetParent) continue;
+      const existingBid = syncedToBrowser.get(folder.id);
+      const live = existingBid ? liveById.get(existingBid) : undefined;
+      if (existingBid && live && live.type !== 'separator' && typeof live.url !== 'string') {
+        if (live.title !== folder.title) {
+          await bookmarksApi.update(existingBid, { title: folder.title });
+          live.title = folder.title;
+        }
+        if (live.parentId !== targetParent) {
+          await bookmarksApi.move(existingBid, { parentId: targetParent });
+          live.parentId = targetParent;
+        }
+      } else {
+        const created = await bookmarksApi.create({ parentId: targetParent, title: folder.title });
+        syncedToBrowser.set(folder.id, created.id);
+        liveById.set(created.id, created);
+      }
     }
+
+    // Step 3: Create or update bookmarks (http and https strictly enforced).
+    const bookmarkItems = merged.items.filter((x) => x.kind === 'bookmark');
+    bookmarkItems.sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
+
+    for (const bm of bookmarkItems) {
+      const safeUrl = canonicalBookmarkUrl(bm.url);
+      if (!safeUrl) continue;
+      const targetParent = resolveBrowserParentId(bm.parentId, roots, syncedToBrowser);
+      if (!targetParent) continue;
+      const existingBid = syncedToBrowser.get(bm.id);
+      const live = existingBid ? liveById.get(existingBid) : undefined;
+      if (existingBid && live && typeof live.url === 'string') {
+        const liveCanon = canonicalBookmarkUrl(live.url) ?? live.url;
+        if (live.title !== bm.title || liveCanon !== safeUrl) {
+          const updated = await bookmarksApi.update(existingBid, { title: bm.title, url: safeUrl });
+          live.title = updated?.title ?? bm.title;
+          live.url = updated?.url ?? safeUrl;
+        }
+        if (live.parentId !== targetParent) {
+          await bookmarksApi.move(existingBid, { parentId: targetParent });
+          live.parentId = targetParent;
+        }
+      } else {
+        const created = await bookmarksApi.create({ parentId: targetParent, title: bm.title, url: safeUrl });
+        syncedToBrowser.set(bm.id, created.id);
+        liveById.set(created.id, created);
+      }
+    }
+
+    // Step 4: Enforce exact sibling order within each browser parent.
+    const latestTree = await bookmarksApi.getTree();
+    const latestById = indexLiveNodes(latestTree);
+    const desiredByBrowserParent = new Map<string, SyncBookmarkItem[]>();
+    const rootPriority = (parentId: string): number => {
+      if (parentId === 'toolbar') return 0;
+      if (parentId === 'other') return 1;
+      if (parentId === 'menu') return 2;
+      if (parentId === 'mobile') return 3;
+      return 0;
+    };
+    for (const item of merged.items) {
+      const bid = syncedToBrowser.get(item.id);
+      if (!bid) continue;
+      const targetParent = resolveBrowserParentId(item.parentId, roots, syncedToBrowser);
+      if (!targetParent) continue;
+      const list = desiredByBrowserParent.get(targetParent) ?? [];
+      list.push(item);
+      desiredByBrowserParent.set(targetParent, list);
+    }
+
+    for (const [browserParentId, desiredItems] of desiredByBrowserParent.entries()) {
+      desiredItems.sort((a, b) => {
+        if (a.parentId !== b.parentId) return rootPriority(a.parentId) - rootPriority(b.parentId);
+        return a.position - b.position || a.id.localeCompare(b.id);
+      });
+      const parentNode = latestById.get(browserParentId);
+      const liveOrder = (parentNode?.children ?? []).map((c) => c.id);
+      // Keep non-synced siblings untouched at their relative prefix/suffix; place synced siblings in exact order.
+      const desiredIds = desiredItems.map((it) => syncedToBrowser.get(it.id)!).filter(Boolean);
+      for (let i = 0; i < desiredIds.length; i += 1) {
+        const bid = desiredIds[i];
+        const currentIdx = liveOrder.indexOf(bid);
+        if (currentIdx === i) continue;
+        await bookmarksApi.move(bid, { parentId: browserParentId, index: i });
+        if (currentIdx >= 0) liveOrder.splice(currentIdx, 1);
+        liveOrder.splice(i, 0, bid);
+      }
+    }
+  } catch (err) {
+    if (onCheckpoint) {
+      try {
+        await onCheckpoint(buildPartialMap());
+      } catch {
+        /* best-effort checkpoint so partial apply never hides the original error */
+      }
+    }
+    throw err;
   }
 
   // Step 5: Build refreshed local syncedId <-> browserId map using the live

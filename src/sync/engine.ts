@@ -74,24 +74,37 @@ export async function packSyncEnvelope(
   if (utf8ByteLength(envelopeText) > SYNC_MAX_ENVELOPE_BYTES) {
     throw new Error('Encrypted sync envelope exceeds the 16 MB limit. Reduce large custom icons or wallpaper and try again.');
   }
-  const envelopeHash = await sha256Hex(envelopeText);
+  const envelopeHash = await sha256Hex(envelopeText.trim());
   return { envelopeText, envelopeHash, generation, orderKeys: payload.orderKeys, ancestorHashes };
+}
+
+export async function inspectRemoteBookmarks(
+  rawText: string,
+  keyMaterial: SyncKeyMaterial,
+): Promise<{ ok: true; bookmarks?: SyncBookmarksPayload } | { ok: false; error: string }> {
+  const decrypted = await decryptSyncEnvelope(rawText, { keyMaterial });
+  if (!decrypted.ok) {
+    return { ok: false, error: decrypted.error || 'Could not decrypt existing sync envelope.' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(decrypted.plaintext);
+  } catch {
+    return { ok: false, error: 'Existing sync payload is not valid JSON.' };
+  }
+  const hydrated = await hydrateAndValidateSyncPayload(parsed);
+  if (!hydrated.ok) {
+    return { ok: false, error: hydrated.error };
+  }
+  return { ok: true, bookmarks: hydrated.bookmarks };
 }
 
 export async function extractRemoteBookmarks(
   rawText: string,
   keyMaterial: SyncKeyMaterial,
 ): Promise<SyncBookmarksPayload | undefined> {
-  const decrypted = await decryptSyncEnvelope(rawText, { keyMaterial });
-  if (!decrypted.ok) return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(decrypted.plaintext);
-  } catch {
-    return undefined;
-  }
-  const hydrated = await hydrateAndValidateSyncPayload(parsed);
-  return hydrated.ok ? hydrated.bookmarks : undefined;
+  const inspected = await inspectRemoteBookmarks(rawText, keyMaterial);
+  return inspected.ok ? inspected.bookmarks : undefined;
 }
 
 export type PreviewRemoteResult =
@@ -133,7 +146,7 @@ export async function previewRemoteEnvelope(
   if (!hydrated.ok) {
     return { ok: false, code: 'invalid-payload', error: hydrated.error };
   }
-  const envelopeHash = await sha256Hex(rawText);
+  const envelopeHash = await sha256Hex(rawText.trim());
   const bookmarkCount = hydrated.bookmarks?.items.length ?? 0;
   const counts = countDocContent(hydrated.doc);
   if (bookmarkCount > 0) counts.bookmarks = bookmarkCount;
@@ -196,7 +209,7 @@ export async function applyRemoteEnvelope(
   const shape = parseEnvelopeShape(rawText);
   if (!shape.ok) return shape;
 
-  const incomingHash = await sha256Hex(rawText);
+  const incomingHash = await sha256Hex(rawText.trim());
   // Reject replayed older envelopes before decrypting or merging.
   if (shape.envelope.generation < state.lastGeneration) {
     return {
