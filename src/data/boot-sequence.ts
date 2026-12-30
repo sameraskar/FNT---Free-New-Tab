@@ -58,9 +58,16 @@ export async function runBootSequence(hooks: BootSequenceHooks): Promise<BootOut
     }, delay);
   }
 
-  const authoritative = await hooks.loadAuthoritative();
-  if (skeletonTimer !== null) clearTimeout(skeletonTimer);
-  if (skeletonShown) hooks.hideSkeleton();
+  let authoritative: Doc;
+  try {
+    authoritative = await hooks.loadAuthoritative();
+  } finally {
+    if (skeletonTimer !== null) {
+      clearTimeout(skeletonTimer);
+      skeletonTimer = null;
+    }
+    if (skeletonShown) hooks.hideSkeleton();
+  }
 
   let repainted = false;
   if (!snapshot) {

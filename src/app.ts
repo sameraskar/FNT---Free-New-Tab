@@ -531,8 +531,19 @@ function openSettingsPanel(): void {
     mutate,
     replaceDoc: async (doc) => {
       try {
-        // A restore is an explicit user action, so it goes through even
-        // while ordinary saves are paused, and saves resume from the restored doc.
+        await store.replace(doc);
+      } catch (err) {
+        if (err instanceof StorageWriteError) void import('./ui/dom').then(({ showStorageError }) => showStorageError(err));
+        if (err instanceof SaveBlockedError) void import('./ui/dom').then(({ toast }) => toast(err.reason));
+        rerender();
+        return false;
+      }
+      rerender();
+      return true;
+    },
+    restoreDoc: async (doc) => {
+      try {
+        // Only a full backup restore overrides paused saves and resumes saving.
         await store.replace(doc, { allowWhileBlocked: true });
         store.allowSaves();
         document.querySelector('.load-failed')?.remove();
@@ -582,10 +593,12 @@ function openSettingsPanel(): void {
           const wp = d.settings.wallpaper;
           const pool = [...new Set([...(wp.storedKeys ?? []), key])].slice(-12);
           const poolSet = new Set(pool);
-          const prevAvg = wp.storedAvgColors ?? {};
-          const avgMap: Record<string, string> = {};
-          for (const k of Object.keys(prevAvg)) {
-            if (poolSet.has(k)) avgMap[k] = prevAvg[k];
+          const prevAvg = wp.storedAvgColors ?? null;
+          const avgMap: Record<string, string> = Object.create(null);
+          if (prevAvg) {
+            for (const k of Object.keys(prevAvg)) {
+              if (poolSet.has(k) && Object.hasOwn(prevAvg, k)) avgMap[k] = prevAvg[k];
+            }
           }
           avgMap[key] = avgColor;
           wp.storedKeys = pool;
@@ -616,7 +629,9 @@ function openSettingsPanel(): void {
         if (wp.imageKey === key) {
           wp.imageKey = wp.storedKeys[0] ?? null;
           wp.mode = wp.imageKey ? 'image' : 'preset';
-          wp.avgColor = wp.imageKey ? wp.storedAvgColors?.[wp.imageKey] ?? '#121417' : '#161c24';
+          wp.avgColor = wp.imageKey
+            ? (wp.storedAvgColors && Object.hasOwn(wp.storedAvgColors, wp.imageKey) ? wp.storedAvgColors[wp.imageKey] : '#121417')
+            : '#161c24';
         }
       });
       revokeWallpaperUrl(key);
@@ -804,7 +819,7 @@ async function handleUnavailableData(err: unknown, gridEl: HTMLElement): Promise
     showRecoveryScreen({
       error: err.message,
       preserveError,
-      onDownload: () => downloadPreservedData(),
+      onDownload: () => downloadPreservedData(err.raw),
       onRetry: () => void boot(),
       onStartFresh: () => void startFresh(),
     });
@@ -817,7 +832,7 @@ async function handleUnavailableData(err: unknown, gridEl: HTMLElement): Promise
   );
   console.warn('[fnt] authoritative load failed:', err);
 
-  if (gridEl.querySelector('.dial')) {
+  if (gridEl.querySelector('.dial:not(.dial-skeleton)')) {
     // The snapshot already painted a usable page; keep it and put the pause on a
     // bar the user can act on, instead of a dead end.
     const { showLoadFailedBanner } = await import('./ui/recovery');
@@ -933,8 +948,13 @@ function reportLoadNotice(notice: SanitizeNotice): void {
  * there is one, the last boot snapshot when preservation failed. Resolves true
  * only when a file was written, because Start fresh waits for that.
  */
-async function downloadPreservedData(): Promise<boolean> {
+async function downloadPreservedData(inMemoryRaw?: unknown): Promise<boolean> {
   try {
+    if (inMemoryRaw !== undefined) {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      downloadText(`free-new-tab-saved-data-${stamp}.json`, await recoveryFileText(inMemoryRaw));
+      return true;
+    }
     const kept = await readPreservedDocument(adapter);
     if (kept) {
       const stamp = kept.preservedAt.replace(/[:.]/g, '-').slice(0, 19);
@@ -1159,7 +1179,8 @@ function checkWallpaperRotation(): void {
   void mutate((d) => {
     d.settings.wallpaper.mode = 'image';
     d.settings.wallpaper.imageKey = nextKey;
-    d.settings.wallpaper.avgColor = d.settings.wallpaper.storedAvgColors?.[nextKey] ?? '#121417';
+    const avgMap = d.settings.wallpaper.storedAvgColors;
+    d.settings.wallpaper.avgColor = avgMap && Object.hasOwn(avgMap, nextKey) ? avgMap[nextKey] : '#121417';
     d.settings.wallpaper.lastRotatedAt = Date.now();
   }).catch(() => undefined);
 }

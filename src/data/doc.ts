@@ -75,7 +75,7 @@ function validTs(value: unknown, fallback: number): number {
 function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
   const s: Settings = {
     ...DEFAULT_SETTINGS,
-    wallpaper: { ...DEFAULT_SETTINGS.wallpaper, storedKeys: [] as string[], storedAvgColors: {} },
+    wallpaper: { ...DEFAULT_SETTINGS.wallpaper, storedKeys: [] as string[], storedAvgColors: Object.create(null) as Record<string, string> },
   };
   if (!isObj(raw)) return s;
   const num = (k: keyof Settings, min: number, max: number) => {
@@ -153,10 +153,11 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
     const storedKeys = Array.isArray(w.storedKeys)
       ? [...new Set(w.storedKeys.filter((k): k is string => typeof k === 'string' && k.length > 0))].slice(0, 12)
       : [];
-    const storedAvgColors: Record<string, string> = {};
+    const storedKeySet = new Set(storedKeys);
+    const storedAvgColors: Record<string, string> = Object.create(null);
     if (isObj(w.storedAvgColors)) {
       for (const [k, v] of Object.entries(w.storedAvgColors)) {
-        if (typeof v === 'string') storedAvgColors[k] = sanitizeColor(v, color);
+        if (storedKeySet.has(k) && typeof v === 'string') storedAvgColors[k] = sanitizeColor(v, color);
       }
     }
     const rotateIntervalMinutes =

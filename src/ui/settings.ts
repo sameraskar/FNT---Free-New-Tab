@@ -32,6 +32,8 @@ interface SettingsCtx {
   mutate: (fn: (doc: Doc) => void, msg?: string, options?: SaveOptions) => Promise<void>;
   /** Returns false (and has already shown an error) if the write failed. */
   replaceDoc: (doc: Doc) => Promise<boolean>;
+  /** Full backup restore, allowed to override paused saves and resume saving. */
+  restoreDoc?: (doc: Doc) => Promise<boolean>;
   /** Returns false (and has already shown an error) if the write failed. */
   reset: () => Promise<boolean>;
   pickWallpaper: (file: File) => Promise<string>;
@@ -617,7 +619,7 @@ function wallpaperSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
   const storedList = el('div', { class: 'stored-wp-list' });
   if (storedKeys.length > 0) {
     storedKeys.forEach((key, idx) => {
-      const avg = wp.storedAvgColors?.[key] ?? '#1f2429';
+      const avg = wp.storedAvgColors && Object.hasOwn(wp.storedAvgColors, key) ? wp.storedAvgColors[key] : '#1f2429';
       const chip = el('div', { class: `stored-wp-chip${wp.mode === 'image' && wp.imageKey === key ? ' is-active' : ''}` },
         el('button', {
           type: 'button',
@@ -1216,7 +1218,7 @@ async function runOwnImport(ctx: SettingsCtx, text: string, redraw: () => void):
   const hasData = ctx.getDoc().dials.length > 0 || ctx.getDoc().folders.length > 0 || ctx.getDoc().todos.length > 0 || ctx.getDoc().notes.length > 0;
   const proceed = hasData ? await confirmReplace('Restore this backup?', 'This replaces every dial, folder, to-do, note and setting on this device with the contents of the file.') : true;
   if (!proceed) return;
-  const ok = await ctx.replaceDoc(result.doc);
+  const ok = await (ctx.restoreDoc ?? ctx.replaceDoc)(result.doc);
   if (!ok) return; // the failure has already been shown
   ctx.rerenderAll();
   redraw();
