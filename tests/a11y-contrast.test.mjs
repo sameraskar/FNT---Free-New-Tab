@@ -232,7 +232,8 @@ test('dark letter tiles, folder previews, and inactive page dots stay legible ov
   const letter = css.match(/:root:not\(\[data-theme="light"\]\) body\[data-wallpaper-tone="light"\] \.dial:not\(\.dial-folder\):not\(\.dial-add\) \.dial-tile > \.letter\s*\{([^}]*)\}/)?.[1] ?? '';
   const darkWall = css.slice(css.indexOf(':root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial:not(.dial-folder):not(.dial-add) .dial-tile > .letter'));
   const mini = darkWall.match(/\.dial-folder \.mini\s*\{([^}]*)\}/)?.[1] ?? '';
-  const dots = darkWall.match(/\.page-dots\s*\{([^}]*)\}/)?.[1] ?? '';
+  const dotRules = [...css.matchAll(/:root:not\(\[data-theme="light"\]\) body\[data-wallpaper-tone="light"\] \.page-dots\s*\{([^}]*)\}/g)];
+  const dots = dotRules.at(-1)?.[1] ?? '';
   const inactiveDot = darkWall.match(/\.page-dot::before\s*\{([^}]*)\}/)?.[1] ?? '';
   assert.match(letter, /background:\s*rgba\(18,\s*20,\s*23,\s*0\.94\)/, 'letter tiles use an opaque dark backing at every wallpaper dim');
   assert.match(mini, /background:\s*rgba\(18,\s*20,\s*23,\s*0\.55\)/, 'folder letter previews get a dark scrim');
