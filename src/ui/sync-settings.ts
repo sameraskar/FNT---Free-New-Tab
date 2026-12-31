@@ -1024,7 +1024,13 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                 }
                 if (actingAsMirror && !probe.empty) {
                   const secondaryShape = parseEnvelopeShape(probe.text);
-                  if (secondaryShape.ok && secondaryShape.envelope.kdf.vaultSalt !== k.vaultSalt) {
+                  if (!secondaryShape.ok) {
+                    inlineDavError = 'That WebDAV file is not a Free New Tab sync file. Choose a new file path or an existing sync file so unrelated data is not overwritten.';
+                    davError.textContent = inlineDavError;
+                    await render();
+                    return;
+                  }
+                  if (secondaryShape.envelope.kdf.vaultSalt !== k.vaultSalt) {
                     inlineDavError = 'That secondary WebDAV file uses a different passphrase than your primary sync target. Use an empty file or one from the same sync vault.';
                     davError.textContent = inlineDavError;
                     await render();

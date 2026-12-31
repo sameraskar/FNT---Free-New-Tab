@@ -1082,3 +1082,333 @@ test('remotely deleted folder holding a bookmarklet stays local without resurrec
   assert.equal(afterAdd.payload.items.some((it) => it.kind === 'folder' && it.title === 'Scripts'), true, 'folder emits again once it holds a syncable bookmark');
   assert.equal(afterAdd.payload.items.some((it) => it.kind === 'bookmark' && it.url === 'https://added.example/'), true, 'new syncable bookmark inside retained folder emits');
 });
+
+test('mid-sync bookmark failure after remote upload does not erase remote bookmarks on retry', async () => {
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { addDial } = await import('../.test-build/data/ops.js');
+
+  const key = await deriveMasterKey('mid-sync-bm-fail-retry-key!');
+  let remoteText = '';
+  const handle = {
+    name: 'sync.fntsync',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return { size: remoteText.length, async text() { return remoteText; } }; },
+    async createWritable() {
+      let buf = '';
+      return { async write(c) { buf += String(c); }, async close() { remoteText = buf; }, async abort() {} };
+    },
+  };
+
+  const makeBmApi = (initial) => {
+    const tree = [{
+      id: '0', title: '', children: [
+        { id: '1', parentId: '0', title: 'Bookmarks Bar', children: structuredClone(initial) },
+        { id: '2', parentId: '0', title: 'Other Bookmarks', children: [] },
+      ],
+    }];
+    let seq = 100;
+    let failTitle = null;
+    const find = (nodes, id) => {
+      for (const n of nodes) {
+        if (n.id === id) return n;
+        if (n.children) { const hit = find(n.children, id); if (hit) return hit; }
+      }
+      return null;
+    };
+    const remove = (nodes, id) => {
+      for (const n of nodes) {
+        if (!n.children) continue;
+        const i = n.children.findIndex((c) => c.id === id);
+        if (i >= 0) { n.children.splice(i, 1); return true; }
+        if (remove(n.children, id)) return true;
+      }
+      return false;
+    };
+    return {
+      setFailTitle(t) { failTitle = t; },
+      barTitles() { return tree[0].children[0].children.map((c) => c.title); },
+      async getTree() { return structuredClone(tree); },
+      async create(d) {
+        if (failTitle && d.title === failTitle) throw new Error('Simulated bookmark apply failure');
+        const p = find(tree, d.parentId);
+        const node = { id: `bm-${++seq}`, parentId: d.parentId, title: d.title ?? '', ...(d.url ? { url: d.url } : { children: [] }) };
+        p.children.splice(d.index ?? p.children.length, 0, node);
+        return structuredClone(node);
+      },
+      async update(id, c) { const n = find(tree, id); if (n) Object.assign(n, c); return structuredClone(n); },
+      async move(id) { return { id }; },
+      async remove(id) { remove(tree, id); },
+      async removeTree(id) { remove(tree, id); },
+    };
+  };
+
+  let docA = createDefaultDoc();
+  let stateA = { ...createEmptySyncState(), fileEnabled: true, bookmarksEnabled: true, bookmarksInitialized: true, primaryRoute: 'file' };
+  let mapA = { entries: {}, tombstones: [], orderKeys: {} };
+  const bmA = makeBmApi([{ id: 'a1', parentId: '1', title: 'Shared', url: 'https://shared.example/' }]);
+
+  let docB = structuredClone(docA);
+  let stateB = { ...createEmptySyncState(), fileEnabled: true, bookmarksEnabled: true, bookmarksInitialized: true, primaryRoute: 'file' };
+  let mapB = { entries: {}, tombstones: [], orderKeys: {} };
+  const bmB = makeBmApi([{ id: 'b1', parentId: '1', title: 'Shared', url: 'https://shared.example/' }]);
+
+  let failReplaceA = false;
+  const coordA = createSyncCoordinator({
+    getDoc: () => docA,
+    replaceDoc: async (d) => { if (failReplaceA) return false; docA = structuredClone(d); return true; },
+    loadState: async () => structuredClone(stateA),
+    saveState: async (s) => { stateA = structuredClone(s); },
+    getHandle: async () => handle,
+    getBookmarksApi: () => bmA,
+    loadBookmarksMap: async () => structuredClone(mapA),
+    saveBookmarksMap: async (m) => { mapA = structuredClone(m); },
+  });
+  const coordB = createSyncCoordinator({
+    getDoc: () => docB,
+    replaceDoc: async (d) => { docB = structuredClone(d); return true; },
+    loadState: async () => structuredClone(stateB),
+    saveState: async (s) => { stateB = structuredClone(s); },
+    getHandle: async () => handle,
+    getBookmarksApi: () => bmB,
+    loadBookmarksMap: async () => structuredClone(mapB),
+    saveBookmarksMap: async (m) => { mapB = structuredClone(m); },
+  });
+
+  await coordA.runFileSync(key);
+  await coordB.runFileSync(key);
+  await bmB.create({ parentId: '1', title: 'RemoteBM', url: 'https://remote-bm.example/' });
+  await coordB.runFileSync(key);
+
+  addDial(docA, 'https://local-a.example/', 'LocalA');
+  bmA.setFailTitle('RemoteBM');
+  const firstFail = await coordA.runFileSync(key);
+  assert.equal(firstFail.ok, false, 'first sync fails when bookmark create throws');
+  assert.equal(stateA.pendingRemoteApply, true, 'checkpoint marks pendingRemoteApply while local apply is incomplete');
+
+  bmA.setFailTitle(null);
+  const retry = await coordA.runFileSync(key);
+  assert.equal(retry.ok, true, 'retry sync succeeds');
+  assert.equal(stateA.pendingRemoteApply ?? false, false, 'pendingRemoteApply clears after retry completes');
+  await coordB.runFileSync(key);
+
+  assert.equal(bmA.barTitles().includes('RemoteBM'), true, 'Browser A receives RemoteBM on retry instead of erasing it');
+  assert.equal(bmB.barTitles().includes('RemoteBM'), true, 'Browser B keeps RemoteBM after re-sync');
+
+  // Verify replaceDoc returning false after remote write keeps uploadedCheckpoint instead of reverting to stale state.
+  addDial(docB, 'https://remote-dial-2.example/', 'RemoteDial2');
+  await coordB.runFileSync(key);
+  addDial(docA, 'https://local-a-2.example/', 'LocalA2');
+  const genBefore = stateA.lastGeneration;
+  failReplaceA = true;
+  const failDoc = await coordA.runFileSync(key);
+  assert.equal(failDoc.ok, false);
+  assert.ok(stateA.lastGeneration > genBefore, 'uploaded generation is preserved when local replaceDoc returns false');
+  assert.equal(stateA.pendingRemoteApply, true, 'pendingRemoteApply stays true when local replaceDoc fails');
+  failReplaceA = false;
+  const recoverDoc = await coordA.runFileSync(key);
+  assert.equal(recoverDoc.ok, true);
+  assert.equal(docA.dials.some((d) => d.title === 'RemoteDial2'), true, 'remote dial survives retry after replaceDoc failure');
+});
+
+test('retained bookmarklet folder prunes active ids on push, keeps moved empty synced subfolders, and reuses folder on Replace undo', async () => {
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { readLocalBookmarks } = await import('../.test-build/sync/bookmarks.js');
+
+  const key = await deriveMasterKey('retained-folder-lifecycle-key!');
+  let remoteText = '';
+  const handle = {
+    name: 'sync.fntsync',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return { size: remoteText.length, async text() { return remoteText; } }; },
+    async createWritable() {
+      let buf = '';
+      return { async write(c) { buf += String(c); }, async close() { remoteText = buf; }, async abort() {} };
+    },
+  };
+
+  // Case 1: Adding a syncable bookmark into a retained folder and pushing must prune its id from retainedUnsyncedFolderIds.
+  const tree = [{
+    id: '0', title: '', children: [
+      {
+        id: '1', parentId: '0', title: 'Bookmarks Bar', children: [
+          {
+            id: 'f1', parentId: '1', title: 'Scripts', children: [
+              { id: 'js1', parentId: 'f1', title: 'JS', url: 'javascript:alert(1)' },
+              { id: 'b2', parentId: 'f1', title: 'Added', url: 'https://added.example/' },
+            ],
+          },
+        ],
+      },
+      { id: '2', parentId: '0', title: 'Other Bookmarks', children: [] },
+    ],
+  }];
+  let seq = 10;
+  const find = (nodes, id) => {
+    for (const n of nodes) {
+      if (n.id === id) return n;
+      if (n.children) { const hit = find(n.children, id); if (hit) return hit; }
+    }
+    return null;
+  };
+  const remove = (nodes, id) => {
+    for (const n of nodes) {
+      if (!n.children) continue;
+      const i = n.children.findIndex((c) => c.id === id);
+      if (i >= 0) { n.children.splice(i, 1); return true; }
+      if (remove(n.children, id)) return true;
+    }
+    return false;
+  };
+  const bmApi = {
+    async getTree() { return structuredClone(tree); },
+    async create(d) {
+      const p = find(tree, d.parentId);
+      const node = { id: `c-${++seq}`, parentId: d.parentId, title: d.title ?? '', ...(d.url ? { url: d.url } : { children: [] }) };
+      p.children.splice(d.index ?? p.children.length, 0, node);
+      return structuredClone(node);
+    },
+    async update(id, c) { const n = find(tree, id); if (n) Object.assign(n, c); return structuredClone(n); },
+    async move(id, dest) {
+      const node = find(tree, id);
+      if (node) {
+        remove(tree, id);
+        const p = find(tree, dest.parentId);
+        node.parentId = dest.parentId;
+        p.children.splice(dest.index ?? p.children.length, 0, node);
+      }
+      return { id };
+    },
+    async remove(id) { remove(tree, id); },
+    async removeTree(id) { remove(tree, id); },
+  };
+
+  let doc = createDefaultDoc();
+  let state = { ...createEmptySyncState(), fileEnabled: true, bookmarksEnabled: true, bookmarksInitialized: true, primaryRoute: 'file' };
+  let map = { entries: {}, tombstones: [], orderKeys: {}, retainedUnsyncedFolderIds: ['f1'] };
+  const coord = createSyncCoordinator({
+    getDoc: () => doc,
+    replaceDoc: async (d) => { doc = structuredClone(d); return true; },
+    loadState: async () => structuredClone(state),
+    saveState: async (s) => { state = structuredClone(s); },
+    getHandle: async () => handle,
+    getBookmarksApi: () => bmApi,
+    loadBookmarksMap: async () => structuredClone(map),
+    saveBookmarksMap: async (m) => { map = structuredClone(m); },
+  });
+
+  const pushRes = await coord.runFileSync(key);
+  assert.equal(pushRes.ok, true);
+  assert.equal((map.retainedUnsyncedFolderIds ?? []).includes('f1'), false, 'reactivated folder pruned from retainedUnsyncedFolderIds on push');
+
+  // Delete the added bookmark while keeping Scripts folder: must NOT tombstone Scripts.
+  tree[0].children[0].children[0].children.pop();
+  const f1Entry = Object.values(map.entries).find((e) => e.browserId === 'f1');
+  const afterDelRead = await readLocalBookmarks(bmApi, map, Date.now() + 5000);
+  assert.equal(afterDelRead.payload.tombstones.some((t) => t.id === f1Entry.syncedId), false, 'intact folder must not be tombstoned when its bookmark is deleted');
+
+  // Case 2: Moving a synced empty subfolder inside a retained folder must keep emitting and not tombstone the subfolder.
+  const subTree = [{
+    id: '0', title: '', children: [
+      {
+        id: '1', parentId: '0', title: 'Bookmarks Bar', children: [
+          {
+            id: 'f-ret', parentId: '1', title: 'Retained', children: [
+              { id: 'js2', parentId: 'f-ret', title: 'JS', url: 'javascript:void(0)' },
+              { id: 'sub-empty', parentId: 'f-ret', title: 'SyncedEmpty', children: [] },
+            ],
+          },
+        ],
+      },
+      { id: '2', parentId: '0', title: 'Other Bookmarks', children: [] },
+    ],
+  }];
+  const subApi = { async getTree() { return structuredClone(subTree); } };
+  const subMap = {
+    entries: {
+      'bmf-sub': { syncedId: 'bmf-sub', browserId: 'sub-empty', kind: 'folder', parentId: 'toolbar', title: 'SyncedEmpty', position: 0, updatedAt: 1000 },
+    },
+    tombstones: [],
+    orderKeys: { 'bmf-sub': '000010' },
+    retainedUnsyncedFolderIds: ['f-ret'],
+  };
+  const subSnap = await readLocalBookmarks(subApi, subMap, 2000);
+  assert.equal(subSnap.payload.items.some((i) => i.id === 'bmf-sub'), true, 'synced empty subfolder inside retained folder stays emitted');
+  assert.equal(subSnap.payload.tombstones.some((t) => t.id === 'bmf-sub'), false, 'synced empty subfolder inside retained folder is not tombstoned');
+
+  // Case 3: Undo of first-sync Replace with a bookmarklet folder must reuse existing folder instead of duplicating it.
+  let docU = createDefaultDoc();
+  let stateU = { ...createEmptySyncState(), fileEnabled: true, bookmarksEnabled: true, bookmarksInitialized: false, primaryRoute: 'file' };
+  let mapU = { entries: {}, tombstones: [], orderKeys: {} };
+  const treeU = [{
+    id: '0', title: '', children: [
+      {
+        id: '1', parentId: '0', title: 'Bookmarks Bar', children: [
+          {
+            id: 'f-bmlet', parentId: '1', title: 'Tools', children: [
+              { id: 'js3', parentId: 'f-bmlet', title: 'Clip', url: 'javascript:alert(2)' },
+              { id: 'b-tool', parentId: 'f-bmlet', title: 'ToolSite', url: 'https://tool.example/' },
+            ],
+          },
+        ],
+      },
+      { id: '2', parentId: '0', title: 'Other Bookmarks', children: [] },
+    ],
+  }];
+  let uSeq = 1;
+  const findU = (nodes, id) => {
+    for (const n of nodes) {
+      if (n.id === id) return n;
+      if (n.children) { const hit = findU(n.children, id); if (hit) return hit; }
+    }
+    return null;
+  };
+  const removeU = (nodes, id) => {
+    for (const n of nodes) {
+      if (!n.children) continue;
+      const i = n.children.findIndex((c) => c.id === id);
+      if (i >= 0) { n.children.splice(i, 1); return true; }
+      if (removeU(n.children, id)) return true;
+    }
+    return false;
+  };
+  const bmApiU = {
+    async getTree() { return structuredClone(treeU); },
+    async create(d) {
+      const p = findU(treeU, d.parentId);
+      const node = { id: `u-${++uSeq}`, parentId: d.parentId, title: d.title ?? '', ...(d.url ? { url: d.url } : { children: [] }) };
+      p.children.splice(d.index ?? p.children.length, 0, node);
+      return structuredClone(node);
+    },
+    async update(id, c) { const n = findU(treeU, id); if (n) Object.assign(n, c); return structuredClone(n); },
+    async move(id) { return { id }; },
+    async remove(id) { removeU(treeU, id); },
+    async removeTree(id) { removeU(treeU, id); },
+  };
+  // Remote currently holds remoteText from pushRes (does not contain Tools folder).
+  const coordU = createSyncCoordinator({
+    getDoc: () => docU,
+    replaceDoc: async (d) => { docU = structuredClone(d); return true; },
+    loadState: async () => structuredClone(stateU),
+    saveState: async (s) => { stateU = structuredClone(s); },
+    getHandle: async () => handle,
+    getBookmarksApi: () => bmApiU,
+    loadBookmarksMap: async () => structuredClone(mapU),
+    saveBookmarksMap: async (m) => { mapU = structuredClone(m); },
+  });
+  const repRes = await coordU.runFileSync(key, 'file', { firstSyncMode: 'replace', bookmarksFirstSyncMode: 'replace' });
+  assert.equal(repRes.ok, true);
+  assert.equal(coordU.canUndo(), true);
+  const undoRes = await coordU.undoLastMerge();
+  assert.equal(undoRes.ok, true);
+  const toolsFolders = treeU[0].children[0].children.filter((n) => n.title === 'Tools');
+  assert.equal(toolsFolders.length, 1, 'Replace undo reuses retained bookmarklet folder instead of creating a duplicate');
+  assert.equal(toolsFolders[0].children.some((c) => c.title === 'ToolSite'), true, 'restored bookmark returns inside existing Tools folder');
+});

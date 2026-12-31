@@ -210,13 +210,13 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         updatedAt: item.updatedAt,
       };
     }
+    const activeBrowserIds = new Set(Object.values(entries).map((e) => e.browserId));
+    const retained = (bmPrep.localMap.retainedUnsyncedFolderIds ?? []).filter((id) => !activeBrowserIds.has(id));
     await saveBookmarksMap({
       entries,
       tombstones: bmPrep.snap.payload.tombstones,
       orderKeys: bmPrep.snap.payload.orderKeys,
-      ...(bmPrep.localMap.retainedUnsyncedFolderIds?.length
-        ? { retainedUnsyncedFolderIds: bmPrep.localMap.retainedUnsyncedFolderIds }
-        : {}),
+      ...(retained.length > 0 ? { retainedUnsyncedFolderIds: retained } : {}),
     });
   };
 
@@ -241,7 +241,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     bookmarksReplaced: boolean;
     docRestored?: boolean;
     preState?: SyncState | null;
-    preBookmarks?: { payload: SyncBookmarksPayload; map: LocalBookmarksMap } | null;
+    preBookmarks?: {
+      payload: SyncBookmarksPayload;
+      map: LocalBookmarksMap;
+      browserIdBySyncedId: Record<string, string>;
+    } | null;
   } | null = null;
 
   const canUndo = () => {
@@ -311,12 +315,26 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         }
         try {
           const curMap = await loadBookmarksMap();
-          const curSnap = await readLocalBookmarks(bmApi, curMap);
+          const curMapForUndo: LocalBookmarksMap = {
+            entries: curMap.entries,
+            tombstones: curMap.tombstones,
+            orderKeys: curMap.orderKeys,
+          };
+          const curSnap = await readLocalBookmarks(bmApi, curMapForUndo);
+          const preBrowserIds: Record<string, string> = { ...preBookmarks.browserIdBySyncedId };
+          for (const entry of Object.values(preBookmarks.map.entries)) {
+            preBrowserIds[entry.syncedId] = entry.browserId;
+          }
+          const mergedUndoMap: LocalBookmarksMap = {
+            entries: { ...preBookmarks.map.entries, ...curMap.entries },
+            tombstones: curMap.tombstones,
+            orderKeys: curMap.orderKeys,
+          };
           const restoredMap = await applyBookmarksToBrowser(
             bmApi,
             preBookmarks.payload,
-            curMap,
-            curSnap.browserIdBySyncedId,
+            mergedUndoMap,
+            { ...preBrowserIds, ...curSnap.browserIdBySyncedId },
             'replace',
             undefined,
             async (partial) => { await saveBookmarksMap(partial); },
@@ -416,12 +434,26 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       }
       try {
         const curMap = await loadBookmarksMap();
-        const curSnap = await readLocalBookmarks(bmApi, curMap);
+        const curMapForUndo: LocalBookmarksMap = {
+          entries: curMap.entries,
+          tombstones: curMap.tombstones,
+          orderKeys: curMap.orderKeys,
+        };
+        const curSnap = await readLocalBookmarks(bmApi, curMapForUndo);
+        const preBrowserIds: Record<string, string> = { ...preBookmarks.browserIdBySyncedId };
+        for (const entry of Object.values(preBookmarks.map.entries)) {
+          preBrowserIds[entry.syncedId] = entry.browserId;
+        }
+        const mergedUndoMap: LocalBookmarksMap = {
+          entries: { ...preBookmarks.map.entries, ...curMap.entries },
+          tombstones: curMap.tombstones,
+          orderKeys: curMap.orderKeys,
+        };
         const restoredMap = await applyBookmarksToBrowser(
           bmApi,
           preBookmarks.payload,
-          curMap,
-          curSnap.browserIdBySyncedId,
+          mergedUndoMap,
+          { ...preBrowserIds, ...curSnap.browserIdBySyncedId },
           'replace',
           undefined,
           async (partial) => { await saveBookmarksMap(partial); },
@@ -729,7 +761,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             return { ok: false, code: 'wrong-passphrase', message: keyCheck.message, wallpaperNote };
           }
           divergedSameGen = Boolean(check.divergedSameGeneration);
-          const isSameAsLast = state.lastEnvelopeHash !== null && check.hash === state.lastEnvelopeHash;
+          const isSameAsLast =
+            state.lastEnvelopeHash !== null &&
+            check.hash === state.lastEnvelopeHash &&
+            !state.pendingRemoteApply;
           if (isSameAsLast && !localDirty && !forceReadRemoteForBookmarks) {
             let backupState: string | null = state.status.backupState ?? null;
             const retryFailedMirror = Boolean(backupState && /failed/i.test(backupState));
@@ -843,7 +878,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
               let undoPreMerge: Doc | null = null;
               const replaceBmUndo =
                 (applied.replaced || effectiveBmMode === 'replace') && bmPrep.active && mergedBookmarksToApply
-                  ? { payload: structuredClone(bmPrep.snap.payload), map: structuredClone(bmPrep.localMap) }
+                  ? {
+                      payload: structuredClone(bmPrep.snap.payload),
+                      map: structuredClone(bmPrep.localMap),
+                      browserIdBySyncedId: structuredClone(bmPrep.snap.browserIdBySyncedId),
+                    }
                   : null;
               const undoKind: 'merge' | 'replace' = applied.replaced || Boolean(replaceBmUndo) ? 'replace' : 'merge';
               if (docChanged) {
@@ -920,6 +959,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
                 nextState.bookmarksInitialized = true;
               }
               nextState.previousBase = nextPreviousBase(state, applied.generation);
+              nextState.pendingRemoteApply = false;
               nextState.lastVaultSalt = key.vaultSalt;
               nextState.lastKdfIterations = key.iterations;
               transport.applyReadEtag?.(nextState, state, remote.etag);
@@ -978,6 +1018,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         lastKdfIterations: key.iterations,
         lastKeyVerifier: nextState.rememberKey ? await computeKeyVerifier(key) : null,
         failedWallpaper: nextState.failedWallpaper ?? null,
+        pendingRemoteApply: true,
       };
       transport.applyWriteEtag?.(uploadedCheckpoint, written.etag);
       try {
@@ -989,7 +1030,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       // Commit merged doc and offer Undo only after outbound write succeeds.
       const outboundBmReplaceUndo =
         runOpts?.bookmarksFirstSyncMode === 'replace' && bmPrep.active && mergedBookmarksToApply
-          ? { payload: structuredClone(bmPrep.snap.payload), map: structuredClone(bmPrep.localMap) }
+          ? {
+              payload: structuredClone(bmPrep.snap.payload),
+              map: structuredClone(bmPrep.localMap),
+              browserIdBySyncedId: structuredClone(bmPrep.snap.browserIdBySyncedId),
+            }
           : null;
       let outboundUndoPreMerge: Doc | null = null;
       let outboundUndoKind: 'merge' | 'replace' = outboundBmReplaceUndo ? 'replace' : 'merge';
@@ -1007,10 +1052,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         }
         const saved = await deps.replaceDoc(nextDoc);
         if (!saved) {
-          await updateStatus(state, {
+          await updateStatus(uploadedCheckpoint, {
             route: transport.routeLabel,
             needsReconnect: false,
-            backupState: backupStateWhenPrimaryFailed(state, transport.route),
+            backupState: backupStateWhenPrimaryFailed(uploadedCheckpoint, transport.route),
             wallpaperNote,
             result: transport.localSaveFailMessage,
           });
@@ -1075,6 +1120,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       }
 
       nextState.previousBase = nextPreviousBase(state, packed.generation);
+      nextState.pendingRemoteApply = false;
       nextState.lastGeneration = packed.generation;
       nextState.lastEnvelopeHash = envHash;
       nextState.knownAncestors = mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors, mergedRemoteAncestors);
@@ -1286,7 +1332,11 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       }
       const replaceBmUndoManual =
         (applied.replaced || effectiveBmMode === 'replace') && bmPrep.active && applied.mergedBookmarks
-          ? { payload: structuredClone(bmPrep.snap.payload), map: structuredClone(bmPrep.localMap) }
+          ? {
+              payload: structuredClone(bmPrep.snap.payload),
+              map: structuredClone(bmPrep.localMap),
+              browserIdBySyncedId: structuredClone(bmPrep.snap.browserIdBySyncedId),
+            }
           : null;
       const manualUndoKind: 'merge' | 'replace' = applied.replaced || Boolean(replaceBmUndoManual) ? 'replace' : 'merge';
       let manualUndoPreMerge: Doc | null = null;

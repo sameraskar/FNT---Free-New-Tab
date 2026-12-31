@@ -2196,3 +2196,67 @@ test('primary WebDAV read failure never unlocks from secondary mirror, and Recon
     }
   });
 });
+
+test('enabling WebDAV as secondary backup mirror refuses non-envelope remote file without sending PUT', async () => {
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { saveSyncState, persistSyncKeyPreference } = await import('../.test-build/sync/state.js');
+  const { saveSyncFileHandle, clearSyncFileHandle } = await import('../.test-build/sync/file-route.js');
+
+  let putCalls = 0;
+  const fetchFn = async (_url, init = {}) => {
+    if ((init.method ?? 'GET').toUpperCase() === 'GET') {
+      return new Response('{"notes":"personal-non-sync-file"}', { status: 200 });
+    }
+    putCalls += 1;
+    return new Response(null, { status: 204 });
+  };
+
+  await withSyncUiEnv({ grantOrigin: true }, fetchFn, async () => {
+    const key = await deriveMasterKey('secondary-mirror-non-env-key!');
+    await persistSyncKeyPreference(key, true);
+    await saveSyncFileHandle({
+      name: 'primary.fntsync',
+      async queryPermission() { return 'granted'; },
+      async requestPermission() { return 'granted'; },
+      async getFile() { return new File([''], 'primary.fntsync'); },
+      async createWritable() { return { async write() {}, async close() {} }; },
+    });
+    await saveSyncState({
+      ...createEmptySyncState(),
+      fileEnabled: true,
+      primaryRoute: 'file',
+      rememberKey: true,
+      lastVaultSalt: key.vaultSalt,
+      lastKdfIterations: key.iterations,
+    });
+
+    try {
+      let doc = createDefaultDoc(false);
+      const section = buildSyncSection({
+        getDoc: () => doc,
+        replaceDoc: async (next) => { doc = next; return true; },
+        rerenderAll: () => undefined,
+      });
+      document.body.append(section);
+
+      const urlInput = await waitFor(() => section.querySelector('input[type="url"]'), 2000, 'WebDAV url input');
+      const userInput = section.querySelector('input[autocomplete="username"]');
+      const passInput = section.querySelector('input[type="password"]');
+      urlInput.value = 'https://dav.example.com/other.json';
+      userInput.value = 'alice';
+      passInput.value = 'app-pass';
+      const enableBtn = [...section.querySelectorAll('button')].find((b) => b.textContent === 'Enable WebDAV');
+      enableBtn.click();
+
+      await waitFor(
+        () => /not a Free New Tab sync file/i.test(section.textContent ?? ''),
+        2000,
+        'non-envelope secondary mirror error',
+      );
+      assert.equal(putCalls, 0, 'secondary mirror setup must never PUT over an unrelated file');
+    } finally {
+      await clearSyncFileHandle();
+    }
+  });
+});

@@ -1,4 +1,5 @@
 import { SYNC_MAX_ENVELOPE_BYTES } from './types';
+import { parseEnvelopeShape } from './crypto';
 import { extensionApi } from '../platform/index';
 
 export const WEBDAV_CONFIG_KEY = 'sync.webdav.v1';
@@ -182,16 +183,6 @@ function mapHttpError(status: number, action: 'read' | 'write'): { code: WebDavE
   };
 }
 
-function parseGenerationFromEnvelopeText(text: string): number | null {
-  try {
-    const parsed = JSON.parse(text) as { generation?: unknown; kind?: unknown };
-    if (parsed?.kind !== 'sync-envelope') return null;
-    return typeof parsed.generation === 'number' && Number.isInteger(parsed.generation) ? parsed.generation : null;
-  } catch {
-    return null;
-  }
-}
-
 export async function webdavGet(
   cfg: WebDavConfig,
   fetchImpl: typeof fetch = fetch,
@@ -355,12 +346,19 @@ export async function webdavPut(
       return { ok: false, code: check.code, status: check.status, error: check.error };
     }
     if (!check.empty) {
-      const remoteGen = parseGenerationFromEnvelopeText(check.text);
-      if (remoteGen !== null && remoteGen > opts.expectedGeneration) {
+      const shape = parseEnvelopeShape(check.text);
+      if (!shape.ok) {
         return {
           ok: false,
           code: 'precondition',
-          error: `Remote WebDAV file already has a newer generation (${remoteGen}). Sync again to merge before uploading.`,
+          error: 'Remote WebDAV file is not a Free New Tab sync file. Choose a new file path or an existing sync file so unrelated data is not overwritten.',
+        };
+      }
+      if (shape.envelope.generation > opts.expectedGeneration) {
+        return {
+          ok: false,
+          code: 'precondition',
+          error: `Remote WebDAV file already has a newer generation (${shape.envelope.generation}). Sync again to merge before uploading.`,
         };
       }
     }

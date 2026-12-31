@@ -349,13 +349,14 @@ export async function readLocalBookmarks(
   const seenBrowserIds = new Set<string>();
   const matchedSyncedIds = new Set<string>();
   const retainedUnsyncedSet = new Set(localMap.retainedUnsyncedFolderIds ?? []);
-  const folderHasSyncableBookmark = (folder: BrowserBookmarkNode): boolean => {
+  const folderHasSyncableOrMappedDescendant = (folder: BrowserBookmarkNode): boolean => {
     if (!Array.isArray(folder.children)) return false;
     for (const ch of folder.children) {
       if (ch.type === 'separator') continue;
+      if (entryByBrowserId.has(ch.id)) return true;
       if (typeof ch.url === 'string') {
         if (canonicalBookmarkUrl(ch.url) !== null) return true;
-      } else if (folderHasSyncableBookmark(ch)) {
+      } else if (folderHasSyncableOrMappedDescendant(ch)) {
         return true;
       }
     }
@@ -462,7 +463,7 @@ export async function readLocalBookmarks(
       }
 
       // Folder node
-      if (retainedUnsyncedSet.has(node.id) && !folderHasSyncableBookmark(node)) {
+      if (retainedUnsyncedSet.has(node.id) && !folderHasSyncableOrMappedDescendant(node)) {
         continue;
       }
       seenBrowserIds.add(node.id);
@@ -1334,7 +1335,7 @@ export async function applyBookmarksToBrowser(
     const partialEntries: Record<string, LocalBookmarkMapEntry> = {};
     const activeBrowserIds = new Set<string>();
     for (const entry of Object.values(localMap.entries)) {
-      if (removedIds.has(entry.browserId)) continue;
+      if (removedIds.has(entry.browserId) || retainedUnsyncedFolderIds.has(entry.browserId)) continue;
       const mappedSid = adoptedIdMap?.[entry.syncedId] ?? entry.syncedId;
       partialEntries[mappedSid] = { ...entry, syncedId: mappedSid };
     }

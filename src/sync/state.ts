@@ -191,6 +191,7 @@ function normalizeState(raw: unknown): SyncState {
       typeof raw.failedWallpaper.localHash === 'string'
         ? { remoteHash: raw.failedWallpaper.remoteHash, localHash: raw.failedWallpaper.localHash }
         : null,
+    ...(raw.pendingRemoteApply === true ? { pendingRemoteApply: true } : {}),
     status: {
       lastSyncedAt: typeof statusRaw.lastSyncedAt === 'string' ? statusRaw.lastSyncedAt : null,
       route: statusRoute,

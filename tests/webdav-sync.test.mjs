@@ -65,13 +65,26 @@ test('webdavGet and webdavPut request shapes, If-Match ETag, 412, and generation
   assert.equal(put412.ok, false);
   assert.equal(put412.code, 'precondition');
 
+  const validEnvelope = (generation) => JSON.stringify({
+    kind: 'sync-envelope',
+    formatVersion: 1,
+    generation,
+    updatedAt: new Date().toISOString(),
+    deviceId: 'test-dev',
+    kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations: 600_000, vaultSalt: 'AAAAAAAAAAAAAAAAAAAAAA==' },
+    cipher: 'AES-256-GCM',
+    salt: 'AAAAAAAAAAAAAAAAAAAAAA==',
+    iv: 'AAAAAAAAAAAAAAAA',
+    ciphertext: 'AAAAAAAAAAAAAAAAAAAAAA==',
+  });
+
   // Generation fallback blocks overwrite when server already has a higher generation.
   const fallbackBlocked = await webdavPut(CFG, '{}', {
     etag: null,
     expectedGeneration: 1,
     fetchImpl: async (_url, init) => {
       if (init.method === 'GET') {
-        return new Response('{"kind":"sync-envelope","generation":5}', { status: 200 });
+        return new Response(validEnvelope(5), { status: 200 });
       }
       throw new Error('PUT must not run when remote generation is newer');
     },
@@ -81,13 +94,13 @@ test('webdavGet and webdavPut request shapes, If-Match ETag, 412, and generation
 
   // Server rejecting If-Match with 501 falls back to GET generation check + plain PUT.
   const fallbackMethods = [];
-  const fallbackOk = await webdavPut(CFG, '{"kind":"sync-envelope","generation":3}', {
+  const fallbackOk = await webdavPut(CFG, validEnvelope(3), {
     etag: '"v2"',
     expectedGeneration: 2,
     fetchImpl: async (_url, init) => {
       fallbackMethods.push({ method: init.method, ifMatch: init.headers['If-Match'] });
       if (init.method === 'PUT' && init.headers['If-Match']) return new Response('', { status: 501 });
-      if (init.method === 'GET') return new Response('{"kind":"sync-envelope","generation":2}', { status: 200 });
+      if (init.method === 'GET') return new Response(validEnvelope(2), { status: 200 });
       return new Response('', { status: 201, headers: { ETag: '"v3"' } });
     },
   });
@@ -917,4 +930,29 @@ test('webdavGet stops reading oversized streamed bodies at 16 MB and mirrorToFil
   assert.equal(resBad.ok, true);
   assert.equal(writes, 0, 'mirrorToFile must not overwrite a non-envelope file');
   assert.match(state.status.backupState ?? '', /failed/i);
+});
+
+test('webdavPut fallback refuses to overwrite non-envelope remote files when etag is null', async () => {
+  const { webdavPut } = await import('../.test-build/sync/webdav.js');
+  let putCalls = 0;
+  let body = '{"important":"unrelated-user-file"}';
+  const res = await webdavPut(
+    { url: 'https://dav.example.com/user.json', username: 'u', appPassword: 'p' },
+    '{"formatVersion":1,"generation":2,"kdf":{},"iv":"x","ciphertext":"y"}',
+    {
+      etag: null,
+      expectedGeneration: 2,
+      fetchImpl: async (_url, init = {}) => {
+        if ((init.method ?? 'GET').toUpperCase() === 'GET') {
+          return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        putCalls += 1;
+        body = String(init.body ?? '');
+        return new Response(null, { status: 204 });
+      },
+    },
+  );
+  assert.equal(res.ok, false, 'webdavPut must fail closed against non-envelope remote content');
+  assert.equal(putCalls, 0, 'PUT must never be sent over an unrelated remote file');
+  assert.equal(body, '{"important":"unrelated-user-file"}');
 });

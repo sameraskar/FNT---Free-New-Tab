@@ -189,6 +189,7 @@ export interface SyncState {
   primaryRoute: SyncRouteKind;
   rememberKey: boolean;
   failedWallpaper?: { remoteHash: string; localHash: string } | null;
+  pendingRemoteApply?: boolean;
   status: SyncRouteStatus;
 }
 
