@@ -153,21 +153,21 @@ export async function computeBaseSnapshot(
   wallpaperBlobHash?: string | null,
 ): Promise<SyncBaseSnapshot> {
   const hashObj = async (v: unknown) => sha256Hex(canonicalStringify(v));
-  const dials: Record<string, string> = {};
+  const dials: Record<string, string> = Object.create(null);
   for (const d of doc.dials) dials[d.id] = await hashObj(entityCompareShape(d));
-  const folders: Record<string, string> = {};
+  const folders: Record<string, string> = Object.create(null);
   for (const f of doc.folders) folders[f.id] = await hashObj(entityCompareShape(f));
-  const todos: Record<string, string> = {};
+  const todos: Record<string, string> = Object.create(null);
   for (const t of doc.todos) todos[t.id] = await hashObj(entityCompareShape(t));
-  const notes: Record<string, string> = {};
+  const notes: Record<string, string> = Object.create(null);
   for (const n of doc.notes) notes[n.id] = await hashObj(n);
-  const weatherCities: Record<string, string> = {};
+  const weatherCities: Record<string, string> = Object.create(null);
   for (const c of doc.weatherCities) weatherCities[c.id] = await hashObj(c);
-  const settingsFields: Record<string, string> = {};
+  const settingsFields: Record<string, string> = Object.create(null);
   for (const key of SYNCED_SETTING_KEYS) {
     settingsFields[key] = await hashObj(normalizedSettingValue(doc.settings, key));
   }
-  const customEngines: Record<string, string> = {};
+  const customEngines: Record<string, string> = Object.create(null);
   for (const eng of doc.settings.customEngines ?? []) {
     customEngines[eng.id] = await hashObj(eng);
   }
@@ -709,7 +709,7 @@ export async function mergeDocuments(
       const untouchedSincePrior = Boolean(
         options.hadPriorBase &&
         options.priorBase?.customEngines &&
-        id in options.priorBase.customEngines &&
+        Object.prototype.hasOwnProperty.call(options.priorBase.customEngines, id) &&
         lHash === options.priorBase.customEngines[id],
       );
       if (engTomb && (engTomb.deletedAt >= localDocTs || untouchedSincePrior)) {
@@ -717,7 +717,7 @@ export async function mergeDocuments(
         nextTombstones.push(engTomb);
         continue;
       }
-      if (baseEngines && id in baseEngines) {
+      if (baseEngines && Object.prototype.hasOwnProperty.call(baseEngines, id)) {
         if (lHash === baseEngines[id]) {
           settingsChanged = true;
           nextTombstones.push({ id, kind: 'customEngine', deletedAt: now });
@@ -730,12 +730,18 @@ export async function mergeDocuments(
     }
     if (!l && r) {
       const engTomb = combinedTombstones.get(`customEngine:${id}`);
-      if (engTomb && engTomb.deletedAt >= remoteDocTs) {
+      const rHash = await hashObj(r);
+      const untouchedSincePrior = Boolean(
+        options.hadPriorBase &&
+        options.priorBase?.customEngines &&
+        Object.prototype.hasOwnProperty.call(options.priorBase.customEngines, id) &&
+        rHash === options.priorBase.customEngines[id],
+      );
+      if (engTomb && (engTomb.deletedAt >= remoteDocTs || untouchedSincePrior)) {
         nextTombstones.push(engTomb);
         continue;
       }
-      if (baseEngines && id in baseEngines) {
-        const rHash = await hashObj(r);
+      if (baseEngines && Object.prototype.hasOwnProperty.call(baseEngines, id)) {
         if (rHash === baseEngines[id]) {
           nextTombstones.push({ id, kind: 'customEngine', deletedAt: now });
           continue;
@@ -853,7 +859,7 @@ export async function mergeDocuments(
       const untouchedSincePrior = Boolean(
         options.hadPriorBase &&
         options.priorBase?.weatherCities &&
-        id in options.priorBase.weatherCities &&
+        Object.prototype.hasOwnProperty.call(options.priorBase.weatherCities, id) &&
         lHash === options.priorBase.weatherCities[id],
       );
       if (cityTomb && (cityTomb.deletedAt >= localDocTs || untouchedSincePrior)) {
@@ -861,7 +867,7 @@ export async function mergeDocuments(
         nextTombstones.push(cityTomb);
         continue;
       }
-      if (baseCities && id in baseCities) {
+      if (baseCities && Object.prototype.hasOwnProperty.call(baseCities, id)) {
         if (lHash === baseCities[id]) {
           // Deleted on remote, unchanged locally: keep deleted.
           report.deleted += 1;
@@ -875,12 +881,18 @@ export async function mergeDocuments(
     }
     if (!l && r) {
       const cityTomb = combinedTombstones.get(`weatherCity:${id}`);
-      if (cityTomb && cityTomb.deletedAt >= remoteDocTs) {
+      const rHash = await hashObj(r);
+      const untouchedSincePrior = Boolean(
+        options.hadPriorBase &&
+        options.priorBase?.weatherCities &&
+        Object.prototype.hasOwnProperty.call(options.priorBase.weatherCities, id) &&
+        rHash === options.priorBase.weatherCities[id],
+      );
+      if (cityTomb && (cityTomb.deletedAt >= remoteDocTs || untouchedSincePrior)) {
         nextTombstones.push(cityTomb);
         continue;
       }
-      if (baseCities && id in baseCities) {
-        const rHash = await hashObj(r);
+      if (baseCities && Object.prototype.hasOwnProperty.call(baseCities, id)) {
         if (rHash === baseCities[id]) {
           // Deleted locally, unchanged remotely: do not resurrect.
           nextTombstones.push({ id, kind: 'weatherCity', deletedAt: now });

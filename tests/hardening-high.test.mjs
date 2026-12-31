@@ -669,13 +669,15 @@ test('validateTemplate rejects URL credentials, validateDoc clamps extreme futur
   ];
   blankNameDoc.settings.customEngines = [
     { id: 'e-blank', name: '   ', urlTemplate: 'https://search.example/?q=%s', color: '#112233' },
+    { id: '__proto__', name: 'ProtoEngine', urlTemplate: 'https://proto.example/?q=%s', color: '#112233' },
+    { id: 'constructor', name: 'CtorEngine', urlTemplate: 'https://ctor.example/?q=%s', color: '#112233' },
     { id: 'e-ok', name: '  Kagi  ', urlTemplate: 'https://kagi.example/?q=%s', color: '#112233' },
   ];
   const checkedNames = validateDoc(blankNameDoc);
   assert.equal(checkedNames.ok, true);
   assert.deepEqual(checkedNames.doc.weatherCities.map((c) => c.name), ['Lisbon'], 'blank weather city name dropped and valid name trimmed');
-  assert.deepEqual(checkedNames.doc.settings.customEngines.map((e) => e.name), ['Kagi'], 'blank custom engine name dropped and valid name trimmed');
-  assert.equal(checkedNames.sanitized.enginesDropped, 1, 'blank custom engine counted as dropped');
+  assert.deepEqual(checkedNames.doc.settings.customEngines.map((e) => e.name), ['Kagi'], 'blank and dangerous-id custom engines dropped and valid name trimmed');
+  assert.equal(checkedNames.sanitized.enginesDropped, 3, 'blank and dangerous-id custom engines counted as dropped');
 
   // Benchmarking (198.18.0.0/15) and 6to4 (2002::/16) hosts are rejected by icon-import SSRF checks.
   const { downloadIcon } = await import('../.test-build/data/icon-import.js');

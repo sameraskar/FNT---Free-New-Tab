@@ -372,7 +372,7 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
   const refresh = () => {
     renderRail();
     if (active === 'todos' || active === 'notes') {
-      if (active === 'notes' && panel.querySelector('.note-inline')) return;
+      if (active === 'notes' && (panel.querySelector('.note-inline') || body.dataset.notesOpening === '1')) return;
       const focused = document.activeElement;
       const interactingInsidePanel = focused instanceof HTMLElement
         && panel.contains(focused)

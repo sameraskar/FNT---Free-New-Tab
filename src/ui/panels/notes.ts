@@ -11,8 +11,13 @@ export function renderNotesPanel(ctx: PanelRendererCtx): void {
   const newBtn = el('button', { class: 'btn btn-primary', type: 'button', text: 'New note' });
   newBtn.addEventListener('click', async () => {
     let created: Note | null = null;
-    await ctx.mutate((d) => { created = addNote(d); });
-    if (created) openNoteInline(ctx, (created as Note).id);
+    body.dataset.notesOpening = '1';
+    try {
+      await ctx.mutate((d) => { created = addNote(d); });
+      if (created) openNoteInline(ctx, (created as Note).id);
+    } finally {
+      delete body.dataset.notesOpening;
+    }
   });
   const toolbar = el(
     'div',

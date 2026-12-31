@@ -147,7 +147,7 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
       .filter((e) => {
         // A template must be https and contain %s: an imported file must never
         // hand the search box a javascript: or plain-http destination.
-        const ok = Boolean(e.id) && e.name.length > 0 && !builtinIds.has(e.id) && !seenEngineIds.has(e.id) && validateTemplate(e.urlTemplate);
+        const ok = Boolean(e.id) && !DANGEROUS_ID_KEYS.has(e.id) && e.name.length > 0 && !builtinIds.has(e.id) && !seenEngineIds.has(e.id) && validateTemplate(e.urlTemplate);
         if (ok) seenEngineIds.add(e.id);
         else counts.enginesDropped += 1;
         return ok;

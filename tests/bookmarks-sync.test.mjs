@@ -1412,3 +1412,25 @@ test('retained bookmarklet folder prunes active ids on push, keeps moved empty s
   assert.equal(toolsFolders.length, 1, 'Replace undo reuses retained bookmarklet folder instead of creating a duplicate');
   assert.equal(toolsFolders[0].children.some((c) => c.title === 'ToolSite'), true, 'restored bookmark returns inside existing Tools folder');
 });
+
+test('validateSyncBookmarksPayload rejects dangerous prototype IDs and computeBookmarkHashes uses null-prototype map', async () => {
+  const { validateSyncBookmarksPayload, computeBookmarkHashes } = await import('../.test-build/sync/bookmarks.js');
+  const validated = validateSyncBookmarksPayload({
+    items: [
+      { id: '__proto__', parentId: 'toolbar', kind: 'bookmark', title: 'Bad1', url: 'https://bad1.example/', position: 0, updatedAt: 1000 },
+      { id: 'constructor', parentId: 'toolbar', kind: 'bookmark', title: 'Bad2', url: 'https://bad2.example/', position: 1, updatedAt: 1000 },
+      { id: 'prototype', parentId: 'toolbar', kind: 'folder', title: 'Bad3', position: 2, updatedAt: 1000 },
+      { id: 'bm-safe', parentId: 'toolbar', kind: 'bookmark', title: 'Safe', url: 'https://safe.example/', position: 3, updatedAt: 1000 },
+    ],
+    tombstones: [
+      { id: '__proto__', deletedAt: 1000 },
+      { id: 'bm-gone', deletedAt: 1000 },
+    ],
+    orderKeys: { __proto__: '000010', 'bm-safe': '000010' },
+  });
+  assert.equal(validated.ok, true);
+  assert.deepEqual(validated.payload.items.map((i) => i.id), ['bm-safe'], 'dangerous prototype bookmark IDs dropped');
+  assert.deepEqual(validated.payload.tombstones.map((t) => t.id), ['bm-gone'], 'dangerous prototype tombstone IDs dropped');
+  const hashes = await computeBookmarkHashes(validated.payload.items);
+  assert.equal(Object.getPrototypeOf(hashes), null, 'bookmark hash map uses null prototype');
+});

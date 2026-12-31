@@ -408,3 +408,63 @@ test('external clear during an in-flight replace is not resurrected and notifies
   assert.equal(stored, null, 'cleared storage stays cleared after aborted in-flight replace');
   assert.equal(lastAction, 'cleared', 'aborted in-flight replace reports cleared action');
 });
+
+test('external clear during post-write readBack window resets state, notifies cleared, and does not resurrect on follow-up save or replace', async () => {
+  for (const mode of ['save', 'replace']) {
+    let stored = createDefaultDoc();
+    addDial(stored, 'https://before-clear.example/', 'BeforeClear');
+    let listener = null;
+    let lastAction = null;
+    let triggerClearOnNextGet = false;
+    let armed = true;
+
+    const adapter = {
+      async get() {
+        if (triggerClearOnNextGet) {
+          triggerClearOnNextGet = false;
+          stored = null;
+          listener?.(null);
+          return null;
+        }
+        return stored ? structuredClone(stored) : null;
+      },
+      async set(doc) {
+        stored = structuredClone(doc);
+        if (armed) {
+          armed = false;
+          triggerClearOnNextGet = true;
+        }
+      },
+      async clear() { stored = null; },
+      async getBlob() { return null; },
+      async putBlob() {},
+      async deleteBlob() {},
+      onExternalChange(cb) {
+        listener = cb;
+        return () => { listener = null; };
+      },
+    };
+
+    const store = new DocStore(adapter, structuredClone(stored), undefined, (_d, action) => { lastAction = action; });
+    store.listenForExternalChanges();
+
+    if (mode === 'save') {
+      await assert.rejects(
+        () => store.save((d) => { addDial(d, 'https://during-save.example/', 'DuringSave'); }),
+        (err) => err instanceof SaveConflictError,
+      );
+    } else {
+      const replacement = createDefaultDoc(false);
+      addDial(replacement, 'https://during-replace.example/', 'DuringReplace');
+      await assert.rejects(
+        () => store.replace(replacement),
+        (err) => err instanceof SaveConflictError,
+      );
+    }
+
+    assert.equal(lastAction, 'cleared', `${mode}: readBack-window clear notifies cleared`);
+    assert.equal(store.get().dials.some((d) => d.title === 'BeforeClear'), false, `${mode}: in-memory doc resets to default`);
+    await store.save((d) => { d.settings.theme = 'light'; });
+    assert.equal(stored.dials.some((d) => d.title === 'BeforeClear'), false, `${mode}: follow-up save does not resurrect cleared dials`);
+  }
+});

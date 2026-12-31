@@ -44,13 +44,18 @@ let sessionWriteFailed = false;
 let cachedSyncEnabled = false;
 const boundOnChanged = new WeakSet<object>();
 let keyBroadcastChannel: (BroadcastChannel & { unref?: () => void }) | null = null;
+const SYNC_KEY_TAB_ID =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `tab-${Math.random().toString(36).slice(2)}-${Date.now()}`;
 
 function ensureKeyBroadcastListener(): void {
-  if (getExtSessionStorage() || keyBroadcastChannel || typeof BroadcastChannel !== 'function') return;
+  if (keyBroadcastChannel || typeof BroadcastChannel !== 'function') return;
   try {
     const ch = new BroadcastChannel(SYNC_KEY_CHANNEL_NAME) as BroadcastChannel & { unref?: () => void };
     ch.addEventListener('message', (ev: MessageEvent) => {
-      if ((ev.data as { type?: unknown } | null)?.type === 'clear-key') {
+      const data = ev.data as { type?: unknown; senderId?: unknown } | null;
+      if (data?.type === 'clear-key' && data.senderId !== SYNC_KEY_TAB_ID) {
         sessionKey = null;
         keepingSessionKeyInMemory = false;
         sessionWriteFailed = false;
@@ -67,7 +72,7 @@ function broadcastKeyCleared(): void {
   if (typeof BroadcastChannel !== 'function') return;
   try {
     const ch = new BroadcastChannel(SYNC_KEY_CHANNEL_NAME);
-    ch.postMessage({ type: 'clear-key' });
+    ch.postMessage({ type: 'clear-key', senderId: SYNC_KEY_TAB_ID });
     ch.close();
   } catch {
     /* ignore */
@@ -377,7 +382,8 @@ export async function persistSyncKeyPreference(key: SyncKeyMaterial | null, reme
     } else {
       memStore.set(SYNC_KEY_STORAGE_KEY, { ...key });
     }
-    await bumpKeyEpoch();
+    const { failed } = await bumpKeyEpoch();
+    if (failed) broadcastKeyCleared();
     return;
   }
   if (st) {
@@ -385,7 +391,8 @@ export async function persistSyncKeyPreference(key: SyncKeyMaterial | null, reme
   } else {
     memStore.delete(SYNC_KEY_STORAGE_KEY);
   }
-  await bumpKeyEpoch();
+  const { failed } = await bumpKeyEpoch();
+  if (failed) broadcastKeyCleared();
 }
 
 export async function clearRememberedSyncKey(): Promise<void> {

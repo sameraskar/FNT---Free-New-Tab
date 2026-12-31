@@ -768,6 +768,18 @@ export class DocStore {
       }
       try {
         const readBack = await this.adapter.get();
+        if (this.externalClearDuringSave) {
+          if (readBack && readBack.writeNonce && readBack.writeNonce === working.writeNonce) {
+            try { await this.adapter.clear(); } catch { /* ignore */ }
+          }
+          this.doc = createDefaultDoc();
+          this.listeners.forEach((l) => l(this.doc));
+          this.onExternalUpdate?.(this.doc, 'cleared');
+          throw new SaveConflictError(
+            'Storage was cleared in another tab while saving, so this change was not applied.',
+            this.doc,
+          );
+        }
         let lost = false;
         if (readBack === null) {
           lost = true;
@@ -785,8 +797,12 @@ export class DocStore {
             this.doc = structuredClone(readBack);
             this.persisted();
             this.listeners.forEach((l) => l(this.doc));
+            this.onExternalUpdate?.(this.doc, 'conflict');
+          } else {
+            this.doc = createDefaultDoc();
+            this.listeners.forEach((l) => l(this.doc));
+            this.onExternalUpdate?.(this.doc, 'cleared');
           }
-          this.onExternalUpdate?.(this.doc, 'conflict');
           throw new SaveConflictError(
             'This page was showing an older version of your data. It has been updated, but your last change conflicted with something saved elsewhere and was not applied.',
             this.doc,
@@ -917,6 +933,18 @@ export class DocStore {
       // at the same revision or cleared concurrently must not be reported as restored.
       try {
         const readBack = await this.adapter.get();
+        if (this.externalClearDuringSave) {
+          if (readBack && readBack.writeNonce && readBack.writeNonce === next.writeNonce) {
+            try { await this.adapter.clear(); } catch { /* ignore */ }
+          }
+          this.doc = createDefaultDoc();
+          this.listeners.forEach((l) => l(this.doc));
+          this.onExternalUpdate?.(this.doc, 'cleared');
+          throw new SaveConflictError(
+            'Storage was cleared in another tab while saving, so this change was not applied.',
+            this.doc,
+          );
+        }
         let lost = false;
         if (readBack === null) {
           lost = true;
@@ -940,8 +968,12 @@ export class DocStore {
             this.doc = structuredClone(readBack);
             this.persisted();
             this.listeners.forEach((l) => l(this.doc));
+            this.onExternalUpdate?.(this.doc, 'conflict');
+          } else {
+            this.doc = createDefaultDoc();
+            this.listeners.forEach((l) => l(this.doc));
+            this.onExternalUpdate?.(this.doc, 'cleared');
           }
-          this.onExternalUpdate?.(this.doc, 'conflict');
           throw new SaveConflictError(
             'The restore was replaced by another change before it finished saving. This page now shows the version that is actually stored.',
             this.doc,

@@ -822,3 +822,77 @@ test('Firefox clearRememberedSyncKey broadcasts invalidation and throws an expli
     globalThis.chrome = prevChrome;
   }
 });
+
+test('sync key BroadcastChannel invalidates Chromium memory fallback, fires on persistSyncKeyPreference quota failure, and ignores self-delivery', async () => {
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const {
+    SYNC_KEY_EPOCH_KEY,
+    clearRememberedSyncKey,
+    loadRememberedSyncKey,
+    persistSyncKeyPreference,
+    resetInMemorySessionKey,
+  } = await import('../.test-build/sync/state.js');
+
+  const key1 = await deriveMasterKey('bc-fallback-key-1!');
+  const key2 = await deriveMasterKey('bc-fallback-key-2!');
+  const prevChrome = globalThis.chrome;
+  const siblingMsgs = [];
+  const sibling = new BroadcastChannel('freenewtab-sync-key');
+  sibling.addEventListener('message', (ev) => siblingMsgs.push(ev.data));
+
+  try {
+    // 1) Chromium session.set quota fallback still receives cross-tab BroadcastChannel clear-key.
+    resetInMemorySessionKey();
+    globalThis.chrome = {
+      storage: {
+        session: {
+          async get() { return {}; },
+          async set() { throw new Error('QuotaExceededError'); },
+          async remove() {},
+        },
+        local: {
+          async get() { return {}; },
+          async set() { throw new Error('QuotaExceededError'); },
+          async remove() {},
+        },
+        onChanged: { addListener() {} },
+      },
+    };
+    await persistSyncKeyPreference(key1, false);
+    assert.equal((await loadRememberedSyncKey())?.vaultSalt, key1.vaultSalt);
+    sibling.postMessage({ type: 'clear-key', senderId: 'other-tab' });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(await loadRememberedSyncKey(), null, 'Chromium memory fallback clears cached key on sibling BroadcastChannel clear-key');
+
+    // 2) persistSyncKeyPreference broadcasts clear-key when bumpKeyEpoch fails under quota.
+    resetInMemorySessionKey();
+    siblingMsgs.length = 0;
+    const localMap = { [SYNC_KEY_EPOCH_KEY]: 2 };
+    globalThis.chrome = {
+      storage: {
+        local: {
+          async get(k) {
+            if (Array.isArray(k)) return Object.fromEntries(k.map((x) => [x, localMap[x]]));
+            return { [k]: localMap[k] };
+          },
+          async set() { throw new Error('QuotaExceededError'); },
+          async remove(k) { delete localMap[k]; },
+        },
+        onChanged: { addListener() {} },
+      },
+    };
+    await persistSyncKeyPreference(key2, false);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(siblingMsgs.some((m) => m?.type === 'clear-key'), true, 'persistSyncKeyPreference broadcasts invalidation when bumpKeyEpoch hits quota');
+
+    // 3) Self-delivery race: unlocking immediately after a quota-failed clearRememberedSyncKey must NOT be wiped by its own broadcast.
+    await assert.rejects(() => clearRememberedSyncKey(), /storage is full/i);
+    await persistSyncKeyPreference(key1, false);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal((await loadRememberedSyncKey())?.vaultSalt, key1.vaultSalt, 'newly unlocked key survives own tab BroadcastChannel post');
+  } finally {
+    sibling.close();
+    resetInMemorySessionKey();
+    globalThis.chrome = prevChrome;
+  }
+});

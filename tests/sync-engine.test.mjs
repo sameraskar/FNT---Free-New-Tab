@@ -1777,3 +1777,33 @@ test('1.2.0 base lacking iconShadow does not raise a false conflict when local i
   );
   assert.equal(merged.doc.settings.iconShadow, false);
 });
+
+test('asymmetric divergence without proven base keeps locally deleted weatherCities and customEngines deleted and uses null-prototype hash maps', async () => {
+  const baseDoc = createDefaultDoc(false);
+  baseDoc.weatherCities = [{ id: 'city-1', name: 'Lisbon', latitude: 38.7, longitude: -9.1 }];
+  baseDoc.settings.customEngines = [{ id: 'eng-1', name: 'Kagi', urlTemplate: 'https://kagi.example/?q=%s', color: '#4F8DF7' }];
+  const priorBase = await computeBaseSnapshot(baseDoc, 1);
+  assert.equal(Object.getPrototypeOf(priorBase.customEngines), null, 'customEngines hash map uses null prototype');
+  assert.equal(Object.getPrototypeOf(priorBase.weatherCities), null, 'weatherCities hash map uses null prototype');
+
+  const localDoc = structuredClone(baseDoc);
+  localDoc.weatherCities = [];
+  localDoc.settings.customEngines = [];
+  localDoc.tombstones.push(
+    { id: 'city-1', kind: 'weatherCity', deletedAt: 1000 },
+    { id: 'eng-1', kind: 'customEngine', deletedAt: 1000 },
+  );
+  localDoc.updatedAt = new Date(1000).toISOString();
+
+  const remoteDoc = structuredClone(baseDoc);
+  addDial(remoteDoc, 'https://unrelated-remote.example/', 'Unrelated');
+  remoteDoc.updatedAt = new Date(2000).toISOString();
+
+  const merged = await mergeDocuments(localDoc, remoteDoc, null, {
+    hadPriorBase: true,
+    priorBase,
+    now: 3000,
+  });
+  assert.equal(merged.doc.weatherCities.length, 0, 'locally deleted weatherCity must not resurrect on asymmetric divergence');
+  assert.equal(merged.doc.settings.customEngines.length, 0, 'locally deleted customEngine must not resurrect on asymmetric divergence');
+});

@@ -22,6 +22,7 @@ import {
 export const SYNC_BOOKMARKS_MAP_KEY = 'sync.bookmarks.map.v1';
 const BOOKMARK_TOMBSTONE_MAX_COUNT = 2000;
 const CANONICAL_ROOTS = new Set<string>(['toolbar', 'other', 'menu', 'mobile']);
+const DANGEROUS_ID_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
 
 export interface BrowserBookmarkNode {
   id: string;
@@ -588,10 +589,11 @@ export function validateSyncBookmarksPayload(
   for (let i = 0; i < raw.items.length; i += 1) {
     const entry = raw.items[i];
     if (!isObj(entry)) continue;
-    const id = typeof entry.id === 'string' && entry.id.length > 0 ? entry.id : null;
+    const id = typeof entry.id === 'string' && entry.id.length > 0 && !DANGEROUS_ID_KEYS.has(entry.id) ? entry.id : null;
     const kind = entry.kind === 'bookmark' || entry.kind === 'folder' ? entry.kind : null;
     if (!id || !kind) continue;
-    const parentId = typeof entry.parentId === 'string' && entry.parentId.length > 0 ? entry.parentId : 'other';
+    const rawParent = typeof entry.parentId === 'string' && entry.parentId.length > 0 && !DANGEROUS_ID_KEYS.has(entry.parentId) ? entry.parentId : 'other';
+    const parentId = rawParent;
     const title = typeof entry.title === 'string' ? entry.title : '';
     const position = typeof entry.position === 'number' && Number.isFinite(entry.position) ? Math.max(0, Math.floor(entry.position)) : i;
     const updatedAt = typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt) && entry.updatedAt >= 0 ? entry.updatedAt : 0;
@@ -617,16 +619,16 @@ export function validateSyncBookmarksPayload(
   const tombstones: SyncBookmarkTombstone[] = Array.isArray(raw.tombstones)
     ? raw.tombstones
         .filter(isObj)
-        .filter((t) => typeof t.id === 'string' && t.id.length > 0 && typeof t.deletedAt === 'number' && Number.isFinite(t.deletedAt) && t.deletedAt >= 0)
+        .filter((t) => typeof t.id === 'string' && t.id.length > 0 && !DANGEROUS_ID_KEYS.has(t.id) && typeof t.deletedAt === 'number' && Number.isFinite(t.deletedAt) && t.deletedAt >= 0)
         .map((t) => ({ id: String(t.id), deletedAt: Number(t.deletedAt) }))
         .sort((a, b) => b.deletedAt - a.deletedAt)
         .slice(0, BOOKMARK_TOMBSTONE_MAX_COUNT)
     : [];
 
   const rawKeys = isObj(raw.orderKeys) ? raw.orderKeys : {};
-  const cleanKeys: Record<string, string> = {};
+  const cleanKeys: Record<string, string> = Object.create(null);
   for (const [k, v] of Object.entries(rawKeys)) {
-    if (typeof v === 'string' && v.length > 0) cleanKeys[k] = v;
+    if (!DANGEROUS_ID_KEYS.has(k) && typeof v === 'string' && v.length > 0) cleanKeys[k] = v;
   }
 
   return {
@@ -653,8 +655,9 @@ function bookmarkCompareShape(item: SyncBookmarkItem): unknown {
 export async function computeBookmarkHashes(
   items: ReadonlyArray<SyncBookmarkItem>,
 ): Promise<Record<string, string>> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   for (const item of items) {
+    if (DANGEROUS_ID_KEYS.has(item.id)) continue;
     out[item.id] = await sha256Hex(canonicalStringify(bookmarkCompareShape(item)));
   }
   return out;

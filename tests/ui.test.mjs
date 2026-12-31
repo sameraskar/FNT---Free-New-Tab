@@ -2325,6 +2325,45 @@ test('To-dos Hide/Show completed toggle retains keyboard focus on the toggle but
   assert.equal(doc.activeElement?.getAttribute('aria-expanded'), 'false');
 });
 
+test('clicking New note keeps the inline editor mounted and saves typed edits', async () => {
+  bindAppGlobals();
+  const { createRail } = await import('../.test-build/ui/panels.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+
+  const doc = dom.window.document;
+  doc.body.replaceChildren();
+  const panelHost = doc.createElement('div');
+  const pageDoc = createDefaultDoc(false);
+  pageDoc.settings.sidebarMode = 'always';
+  doc.body.append(panelHost);
+
+  let rail;
+  rail = createRail({
+    getDoc: () => pageDoc,
+    mutate: async (fn) => {
+      fn(pageDoc);
+      rail.refresh();
+    },
+  }, panelHost, () => {});
+  doc.body.append(rail.element);
+  rail.open('notes');
+  await new Promise((r) => setTimeout(r, 30));
+
+  const newBtn = [...panelHost.querySelectorAll('button')].find((b) => b.textContent === 'New note');
+  assert.ok(newBtn, 'New note button rendered');
+  newBtn.focus();
+  newBtn.click();
+  await new Promise((r) => setTimeout(r, 50));
+
+  const area = panelHost.querySelector('.note-inline .note-inline-area');
+  assert.ok(area, 'inline note editor stays mounted after New note triggers rail.refresh');
+  area.value = 'Saved right after New note';
+  area.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(pageDoc.notes[0]?.body, 'Saved right after New note', 'autosave persists typed edits in newly created note');
+  rail.close();
+});
+
 test('visual polish rules suppress hidden rail shadow, group page dots in one pill, soften quiet-dusk horizon, wrap todo actions, and mount onboarding before first paint', () => {
   assert.match(
     css,
