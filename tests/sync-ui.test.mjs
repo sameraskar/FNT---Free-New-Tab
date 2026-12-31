@@ -88,7 +88,11 @@ async function withSyncUiEnv(perms, fetchFn, fn) {
   } finally {
     // Allow trailing async render() / toast() callbacks inside the UI section to settle before tearing down DOM globals.
     await new Promise((r) => setTimeout(r, 60));
-    await clearRememberedSyncKey();
+    try {
+      await clearRememberedSyncKey();
+    } catch {
+      /* test may leave storage.local.set mocked to fail with quota */
+    }
     await clearWebDavConfig();
     document.body.replaceChildren();
     if (prevChrome) Object.defineProperty(globalThis, 'chrome', prevChrome);

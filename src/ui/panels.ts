@@ -377,13 +377,16 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
         && panel.contains(focused)
         && (focused.tagName === 'INPUT' || focused.tagName === 'TEXTAREA' || focused.tagName === 'SELECT');
       if (interactingInsidePanel) return;
+      const focusKey = focused instanceof HTMLElement && panel.contains(focused) ? focused.getAttribute('data-focus-key') : null;
       const focusAria = focused instanceof HTMLElement && panel.contains(focused) ? focused.getAttribute('aria-label') : null;
       const focusText = focused instanceof HTMLElement && panel.contains(focused) && focused.tagName === 'BUTTON' ? focused.textContent : null;
       void renderPanel(active).then(() => {
-        if (!focusAria && !focusText) return;
-        const restore = focusAria
-          ? panel.querySelector<HTMLElement>(`[aria-label="${focusAria.replace(/"/g, '\\"')}"]`)
-          : [...panel.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === focusText);
+        if (!focusKey && !focusAria && !focusText) return;
+        const restore = focusKey
+          ? [...panel.querySelectorAll<HTMLElement>('[data-focus-key]')].find((node) => node.getAttribute('data-focus-key') === focusKey)
+          : focusAria
+            ? panel.querySelector<HTMLElement>(`[aria-label="${focusAria.replace(/"/g, '\\"')}"]`)
+            : [...panel.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === focusText);
         restore?.focus({ preventScroll: true });
       });
     }

@@ -758,3 +758,67 @@ test('Firefox key epoch quota failure preserves current tab session key and sess
     globalThis.chrome = prevChrome;
   }
 });
+
+test('Firefox clearRememberedSyncKey broadcasts invalidation and throws an explicit error when key epoch quota fails', async () => {
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const {
+    SYNC_KEY_EPOCH_KEY,
+    SYNC_KEY_STORAGE_KEY,
+    clearRememberedSyncKey,
+    loadRememberedSyncKey,
+    persistSyncKeyPreference,
+    resetInMemorySessionKey,
+  } = await import('../.test-build/sync/state.js');
+
+  const keyOld = await deriveMasterKey('firefox-clear-epoch-quota-key');
+  const prevChrome = globalThis.chrome;
+  const siblingMessages = [];
+  const sibling = new BroadcastChannel('freenewtab-sync-key');
+  sibling.addEventListener('message', (ev) => siblingMessages.push(ev.data));
+
+  try {
+    resetInMemorySessionKey();
+    const localMap = { [SYNC_KEY_EPOCH_KEY]: 3, [SYNC_KEY_STORAGE_KEY]: { ...keyOld } };
+    let failSet = false;
+    globalThis.chrome = {
+      storage: {
+        local: {
+          async get(k) {
+            if (Array.isArray(k)) return Object.fromEntries(k.map((x) => [x, localMap[x]]));
+            return { [k]: localMap[k] };
+          },
+          async set(obj) {
+            if (failSet) {
+              const err = new Error('QUOTA_BYTES exceeded');
+              err.name = 'QuotaExceededError';
+              throw err;
+            }
+            Object.assign(localMap, obj);
+          },
+          async remove(k) { delete localMap[k]; },
+        },
+        onChanged: {
+          addListener() {},
+        },
+      },
+    };
+    await persistSyncKeyPreference(keyOld, true);
+    failSet = true;
+    await assert.rejects(
+      () => clearRememberedSyncKey(),
+      /storage is full/i,
+      'clearRememberedSyncKey surfaces explicit error when key epoch bump hits quota',
+    );
+    assert.equal(await loadRememberedSyncKey(), null, 'this tab still clears its own key');
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(
+      siblingMessages.some((m) => m?.type === 'clear-key'),
+      true,
+      'sibling tabs receive BroadcastChannel clear-key invalidation when storage epoch cannot be bumped',
+    );
+  } finally {
+    sibling.close();
+    resetInMemorySessionKey();
+    globalThis.chrome = prevChrome;
+  }
+});

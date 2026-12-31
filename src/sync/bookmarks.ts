@@ -59,6 +59,7 @@ export interface LocalBookmarksMap {
   entries: Record<string, LocalBookmarkMapEntry>;
   tombstones: SyncBookmarkTombstone[];
   orderKeys: Record<string, string>;
+  retainedUnsyncedFolderIds?: string[];
 }
 
 export function createEmptyBookmarksMap(): LocalBookmarksMap {
@@ -135,7 +136,16 @@ function normalizeBookmarksMap(raw: unknown): LocalBookmarksMap {
       if (typeof v === 'string' && v.length > 0) orderKeys[k] = v;
     }
   }
-  return { entries, tombstones, orderKeys };
+  const retainedUnsyncedFolderIds = Array.isArray(raw.retainedUnsyncedFolderIds)
+    ? [...new Set(raw.retainedUnsyncedFolderIds.filter((id): id is string => typeof id === 'string' && id.length > 0))]
+        .slice(0, SYNC_MAX_BOOKMARK_ITEMS)
+    : [];
+  return {
+    entries,
+    tombstones,
+    orderKeys,
+    ...(retainedUnsyncedFolderIds.length > 0 ? { retainedUnsyncedFolderIds } : {}),
+  };
 }
 
 export async function loadLocalBookmarksMap(): Promise<LocalBookmarksMap> {
@@ -338,6 +348,19 @@ export async function readLocalBookmarks(
   const browserIdBySyncedId: Record<string, string> = {};
   const seenBrowserIds = new Set<string>();
   const matchedSyncedIds = new Set<string>();
+  const retainedUnsyncedSet = new Set(localMap.retainedUnsyncedFolderIds ?? []);
+  const folderHasSyncableBookmark = (folder: BrowserBookmarkNode): boolean => {
+    if (!Array.isArray(folder.children)) return false;
+    for (const ch of folder.children) {
+      if (ch.type === 'separator') continue;
+      if (typeof ch.url === 'string') {
+        if (canonicalBookmarkUrl(ch.url) !== null) return true;
+      } else if (folderHasSyncableBookmark(ch)) {
+        return true;
+      }
+    }
+    return false;
+  };
   let totalVisited = 0;
 
   const claimMissingBookmark = (
@@ -439,6 +462,9 @@ export async function readLocalBookmarks(
       }
 
       // Folder node
+      if (retainedUnsyncedSet.has(node.id) && !folderHasSyncableBookmark(node)) {
+        continue;
+      }
       seenBrowserIds.add(node.id);
       const existing = entryByBrowserId.get(node.id);
       const match = existing && existing.kind === 'folder' ? existing : undefined;
@@ -1279,8 +1305,34 @@ export async function applyBookmarksToBrowser(
   }
 
   const removedIds = new Set<string>();
+  const retainedUnsyncedFolderIds = new Set<string>(localMap.retainedUnsyncedFolderIds ?? []);
+  const buildRetainedFolderList = (byId: Map<string, BrowserBookmarkNode>, activeBrowserIds: Set<string>): string[] => {
+    const hasUnsyncedLive = (id: string): boolean => {
+      const node = byId.get(id);
+      if (!node?.children) return false;
+      for (const ch of node.children) {
+        if (removedIds.has(ch.id)) continue;
+        if (typeof ch.url === 'string') {
+          if (!sanitizeUrl(ch.url)) return true;
+        } else if (ch.type !== 'separator' && hasUnsyncedLive(ch.id)) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const out: string[] = [];
+    for (const id of retainedUnsyncedFolderIds) {
+      if (removedIds.has(id) || activeBrowserIds.has(id)) continue;
+      const live = byId.get(id);
+      if (!live || live.type === 'separator' || typeof live.url === 'string' || roots.rootBrowserIds.has(id)) continue;
+      if (!hasUnsyncedLive(id)) continue;
+      out.push(id);
+    }
+    return out;
+  };
   const buildPartialMap = (): LocalBookmarksMap => {
     const partialEntries: Record<string, LocalBookmarkMapEntry> = {};
+    const activeBrowserIds = new Set<string>();
     for (const entry of Object.values(localMap.entries)) {
       if (removedIds.has(entry.browserId)) continue;
       const mappedSid = adoptedIdMap?.[entry.syncedId] ?? entry.syncedId;
@@ -1289,6 +1341,7 @@ export async function applyBookmarksToBrowser(
     for (const item of merged.items) {
       const bid = syncedToBrowser.get(item.id);
       if (!bid || removedIds.has(bid)) continue;
+      activeBrowserIds.add(bid);
       const live = liveById.get(bid);
       const liveUrl =
         item.kind === 'bookmark'
@@ -1305,10 +1358,12 @@ export async function applyBookmarksToBrowser(
         updatedAt: item.updatedAt,
       };
     }
+    const keptRetained = buildRetainedFolderList(liveById, activeBrowserIds);
     return {
       entries: partialEntries,
       tombstones: structuredClone(localMap.tombstones),
       orderKeys: structuredClone(localMap.orderKeys),
+      ...(keptRetained.length > 0 ? { retainedUnsyncedFolderIds: keptRetained } : {}),
     };
   };
 
@@ -1395,6 +1450,8 @@ export async function applyBookmarksToBrowser(
       if (rem.kind === 'folder' && folderHasUnsyncedBookmark(rem.browserId)) {
         // Keep folder intact when it holds non-http(s) bookmarks (e.g. bookmarklets);
         // its synced http(s) children were already removed individually above.
+        // Record the folder id so subsequent local reads do not re-emit it empty.
+        retainedUnsyncedFolderIds.add(rem.browserId);
         continue;
       }
       if (rem.kind === 'folder' && folderHasSurvivingSyncedChild(rem.browserId)) {
@@ -1559,9 +1616,11 @@ export async function applyBookmarksToBrowser(
   const finalTree = await bookmarksApi.getTree();
   const finalById = indexLiveNodes(finalTree);
   const nextEntries: Record<string, LocalBookmarkMapEntry> = {};
+  const activeBrowserIds = new Set<string>();
   for (const item of merged.items) {
     const bid = syncedToBrowser.get(item.id);
     if (!bid) continue;
+    activeBrowserIds.add(bid);
     const live = finalById.get(bid) ?? liveById.get(bid);
     const liveUrl =
       item.kind === 'bookmark'
@@ -1578,10 +1637,12 @@ export async function applyBookmarksToBrowser(
       updatedAt: item.updatedAt,
     };
   }
+  const keptRetained = buildRetainedFolderList(finalById, activeBrowserIds);
 
   return {
     entries: nextEntries,
     tombstones: structuredClone(merged.tombstones),
     orderKeys: structuredClone(merged.orderKeys),
+    ...(keptRetained.length > 0 ? { retainedUnsyncedFolderIds: keptRetained } : {}),
   };
 }

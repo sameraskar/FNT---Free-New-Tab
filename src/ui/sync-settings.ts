@@ -785,13 +785,22 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               type: 'button',
               text: 'Forget key',
               onclick: async () => {
+                let clearErr: unknown = null;
                 try {
                   await clearRememberedSyncKey();
+                } catch (err) {
+                  clearErr = err;
+                }
+                try {
                   const cur = await loadSyncState();
                   await safeSaveState({ ...cur, rememberKey: false, lastKeyVerifier: null });
-                  toast('Derived key cleared from this device');
                 } catch (err) {
-                  toast(reportErr(err, 'Could not clear remembered key.'));
+                  if (!clearErr) clearErr = err;
+                }
+                if (clearErr) {
+                  toast(reportErr(clearErr, 'Could not clear remembered key.'));
+                } else {
+                  toast('Derived key cleared from this device');
                 }
                 await render();
               },

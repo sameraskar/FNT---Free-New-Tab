@@ -102,6 +102,7 @@ export function renderTodosPanel(ctx: PanelRendererCtx): void {
       const toggleBtn = el('button', {
         class: 'todo-completed-toggle',
         type: 'button',
+        'data-focus-key': 'todo-completed-toggle',
         'aria-expanded': String(!collapsed),
         text: `${collapsed ? 'Show' : 'Hide'} completed (${completed.length})`,
         onclick: () => void commit((d) => { d.settings.todoCompletedCollapsed = !collapsed; }),

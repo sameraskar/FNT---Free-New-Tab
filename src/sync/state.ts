@@ -21,6 +21,7 @@ export async function computeKeyVerifier(key: SyncKeyMaterial): Promise<string> 
 export const SYNC_STATE_KEY = 'sync.state.v1';
 export const SYNC_KEY_STORAGE_KEY = 'sync.key.v1';
 export const SYNC_KEY_EPOCH_KEY = 'sync.keyEpoch.v1';
+const SYNC_KEY_CHANNEL_NAME = 'freenewtab-sync-key';
 
 function getExtStorage(): { get: (k: string | string[]) => Promise<Record<string, unknown>>; set: (obj: Record<string, unknown>) => Promise<void>; remove: (k: string) => Promise<void> } | null {
   return extensionApi('storage')?.storage?.local ?? null;
@@ -42,8 +43,39 @@ let keepingSessionKeyInMemory = false;
 let sessionWriteFailed = false;
 let cachedSyncEnabled = false;
 const boundOnChanged = new WeakSet<object>();
+let keyBroadcastChannel: (BroadcastChannel & { unref?: () => void }) | null = null;
+
+function ensureKeyBroadcastListener(): void {
+  if (getExtSessionStorage() || keyBroadcastChannel || typeof BroadcastChannel !== 'function') return;
+  try {
+    const ch = new BroadcastChannel(SYNC_KEY_CHANNEL_NAME) as BroadcastChannel & { unref?: () => void };
+    ch.addEventListener('message', (ev: MessageEvent) => {
+      if ((ev.data as { type?: unknown } | null)?.type === 'clear-key') {
+        sessionKey = null;
+        keepingSessionKeyInMemory = false;
+        sessionWriteFailed = false;
+      }
+    });
+    ch.unref?.();
+    keyBroadcastChannel = ch;
+  } catch {
+    /* ignore environments that disallow BroadcastChannel */
+  }
+}
+
+function broadcastKeyCleared(): void {
+  if (typeof BroadcastChannel !== 'function') return;
+  try {
+    const ch = new BroadcastChannel(SYNC_KEY_CHANNEL_NAME);
+    ch.postMessage({ type: 'clear-key' });
+    ch.close();
+  } catch {
+    /* ignore */
+  }
+}
 
 function ensureStorageListener(): void {
+  ensureKeyBroadcastListener();
   const onChanged = getExtStorageOnChanged();
   if (!onChanged || typeof onChanged.addListener !== 'function') return;
   if (boundOnChanged.has(onChanged)) return;
@@ -273,7 +305,7 @@ export async function loadRememberedSyncKey(): Promise<SyncKeyMaterial | null> {
   return null;
 }
 
-async function bumpKeyEpoch(): Promise<number> {
+async function bumpKeyEpoch(): Promise<{ epoch: number; failed: boolean }> {
   const st = getExtStorage();
   if (st) {
     let cur = sessionKeyEpoch;
@@ -288,17 +320,18 @@ async function bumpKeyEpoch(): Promise<number> {
     sessionKeyEpoch = next;
     try {
       await st.set({ [SYNC_KEY_EPOCH_KEY]: next });
+      return { epoch: sessionKeyEpoch, failed: false };
     } catch {
       // Revert to the last known stored epoch so this tab does not lock itself out after a restart.
       sessionKeyEpoch = cur;
+      return { epoch: sessionKeyEpoch, failed: true };
     }
-    return sessionKeyEpoch;
   }
   const cur = typeof memStore.get(SYNC_KEY_EPOCH_KEY) === 'number' ? (memStore.get(SYNC_KEY_EPOCH_KEY) as number) : sessionKeyEpoch;
   const next = cur + 1;
   sessionKeyEpoch = next;
   memStore.set(SYNC_KEY_EPOCH_KEY, next);
-  return next;
+  return { epoch: next, failed: false };
 }
 
 /**
@@ -370,5 +403,11 @@ export async function clearRememberedSyncKey(): Promise<void> {
   } else {
     memStore.delete(SYNC_KEY_STORAGE_KEY);
   }
-  await bumpKeyEpoch();
+  const { failed } = await bumpKeyEpoch();
+  if (failed) {
+    broadcastKeyCleared();
+    throw new Error(
+      'Browser storage is full. The sync key was cleared in this tab, but other open tabs could not be updated through storage. Close or reload other open tabs, free up space, and try again.',
+    );
+  }
 }

@@ -2287,6 +2287,44 @@ test('mobile CSS prevents summon overlap on open auto rail and wraps folder shee
   assert.match(css, /\.folder-head\s*\{[^}]*flex-wrap\s*:\s*wrap/, 'folder sheet header wraps cleanly on narrow viewports');
 });
 
+test('To-dos Hide/Show completed toggle retains keyboard focus on the toggle button', async () => {
+  bindAppGlobals();
+  const { createRail } = await import('../.test-build/ui/panels.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { addTodo } = await import('../.test-build/data/ops.js');
+
+  const doc = dom.window.document;
+  doc.body.replaceChildren();
+  const panelHost = doc.createElement('div');
+  const pageDoc = createDefaultDoc(false);
+  pageDoc.settings.sidebarMode = 'always';
+  const doneTodo = addTodo(pageDoc, 'Ship update');
+  doneTodo.done = true;
+  doc.body.append(panelHost);
+
+  let rail;
+  rail = createRail({
+    getDoc: () => pageDoc,
+    mutate: async (fn) => {
+      fn(pageDoc);
+      rail.refresh();
+    },
+  }, panelHost, () => {});
+  doc.body.append(rail.element);
+  rail.open('todos');
+  await new Promise((r) => setTimeout(r, 20));
+
+  const toggle = panelHost.querySelector('.todo-completed-toggle');
+  assert.ok(toggle, 'completed toggle button rendered');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  toggle.focus();
+  toggle.click();
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(doc.activeElement?.classList?.contains('todo-completed-toggle'), true, 'focus stays on completed toggle after label flips to Show');
+  assert.equal(doc.activeElement?.getAttribute('aria-expanded'), 'false');
+});
+
 test('source and test files contain no residual audit or group identifiers', async () => {
   const { readdirSync } = await import('node:fs');
   const { join } = await import('node:path');

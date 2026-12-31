@@ -214,6 +214,9 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       entries,
       tombstones: bmPrep.snap.payload.tombstones,
       orderKeys: bmPrep.snap.payload.orderKeys,
+      ...(bmPrep.localMap.retainedUnsyncedFolderIds?.length
+        ? { retainedUnsyncedFolderIds: bmPrep.localMap.retainedUnsyncedFolderIds }
+        : {}),
     });
   };
 

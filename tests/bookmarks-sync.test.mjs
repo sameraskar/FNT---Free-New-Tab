@@ -996,3 +996,89 @@ test('bookmark apply preserves Firefox separator positions between synced siblin
     'separator stays between synced sibling slots instead of getting pushed to the end',
   );
 });
+
+test('remotely deleted folder holding a bookmarklet stays local without resurrecting as an empty folder', async () => {
+  const { applyBookmarksToBrowser, mergeBookmarkTrees, readLocalBookmarks } = await import('../.test-build/sync/bookmarks.js');
+  const tree = [
+    {
+      id: 'root________',
+      title: '',
+      children: [
+        {
+          id: 'toolbar_____',
+          parentId: 'root________',
+          title: 'Bookmarks Toolbar',
+          children: [
+            {
+              id: 'f1',
+              parentId: 'toolbar_____',
+              title: 'Scripts',
+              index: 0,
+              children: [
+                { id: 'b1', parentId: 'f1', title: 'Docs', url: 'https://docs.example/', index: 0 },
+                { id: 'bmlet1', parentId: 'f1', title: 'Run', url: 'javascript:alert(1)', index: 1 },
+              ],
+            },
+          ],
+        },
+        { id: 'unfiled_____', parentId: 'root________', title: 'Other Bookmarks', children: [] },
+        { id: 'menu________', parentId: 'root________', title: 'Bookmarks Menu', children: [] },
+      ],
+    },
+  ];
+  const findParentList = (nodes, id) => {
+    for (const n of nodes) {
+      if (n.children) {
+        const idx = n.children.findIndex((c) => c.id === id);
+        if (idx >= 0) return { list: n.children, idx };
+        const nested = findParentList(n.children, id);
+        if (nested) return nested;
+      }
+    }
+    return null;
+  };
+  let creates = 0;
+  const api = {
+    async getTree() { return structuredClone(tree); },
+    async create(d) { creates += 1; return { id: `c-${creates}`, ...d }; },
+    async update(id, c) { const f = findParentList(tree, id); if (f) Object.assign(f.list[f.idx], c); return f?.list[f.idx]; },
+    async move(id) { return { id }; },
+    async remove(id) { const f = findParentList(tree, id); if (f) f.list.splice(f.idx, 1); },
+    async removeTree(id) { const f = findParentList(tree, id); if (f) f.list.splice(f.idx, 1); },
+  };
+  const localMap = {
+    entries: {
+      sf1: { syncedId: 'sf1', browserId: 'f1', kind: 'folder', parentId: 'toolbar', title: 'Scripts', position: 0, updatedAt: 1000 },
+      sb1: { syncedId: 'sb1', browserId: 'b1', kind: 'bookmark', parentId: 'sf1', title: 'Docs', url: 'https://docs.example/', position: 0, updatedAt: 1000 },
+    },
+    tombstones: [],
+    orderKeys: { sf1: '000010', sb1: '000010' },
+  };
+  const remoteEmpty = {
+    items: [],
+    tombstones: [
+      { id: 'sf1', deletedAt: 2000 },
+      { id: 'sb1', deletedAt: 2000 },
+    ],
+    orderKeys: {},
+  };
+
+  const afterApply = await applyBookmarksToBrowser(api, remoteEmpty, localMap, { sf1: 'f1', sb1: 'b1' }, 'merge');
+  const f1Node = tree[0].children[0].children.find((n) => n.id === 'f1');
+  assert.ok(f1Node, 'folder holding bookmarklet stays in browser');
+  assert.deepEqual(f1Node.children.map((c) => c.id), ['bmlet1'], 'synced child removed while bookmarklet remains');
+
+  const afterRead = await readLocalBookmarks(api, afterApply, 3000);
+  assert.equal(afterRead.payload.items.length, 0, 'retained bookmarklet-only folder must not re-emit as a new empty folder');
+
+  const remerged = await mergeBookmarkTrees(afterRead.payload, remoteEmpty, null, { mode: 'merge', now: 3500 });
+  assert.equal(remerged.payload.items.length, 0, 'second sync produces zero resurrected folders');
+  await applyBookmarksToBrowser(api, remerged.payload, afterApply, afterRead.browserIdBySyncedId, 'merge');
+  assert.equal(creates, 0, 'zero folders re-created on second sync');
+
+  // If the user later adds a syncable http(s) bookmark inside that retained folder, it syncs normally.
+  f1Node.children.push({ id: 'b2', parentId: 'f1', title: 'Added', url: 'https://added.example/', index: 1 });
+  const afterAdd = await readLocalBookmarks(api, afterApply, 4000);
+  assert.equal(afterAdd.payload.items.some((it) => it.kind === 'folder' && it.title === 'Scripts'), true, 'folder emits again once it holds a syncable bookmark');
+  assert.equal(afterAdd.payload.items.some((it) => it.kind === 'bookmark' && it.url === 'https://added.example/'), true, 'new syncable bookmark inside retained folder emits');
+});
