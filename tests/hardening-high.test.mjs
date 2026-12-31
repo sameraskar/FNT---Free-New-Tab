@@ -631,6 +631,7 @@ test('validateTemplate rejects URL credentials, validateDoc clamps extreme futur
   assert.equal(validateTemplate('https://user:pass@search.example/?q=%s'), false, 'template with credentials rejected');
 
   const doc = createDefaultDoc();
+  doc.updatedAt = '9999-12-31T23:59:59.999Z';
   doc.dials[0].updatedAt = 1e300;
   doc.tombstones = [
     { id: 'dup-t', kind: 'dial', deletedAt: 1000 },
@@ -638,9 +639,27 @@ test('validateTemplate rejects URL credentials, validateDoc clamps extreme futur
   ];
   const checked = validateDoc(doc);
   assert.equal(checked.ok, true);
-  assert.ok(checked.doc.dials[0].updatedAt < Date.now() + 86_400_000 * 365 * 51, 'extreme future timestamp clamped');
+  const maxAllowed = Date.now() + 86_400_000 * 365 * 51;
+  assert.ok(Date.parse(checked.doc.updatedAt) < maxAllowed, 'extreme future doc.updatedAt clamped');
+  assert.ok(checked.doc.dials[0].updatedAt < maxAllowed, 'extreme future timestamp clamped');
   assert.equal(checked.doc.tombstones.filter((t) => t.id === 'dup-t').length, 1, 'duplicate tombstones deduplicated');
   assert.equal(checked.doc.tombstones[0].deletedAt, 5000, 'newest duplicate tombstone kept');
+
+  // DocStore.replace must also clamp an extreme future doc.updatedAt instead of persisting it.
+  const { DocStore } = await import('../.test-build/data/store.js');
+  let storedDoc = createDefaultDoc();
+  const store = new DocStore({
+    async get() { return structuredClone(storedDoc); },
+    async set(next) { storedDoc = structuredClone(next); },
+    async clear() {},
+    async getBlob() { return null; },
+    async putBlob() {},
+    async deleteBlob() {},
+  }, structuredClone(storedDoc));
+  const futureDoc = createDefaultDoc();
+  futureDoc.updatedAt = '9999-12-31T23:59:59.999Z';
+  await store.replace(futureDoc);
+  assert.ok(Date.parse(storedDoc.updatedAt) < Date.now() + 86_400_000 * 365 * 51, 'performReplace clamps extreme future doc.updatedAt');
 
   const tDoc = createDefaultDoc();
   tDoc.dials[0].iconData = 'data:image/png;base64,SHORT';

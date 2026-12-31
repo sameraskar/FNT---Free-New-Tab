@@ -2159,13 +2159,26 @@ test('Escape closes only one overlay layer at a time across engine menu, folder 
   assert.equal(doc.querySelector('.engine-menu:not([hidden])'), null, 'engine menu closed on first Escape');
   assert.equal(rail.current(), 'todos', 'rail panel stays open on first Escape');
 
-  // Open folder scrim marker above rail panel: single Escape must leave rail panel open.
-  const scrim = doc.createElement('div');
-  scrim.className = 'folder-scrim';
-  doc.body.append(scrim);
+  // Open real folder overlay markup above rail panel: single Escape must leave rail panel open.
+  const folderOverlay = doc.createElement('div');
+  folderOverlay.className = 'folder-panel';
+  folderOverlay.setAttribute('role', 'dialog');
+  folderOverlay.setAttribute('aria-modal', 'true');
+  const folderSheet = doc.createElement('div');
+  folderSheet.className = 'folder-sheet';
+  folderOverlay.append(folderSheet);
+  const onFolderKey = (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      doc.removeEventListener('keydown', onFolderKey);
+      folderOverlay.remove();
+    }
+  };
+  doc.addEventListener('keydown', onFolderKey);
+  doc.body.append(folderOverlay);
   pressKey('Escape');
+  assert.equal(doc.querySelector('.folder-panel'), null, 'folder overlay closed on first Escape');
   assert.equal(rail.current(), 'todos', 'rail panel stays open while folder overlay owns Escape');
-  scrim.remove();
   pressKey('Escape');
   assert.equal(rail.current(), null, 'second Escape closes rail panel');
 

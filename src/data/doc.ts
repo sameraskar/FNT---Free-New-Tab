@@ -69,7 +69,7 @@ export function sanitizeColor(value: unknown, fallback: string): string {
   return fallback;
 }
 
-const MAX_FUTURE_MS = 86_400_000 * 365 * 50;
+export const MAX_FUTURE_MS = 86_400_000 * 365 * 50;
 const DANGEROUS_ID_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function validTs(value: unknown, fallback: number): number {
@@ -244,8 +244,9 @@ export function validateDoc(raw: unknown, opts: { enforceIconCap?: boolean } = {
     return { ok: false, error: 'File is missing dials or folders.' };
   }
   const now = Date.now();
+  const maxDocTs = now + MAX_FUTURE_MS;
   const parsedDocTs = typeof raw.updatedAt === 'string' ? Date.parse(raw.updatedAt) : NaN;
-  const fallbackTs = Number.isFinite(parsedDocTs) && parsedDocTs >= 0 ? parsedDocTs : now;
+  const fallbackTs = Number.isFinite(parsedDocTs) && parsedDocTs >= 0 ? Math.min(parsedDocTs, maxDocTs) : now;
   const seenFolderIds = new Set<string>();
   const nextFolderSuffix = new Map<string, number>();
   const folders: Folder[] = raw.folders
@@ -395,7 +396,10 @@ export function validateDoc(raw: unknown, opts: { enforceIconCap?: boolean } = {
     tombstones,
     weatherCities,
     wallpaperMeta: isObj(raw.wallpaperMeta) ? { updatedAt: String(raw.wallpaperMeta.updatedAt ?? '') } : null,
-    updatedAt: typeof raw.updatedAt === 'string' && Number.isFinite(Date.parse(raw.updatedAt)) ? raw.updatedAt : new Date().toISOString(),
+    updatedAt:
+      typeof raw.updatedAt === 'string' && Number.isFinite(parsedDocTs)
+        ? (parsedDocTs > maxDocTs ? new Date(maxDocTs).toISOString() : raw.updatedAt)
+        : new Date(now).toISOString(),
     deviceId: typeof raw.deviceId === 'string' && raw.deviceId.trim().length > 0 ? raw.deviceId : createDefaultDoc(false).deviceId,
     revision,
     ...(typeof raw.writeNonce === 'string' && raw.writeNonce.length > 0 ? { writeNonce: raw.writeNonce } : {}),

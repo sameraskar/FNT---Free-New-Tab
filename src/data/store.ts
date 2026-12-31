@@ -1,7 +1,7 @@
 import type { Doc } from '../types';
 import { DB_NAME, SCHEMA_VERSION } from '../config';
 import { createDefaultDoc } from './defaults';
-import { validateDoc, normalizeForCompare, type SanitizeCounts } from './doc';
+import { MAX_FUTURE_MS, validateDoc, normalizeForCompare, type SanitizeCounts } from './doc';
 import { migrateRawDoc, PRE_MIGRATION_BACKUP_PREFIX } from './migrate';
 import { extensionApi } from '../platform/index';
 
@@ -833,6 +833,7 @@ export class DocStore {
 
   private async performReplace(doc: Doc, allowWhileBlocked = false): Promise<Doc> {
     this.saving = true;
+    this.externalClearDuringSave = false;
     try {
       // A replace must win over what is stored right now, including a write
       // another tab made at a higher revision. Unless explicitly restoring over
@@ -885,9 +886,10 @@ export class DocStore {
       next.revision = Math.max(this.doc.revision, storedRevision, next.revision ?? 0) + 1;
       next.schemaVersion = SCHEMA_VERSION;
       const nowMs = Date.now();
+      const maxMs = nowMs + MAX_FUTURE_MS;
       const parsedTargetMs = typeof next.updatedAt === 'string' ? Date.parse(next.updatedAt) : NaN;
       next.updatedAt = Number.isFinite(parsedTargetMs) && parsedTargetMs > nowMs
-        ? next.updatedAt
+        ? new Date(Math.min(parsedTargetMs, maxMs)).toISOString()
         : new Date(nowMs).toISOString();
       next.writeNonce = nextWriteNonce();
       const beforeReplace = structuredClone(this.doc);
@@ -895,6 +897,21 @@ export class DocStore {
         await this.adapter.set(next);
       } catch (err) {
         throw toStorageWriteError(err);
+      }
+      if (this.externalClearDuringSave) {
+        try {
+          const post = await this.adapter.get();
+          if (post && post.writeNonce && post.writeNonce === next.writeNonce) {
+            await this.adapter.clear();
+          }
+        } catch { /* ignore */ }
+        this.doc = createDefaultDoc();
+        this.listeners.forEach((l) => l(this.doc));
+        this.onExternalUpdate?.(this.doc, 'cleared');
+        throw new SaveConflictError(
+          'Storage was cleared in another tab while saving, so this change was not applied.',
+          this.doc,
+        );
       }
       // Same read-back verify as a save: a restore that another tab overwrote
       // at the same revision or cleared concurrently must not be reported as restored.
@@ -941,6 +958,7 @@ export class DocStore {
       return this.doc;
     } finally {
       this.saving = false;
+      this.externalClearDuringSave = false;
     }
   }
 

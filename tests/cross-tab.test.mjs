@@ -368,3 +368,43 @@ test('external clear during an in-flight save is not resurrected and idle clear 
   await assert.rejects(() => savePromise, (err) => err instanceof SaveConflictError);
   assert.equal(stored, null, 'cleared storage stays cleared after aborted in-flight save');
 });
+
+test('external clear during an in-flight replace is not resurrected and notifies as cleared', async () => {
+  let listener = null;
+  let stored = createDefaultDoc();
+  let lastAction = null;
+  const setStarted = deferred();
+  const releaseSet = deferred();
+
+  const adapter = {
+    async get() { return stored ? structuredClone(stored) : null; },
+    async read() { return stored ? { state: 'valid', doc: structuredClone(stored) } : { state: 'empty' }; },
+    async set(next) {
+      setStarted.resolve();
+      await releaseSet.promise;
+      stored = structuredClone(next);
+    },
+    async clear() { stored = null; },
+    async getBlob() { return null; },
+    async putBlob() {},
+    async deleteBlob() {},
+    onExternalChange(cb) {
+      listener = cb;
+      return () => { listener = null; };
+    },
+  };
+
+  const store = new DocStore(adapter, structuredClone(stored), undefined, (_d, action) => { lastAction = action; });
+  store.listenForExternalChanges();
+
+  const replacement = createDefaultDoc(false);
+  addDial(replacement, 'https://replace-inflight.example/', 'ReplaceInFlight');
+  const replacePromise = store.replace(replacement);
+  await setStarted.promise;
+  listener(null);
+  stored = null;
+  releaseSet.resolve();
+  await assert.rejects(() => replacePromise, (err) => err instanceof SaveConflictError);
+  assert.equal(stored, null, 'cleared storage stays cleared after aborted in-flight replace');
+  assert.equal(lastAction, 'cleared', 'aborted in-flight replace reports cleared action');
+});

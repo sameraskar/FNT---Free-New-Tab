@@ -359,7 +359,7 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
   railDocEscape = () => {
     // A dialog or popup menu above the rail owns Escape until it is closed: one
     // press must not close the menu/dialog and the panel together.
-    if (isDialogOpen() || document.querySelector('.folder-scrim, .ctx-menu, .engine-menu:not([hidden])')) return;
+    if (isDialogOpen() || document.querySelector('.folder-panel, .ctx-menu, .engine-menu:not([hidden])')) return;
     if (active) close();
     else if (mode === 'auto' && railed) {
       setRaised(false);
