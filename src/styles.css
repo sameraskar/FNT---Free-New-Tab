@@ -496,7 +496,7 @@ main { flex: 1; }
   color: #f2f4f6;
 }
 :root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial:not(.dial-folder):not(.dial-add) .dial-tile > .letter {
-  background: rgba(18, 20, 23, 0.9);
+  background: rgba(18, 20, 23, 0.94);
   border-color: rgba(242, 244, 246, 0.34);
 }
 :root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial-folder .mini {

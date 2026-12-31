@@ -234,23 +234,39 @@ test('dark letter tiles, folder previews, and inactive page dots stay legible ov
   const mini = darkWall.match(/\.dial-folder \.mini\s*\{([^}]*)\}/)?.[1] ?? '';
   const dots = darkWall.match(/\.page-dots\s*\{([^}]*)\}/)?.[1] ?? '';
   const inactiveDot = darkWall.match(/\.page-dot::before\s*\{([^}]*)\}/)?.[1] ?? '';
-  assert.match(letter, /background:\s*rgba\(18,\s*20,\s*23,\s*0\.9\)/, 'letter tiles use an opaque dark backing at every wallpaper dim');
+  assert.match(letter, /background:\s*rgba\(18,\s*20,\s*23,\s*0\.94\)/, 'letter tiles use an opaque dark backing at every wallpaper dim');
   assert.match(mini, /background:\s*rgba\(18,\s*20,\s*23,\s*0\.55\)/, 'folder letter previews get a dark scrim');
   assert.match(dots, /background:\s*rgba\(18,\s*20,\s*23,\s*0\.84\)/, 'page-dot tray provides a dark backing');
   assert.match(inactiveDot, /background:\s*rgba\(242,\s*244,\s*246,\s*0\.72\)/, 'inactive dots have enough luminance against the tray');
 
-  const whiteGlyph = parseCssColor('#ffffff');
-  const letterBg = blendOver(parseCssColor('rgba(18, 20, 23, 0.9)'), parseCssColor('#ffffff'));
-  const letterRatio = contrastRgb(whiteGlyph, letterBg);
-  const folderTileBg = blendOver(parseCssColor('rgba(18, 20, 23, 0.64)'), parseCssColor('#ffffff'));
-  const miniBg = blendOver(parseCssColor('rgba(18, 20, 23, 0.55)'), folderTileBg);
-  const miniRatio = contrastRgb(whiteGlyph, miniBg);
-  const dotTrayBg = blendOver(parseCssColor('rgba(18, 20, 23, 0.84)'), parseCssColor('#ffffff'));
-  const inactiveDotColor = blendOver(parseCssColor('rgba(242, 244, 246, 0.72)'), dotTrayBg);
-  const dotRatio = contrastRgb(inactiveDotColor, dotTrayBg);
-  assert.ok(letterRatio >= 4.5, `letter glyph contrast ${letterRatio.toFixed(2)} >= 4.5 on the brightest wallpaper at dim 0`);
-  assert.ok(miniRatio >= 4.5, `folder preview glyph contrast ${miniRatio.toFixed(2)} >= 4.5 on the brightest wallpaper at dim 0`);
-  assert.ok(dotRatio >= 3, `inactive page dot contrast ${dotRatio.toFixed(2)} >= 3 on the brightest wallpaper at dim 0`);
+  const defaults = readFileSync(new URL('../src/data/defaults.ts', import.meta.url), 'utf8');
+  const letterColors = defaults.match(/const LETTER_COLORS = \[([^\]]+)\]/)?.[1]
+    .split(',').map((value) => parseCssColor(value.trim().replaceAll("'", '')));
+  assert.ok(letterColors?.length, 'all configured letter colors are measured');
+  const wallpapers = [
+    ['warm paper', parseCssColor('#f3f1ec')],
+    ['cool mist', parseCssColor('#eaf0f6')],
+    ['bright upload', parseCssColor('#eceae4')],
+  ];
+  const whiteGlyph = parseCssColor('#f2f4f6');
+  for (const [wallpaperName, wallpaper] of wallpapers) {
+    for (const dim of [0, 0.28]) {
+      const dimmed = blendOver(parseCssColor(`rgba(0, 0, 0, ${dim})`), wallpaper);
+      const letterBg = blendOver(parseCssColor('rgba(18, 20, 23, 0.94)'), dimmed);
+      for (const color of letterColors) {
+        const ratio = contrastRgb(color, letterBg);
+        assert.ok(ratio >= 4.5, `${wallpaperName}, dim ${dim}, letter ${color.r},${color.g},${color.b}: ${ratio.toFixed(2)} >= 4.5`);
+      }
+      const folderTileBg = blendOver(parseCssColor('rgba(18, 20, 23, 0.64)'), dimmed);
+      const miniBg = blendOver(parseCssColor('rgba(18, 20, 23, 0.55)'), folderTileBg);
+      const miniRatio = contrastRgb(whiteGlyph, miniBg);
+      assert.ok(miniRatio >= 4.5, `${wallpaperName}, dim ${dim}, folder preview glyph contrast ${miniRatio.toFixed(2)} >= 4.5`);
+      const dotTrayBg = blendOver(parseCssColor('rgba(18, 20, 23, 0.84)'), dimmed);
+      const inactiveDotColor = blendOver(parseCssColor('rgba(242, 244, 246, 0.72)'), dotTrayBg);
+      const dotRatio = contrastRgb(inactiveDotColor, dotTrayBg);
+      assert.ok(dotRatio >= 3, `${wallpaperName}, dim ${dim}, inactive page dot contrast ${dotRatio.toFixed(2)} >= 3`);
+    }
+  }
 });
 
 test('.rail-item .badge meets WCAG AA 4.5:1 contrast in both dark and light themes', () => {
