@@ -1316,9 +1316,10 @@ export async function applyBookmarksToBrowser(
       if (!node?.children) return false;
       for (const ch of node.children) {
         if (removedIds.has(ch.id)) continue;
+        if (ch.type === 'separator') return true;
         if (typeof ch.url === 'string') {
           if (!sanitizeUrl(ch.url)) return true;
-        } else if (ch.type !== 'separator' && hasUnsyncedLive(ch.id)) {
+        } else if (hasUnsyncedLive(ch.id)) {
           return true;
         }
       }
@@ -1552,7 +1553,13 @@ export async function applyBookmarksToBrowser(
       const postMoveById = indexLiveNodes(postMoveTree);
       for (const bid of deferredFolderRemovals) {
         const node = postMoveById.get(bid);
-        if (!node || (node.children && node.children.length > 0)) continue;
+        if (!node) continue;
+        if (node.children && node.children.length > 0) {
+          // Folder still holds unsynced children (e.g. a Firefox separator or bookmarklet);
+          // keep it locally and record it so readLocalBookmarks does not resurrect it empty.
+          retainedUnsyncedFolderIds.add(bid);
+          continue;
+        }
         try {
           await bookmarksApi.removeTree(bid);
           removedIds.add(bid);
@@ -1561,7 +1568,7 @@ export async function applyBookmarksToBrowser(
     }
 
     // Step 4: Enforce exact sibling order within each browser parent while
-    // preserving the positions of unsynced siblings (such as Firefox separators).
+    // preserving the exact slot indices of unsynced siblings (such as Firefox separators).
     const latestTree = await bookmarksApi.getTree();
     const latestById = indexLiveNodes(latestTree);
     const desiredByBrowserParent = new Map<string, SyncBookmarkItem[]>();
@@ -1591,17 +1598,46 @@ export async function applyBookmarksToBrowser(
       const liveOrder = (parentNode?.children ?? []).map((c) => c.id);
       const desiredIds = desiredItems.map((it) => syncedToBrowser.get(it.id)!).filter(Boolean);
       const desiredSet = new Set(desiredIds);
-      const existingSlots = liveOrder
-        .map((id, idx) => (desiredSet.has(id) ? idx : -1))
-        .filter((idx) => idx >= 0);
-      for (let i = 0; i < desiredIds.length; i += 1) {
-        const bid = desiredIds[i];
-        const targetIdx = i < existingSlots.length ? existingSlots[i] : liveOrder.length;
-        const currentIdx = liveOrder.indexOf(bid);
-        if (currentIdx === targetIdx) continue;
-        await bookmarksApi.move(bid, { parentId: browserParentId, index: targetIdx });
-        if (currentIdx >= 0) liveOrder.splice(currentIdx, 1);
-        liveOrder.splice(targetIdx, 0, bid);
+      const targetOrder: string[] = [];
+      let desiredCursor = 0;
+      for (const id of liveOrder) {
+        if (desiredSet.has(id)) {
+          if (desiredCursor < desiredIds.length) {
+            targetOrder.push(desiredIds[desiredCursor]);
+            desiredCursor += 1;
+          }
+        } else {
+          targetOrder.push(id);
+        }
+      }
+      while (desiredCursor < desiredIds.length) {
+        targetOrder.push(desiredIds[desiredCursor]);
+        desiredCursor += 1;
+      }
+      for (let i = 0; i < targetOrder.length; i += 1) {
+        const want = targetOrder[i];
+        if (liveOrder[i] === want) continue;
+        if (desiredSet.has(want)) {
+          const curIdx = liveOrder.indexOf(want);
+          if (curIdx === i || curIdx < 0) continue;
+          await bookmarksApi.move(want, { parentId: browserParentId, index: i });
+          liveOrder.splice(curIdx, 1);
+          liveOrder.splice(i, 0, want);
+        } else {
+          // Keep unsynced sibling (e.g. Firefox separator) untouched by shifting any
+          // synced items sitting ahead of it into their later target positions.
+          let guard = liveOrder.length * 2;
+          while (guard > 0 && liveOrder[i] !== want && desiredSet.has(liveOrder[i])) {
+            guard -= 1;
+            const displaced = liveOrder[i];
+            const unsyncedIdx = liveOrder.indexOf(want);
+            if (unsyncedIdx < 0) break;
+            const dest = Math.max(unsyncedIdx, Math.min(liveOrder.length - 1, targetOrder.indexOf(displaced)));
+            await bookmarksApi.move(displaced, { parentId: browserParentId, index: dest });
+            liveOrder.splice(i, 1);
+            liveOrder.splice(dest, 0, displaced);
+          }
+        }
       }
     }
   } catch (err) {

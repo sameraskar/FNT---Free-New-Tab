@@ -414,6 +414,79 @@ test('bookmark Replace Undo restores local bookmarks with concurrent doc change,
   assert.equal(dec.envelope.generation, genBeforeFresh, 'remote generation stays untouched after Replace Undo');
 });
 
+test('bookmarks-only Replace Undo with concurrent doc merge strips base.bookmarks and leaves remote doc untouched on follow-up sync', async () => {
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { addDial } = await import('../.test-build/data/ops.js');
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+
+  const key = await deriveMasterKey('bm-only-replace-undo-concurrent-doc!');
+  let remoteText = '';
+  const fetchImpl = async (_url, init) => {
+    const m = (init?.method ?? 'GET').toUpperCase();
+    if (m === 'GET') return remoteText ? new Response(remoteText, { status: 200, headers: { etag: '"e1"' } }) : new Response('', { status: 404 });
+    remoteText = String(init.body ?? '');
+    return new Response(null, { status: 204, headers: { etag: '"e2"' } });
+  };
+  const cfg = { url: 'https://dav.example.com/sync.json', username: 'u', appPassword: 'p' };
+
+  let docA = createDefaultDoc();
+  let stateA = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+  let bmMapA = { entries: {}, tombstones: [], orderKeys: {} };
+  const bmA = makeMockBookmarksApi([{ title: 'RemoteBM', url: 'https://remote-bm.example/' }]);
+  const coordA = createSyncCoordinator({
+    getDoc: () => docA,
+    replaceDoc: async (d) => { docA = d; return true; },
+    loadState: async () => structuredClone(stateA),
+    saveState: async (s) => { stateA = structuredClone(s); },
+    getWebDavConfig: async () => cfg,
+    fetchImpl,
+    getBookmarksApi: () => bmA,
+    loadBookmarksMap: async () => structuredClone(bmMapA),
+    saveBookmarksMap: async (m) => { bmMapA = structuredClone(m); },
+  });
+  await coordA.runWebDavSync(key);
+
+  let docB = structuredClone(docA);
+  let stateB = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: false };
+  let bmMapB = { entries: {}, tombstones: [], orderKeys: {} };
+  const bmB = makeMockBookmarksApi([{ title: 'LocalBM', url: 'https://local-bm.example/' }]);
+  const coordB = createSyncCoordinator({
+    getDoc: () => docB,
+    replaceDoc: async (d) => { docB = { ...structuredClone(d), revision: (docB.revision ?? 1) + 1 }; return true; },
+    loadState: async () => structuredClone(stateB),
+    saveState: async (s) => { stateB = structuredClone(s); },
+    getWebDavConfig: async () => cfg,
+    fetchImpl,
+    getBookmarksApi: () => bmB,
+    loadBookmarksMap: async () => structuredClone(bmMapB),
+    saveBookmarksMap: async (m) => { bmMapB = structuredClone(m); },
+  });
+  await coordB.runWebDavSync(key);
+
+  // Remote A adds a new dial, while local B also edits a dial AND turns on bookmarks in Replace mode.
+  addDial(docA, 'https://from-a.example/', 'FromA');
+  await coordA.runWebDavSync(key);
+  addDial(docB, 'https://from-b.example/', 'FromB');
+  stateB.bookmarksEnabled = true;
+  stateB.bookmarksInitialized = false;
+  const rep = await coordB.runWebDavSync(key, { bookmarksFirstSyncMode: 'replace' });
+  assert.equal(rep.ok, true);
+  const remoteAfterRep = remoteText;
+
+  const undo = await coordB.undoLastMerge();
+  assert.equal(undo.ok, true);
+  assert.equal(stateB.bookmarksEnabled, false);
+  assert.equal(stateB.base?.bookmarks, undefined, 'disabling bookmarks on Undo clears base.bookmarks');
+  assert.deepEqual(bmB.barChildren.map((c) => c.url), ['https://local-bm.example/']);
+  // Next sync on B must NOT erase FromA from remote!
+  await coordB.runWebDavSync(key);
+  await coordA.runWebDavSync(key);
+  assert.equal(docA.dials.some((d) => d.title === 'FromA'), true, 'remote dial FromA survives after bookmarks-only Replace Undo');
+  assert.equal(remoteAfterRep.length > 0, true);
+});
+
 test('mid-sync bookmark apply failure checkpoints created IDs for duplicate-free retry and preserves Undo on initial Replace', async () => {
   const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
   const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');

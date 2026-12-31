@@ -956,3 +956,28 @@ test('webdavPut fallback refuses to overwrite non-envelope remote files when eta
   assert.equal(putCalls, 0, 'PUT must never be sent over an unrelated remote file');
   assert.equal(body, '{"important":"unrelated-user-file"}');
 });
+
+test('webdavPut cancels oversized PUT response body streams instead of buffering unbounded text', async () => {
+  const { webdavPut } = await import('../.test-build/sync/webdav.js');
+  let chunks = 0;
+  let cancelled = false;
+  const stream = new ReadableStream({
+    pull(controller) {
+      chunks += 1;
+      controller.enqueue(new Uint8Array(32 * 1024));
+      if (chunks > 100) controller.close();
+    },
+    cancel() { cancelled = true; },
+  });
+  const res = await webdavPut(
+    { url: 'https://dav.example.com/s.json', username: 'u', appPassword: 'p' },
+    '{}',
+    {
+      etag: '"e1"',
+      fetchImpl: async () => new Response(stream, { status: 200, headers: { ETag: '"e2"' } }),
+    },
+  );
+  assert.equal(res.ok, true);
+  assert.equal(cancelled, true, 'oversized PUT response body stream is cancelled early');
+  assert.ok(chunks <= 6, `bounded drain stopped early (read ${chunks} chunks)`);
+});

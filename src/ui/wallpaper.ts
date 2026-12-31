@@ -58,6 +58,9 @@ export function isLightWallpaper(
   if (wp.mode === 'color') {
     return hexLuminance(wp.color || '#121417') > 0.62;
   }
+  if (wp.mode === 'image' && wp.avgColor) {
+    return hexLuminance(wp.avgColor) > 0.62;
+  }
   return false;
 }
 

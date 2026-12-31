@@ -370,7 +370,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       return { ok: true, message: 'Reverted replace. Local copy restored.' };
     }
 
-    if (docChanged && !pendingUndo.docRestored) {
+    if (docChanged && !bookmarksReplaced && !pendingUndo.docRestored) {
       // Bump updatedAt and clear matching tombstones for items restored from
       // preMergeDoc that the undone merge had deleted or overwritten, so a confirmed
       // cross-device undo propagates instead of being blocked by tombstones.
@@ -470,13 +470,25 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     pendingUndo = null;
     const state = await loadState();
     const disableBookmarks = Boolean(bookmarksReplaced && (!preState || !preState.bookmarksInitialized));
+    const stripBmBase = (b: SyncState['base']): SyncState['base'] => {
+      if (!b) return b;
+      const copy = { ...b };
+      delete copy.bookmarks;
+      delete copy.bookmarkOrderKeys;
+      return copy;
+    };
     const nextState: SyncState = disableBookmarks
       ? {
           ...state,
           bookmarksEnabled: false,
           bookmarksInitialized: false,
+          base: stripBmBase(state.base),
+          previousBase: stripBmBase(state.previousBase ?? null),
         }
       : state;
+    if (disableBookmarks) {
+      try { await saveBookmarksMap({ entries: {}, tombstones: [], orderKeys: {} }); } catch { /* ignore */ }
+    }
     const msg = bookmarksReplaced ? 'Reverted replace. Local copy restored.' : 'Reverted last sync merge.';
     await updateStatus(nextState, { result: msg });
     return { ok: true, message: msg };

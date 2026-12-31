@@ -156,7 +156,7 @@ export function showConflictError(): void {
   });
 }
 
-export function trapFocus(container: HTMLElement): () => void {
+function createFocusTrapHandler(container: HTMLElement): (e: KeyboardEvent) => void {
   const selector =
     'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
   const isVisibleFocusable = (n: HTMLElement): boolean => {
@@ -179,8 +179,14 @@ export function trapFocus(container: HTMLElement): () => void {
     }
     return n.offsetParent !== null;
   };
-  const onKey = (e: KeyboardEvent) => {
+  return (e: KeyboardEvent) => {
     if (e.key !== 'Tab') return;
+    if (!container.isConnected) return;
+    const scrim = container.closest('.scrim');
+    if (scrim) {
+      const stack = dialogStacks.get(document);
+      if (stack && stack.length > 0 && stack[stack.length - 1].root !== scrim) return;
+    }
     const nodes = Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(isVisibleFocusable);
     if (nodes.length === 0) return;
     const first = nodes[0];
@@ -199,8 +205,12 @@ export function trapFocus(container: HTMLElement): () => void {
       first.focus();
     }
   };
-  container.addEventListener('keydown', onKey);
-  return () => container.removeEventListener('keydown', onKey);
+}
+
+export function trapFocus(container: HTMLElement): () => void {
+  const onKey = createFocusTrapHandler(container);
+  document.addEventListener('keydown', onKey);
+  return () => document.removeEventListener('keydown', onKey);
 }
 
 /**
@@ -281,11 +291,10 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
   });
 
   let closed = false;
-  let release: (() => void) | null = null;
   let onKey: (e: KeyboardEvent) => void = () => undefined;
 
   const entry = { close: () => undefined as void, root: scrim };
-  /** The single teardown every close path runs: listener, trap, focus, onClose once. */
+  /** The single teardown every close path runs: listener, focus, onClose once. */
   const close = () => {
     if (closed) return;
     closed = true;
@@ -296,8 +305,6 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
       if (stackIndex >= 0) stack.splice(stackIndex, 1);
     }
     document.removeEventListener('keydown', onKey);
-    release?.();
-    release = null;
     scrim.remove();
     opts.onClose?.();
     previous?.focus();
@@ -317,12 +324,17 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
   if (opts.body) bodyWrap.append(opts.body);
   dialog.append(head, bodyWrap);
 
+  const onTab = createFocusTrapHandler(dialog);
   onKey = (e: KeyboardEvent) => {
-    if (e.key !== 'Escape') return;
-    // Only the dialog on top answers: each open dialog has its own listener, and
-    // a lower one must survive an Escape meant for the one above it.
+    // Only the dialog on top answers: each open dialog has one listener, and
+    // a lower one must survive Escape or Tab meant for the one above it.
     const stack = dialogStack();
     if (stack.length === 0 || stack[stack.length - 1] !== entry) return;
+    if (e.key === 'Tab') {
+      onTab(e);
+      return;
+    }
+    if (e.key !== 'Escape') return;
     e.preventDefault();
     close();
   };
@@ -366,7 +378,6 @@ export function openDialog(opts: DialogOptions): { close: () => void; root: HTML
   scrim.append(dialog);
   document.body.append(scrim);
   dialogStack().push(entry);
-  release = trapFocus(dialog);
   document.addEventListener('keydown', onKey);
   scrim.addEventListener('click', (e) => {
     if (e.target === scrim) close();

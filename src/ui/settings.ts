@@ -1,5 +1,6 @@
 import type { Doc, ImportReport, Settings } from '../types';
 import { APP_NAME, APP_VERSION } from '../config';
+import { recordTombstone } from '../data/ops';
 import { BUILTIN_ENGINES, validateTemplate } from '../data/engines';
 import { exportDoc, importDoc, backupAgeNudge } from '../data/backup';
 import { collectionSlug, exportCollection, importCollectionAsFolder, parseCollectionFile } from '../data/collections';
@@ -69,6 +70,12 @@ export function openSettings(ctx: SettingsCtx): void {
   const draw = () => {
     const scrollHost = body.closest<HTMLElement>('.dialog-body');
     const prevScroll = scrollHost?.scrollTop ?? 0;
+    const activeEl = document.activeElement instanceof HTMLElement && body.contains(document.activeElement)
+      ? document.activeElement
+      : null;
+    const prevFocusKey = activeEl?.getAttribute('data-focus-key') ?? null;
+    const prevFocusAria = activeEl?.getAttribute('aria-label') ?? null;
+    const prevFocusText = activeEl?.tagName === 'BUTTON' ? activeEl.textContent : null;
     body.replaceChildren();
     const doc = ctx.getDoc();
     const s = doc.settings;
@@ -256,6 +263,21 @@ export function openSettings(ctx: SettingsCtx): void {
     activateTab(activeTab);
     body.append(tabBar, ...SETTINGS_TABS.map((t) => panels[t.id]));
     if (scrollHost) scrollHost.scrollTop = prevScroll;
+    if (activeEl) {
+      const activePanel = panels[activeTab];
+      const restore =
+        (prevFocusKey
+          ? [...activePanel.querySelectorAll<HTMLElement>('[data-focus-key]')].find((n) => n.getAttribute('data-focus-key') === prevFocusKey)
+          : null) ??
+        (prevFocusAria
+          ? [...activePanel.querySelectorAll<HTMLElement>('[aria-label]')].find((n) => n.getAttribute('aria-label') === prevFocusAria)
+          : null) ??
+        (prevFocusText
+          ? [...activePanel.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === prevFocusText)
+          : null) ??
+        tabButtons.get(activeTab);
+      restore?.focus({ preventScroll: true });
+    }
   };
   draw();
   openDialog({ title: 'Settings', body, wide: true });
@@ -769,7 +791,7 @@ function searchSection(ctx: SettingsCtx, redraw: () => void): HTMLElement {
           onclick: async () => {
             await ctx.mutate((d) => {
               d.settings.customEngines = d.settings.customEngines.filter((e) => e.id !== engine.id);
-              d.tombstones.push({ id: engine.id, kind: 'customEngine', deletedAt: Date.now() });
+              recordTombstone(d, 'customEngine', engine.id);
               if (d.settings.searchEngineId === engine.id) d.settings.searchEngineId = 'google';
             }, 'Engine removed');
             ctx.rerenderAll();

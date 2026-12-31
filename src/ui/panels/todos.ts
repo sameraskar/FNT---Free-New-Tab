@@ -57,6 +57,20 @@ export function renderTodosPanel(ctx: PanelRendererCtx): void {
     sortSelect.value = sortMode;
     weekSelect.value = weekStart;
 
+    const focused = document.activeElement instanceof HTMLElement && list.contains(document.activeElement)
+      ? document.activeElement
+      : null;
+    const focusedRowId = focused?.closest<HTMLElement>('.todo-row')?.dataset.todoId ?? null;
+    const focusedRole = focused?.classList.contains('cbx')
+      ? 'cbx'
+      : focused?.classList.contains('todo-date-inline')
+        ? 'date'
+        : focused?.classList.contains('todo-text')
+          ? 'text'
+          : focused?.classList.contains('todo-completed-toggle')
+            ? 'toggle'
+            : null;
+
     const { open: openItems, completed } = partitionTodos(doc.todos, sortMode);
     list.replaceChildren();
 
@@ -126,6 +140,15 @@ export function renderTodosPanel(ctx: PanelRendererCtx): void {
         onclick: () => void commit((d) => { clearCompletedTodos(d); }, 'Completed to-dos cleared'),
       }),
     );
+
+    if (focusedRole === 'toggle') {
+      list.querySelector<HTMLElement>('.todo-completed-toggle')?.focus({ preventScroll: true });
+    } else if (focusedRowId && focusedRole) {
+      const targetRow = [...list.querySelectorAll<HTMLElement>('.todo-row')].find((r) => r.dataset.todoId === focusedRowId);
+      const cls = focusedRole === 'cbx' ? '.cbx' : focusedRole === 'date' ? '.todo-date-inline' : '.todo-text';
+      const targetEl = targetRow?.querySelector<HTMLElement>(cls) ?? list.querySelector<HTMLElement>('.todo-completed-toggle') ?? input;
+      targetEl?.focus({ preventScroll: true });
+    }
   };
 
   addForm.addEventListener('submit', async (e) => {

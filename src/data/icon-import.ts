@@ -55,9 +55,11 @@ const MAX_ICON_REDIRECTS = 3;
 function isPrivateOrLocalHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
-  if (h === '::1' || h === '::' || /^fe[89ab][0-9a-f]:/i.test(h) || /^f[cd][0-9a-f]{2}:/i.test(h) || /^ff[0-9a-f]{2}:/i.test(h)) return true;
-  // IPv4-mapped IPv6 (both dotted-quad and URL-normalized hex forms), NAT64, and 6to4 prefixes.
-  if (h.startsWith('::ffff:') || h.startsWith('64:ff9b::') || h.startsWith('64:ff9b:1::') || h.startsWith('2002:')) return true;
+  if (!h.includes('.') && !h.includes(':')) return true;
+  // Block ::/96 (unspecified, loopback, IPv4-compatible, IPv4-mapped), link-local/site-local (fe80::/9), ULA (fc00::/7), multicast (ff00::/8).
+  if (h.startsWith('::') || /^fe[89a-f][0-9a-f]:/i.test(h) || /^f[cd][0-9a-f]{2}:/i.test(h) || /^ff[0-9a-f]{2}:/i.test(h)) return true;
+  // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48), plus 6to4 (2002::/16).
+  if (h.startsWith('64:ff9b::') || h.startsWith('64:ff9b:1:') || h.startsWith('2002:')) return true;
   const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4) {
     const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];

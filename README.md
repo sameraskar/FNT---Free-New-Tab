@@ -79,7 +79,7 @@ If you enable both a synced folder and WebDAV, one acts as the primary sync targ
 
 A fresh install makes zero network requests on first open because starter dials use local letter tiles. Nothing else is contacted outside these user-initiated actions:
 
-1. **Open-Meteo weather (only after adding a city)**: `geocoding-api.open-meteo.com` for city search and `api.open-meteo.com` for forecasts, cached for 30 minutes.
+1. **Open-Meteo weather (only after you search for or add a city)**: `geocoding-api.open-meteo.com` for city search and `api.open-meteo.com` for forecasts, cached for 30 minutes.
 2. **Site favicons**: for dials added in site icon mode, image loads from `/favicon.ico`, `/apple-touch-icon.png`, and `/apple-touch-icon-precomposed.png` on that dial's origin. Chromium falls back to its local favicon cache; Firefox has no such endpoint and skips that step.
 3. **Backup icon downloads**: when importing a legacy backup with icon downloads ticked, or clicking **Refresh icons**, icon URLs from that backup or your dials are downloaded and saved locally.
 4. **Optional WebDAV sync**: GET and PUT requests carrying only the encrypted sync file to the single WebDAV URL you configure after enabling WebDAV and granting origin permission.

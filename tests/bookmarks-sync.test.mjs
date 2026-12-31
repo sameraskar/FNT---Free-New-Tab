@@ -1434,3 +1434,106 @@ test('validateSyncBookmarksPayload rejects dangerous prototype IDs and computeBo
   const hashes = await computeBookmarkHashes(validated.payload.items);
   assert.equal(Object.getPrototypeOf(hashes), null, 'bookmark hash map uses null prototype');
 });
+
+test('bookmark apply keeps Firefox separator at exact slot across reverse reorder and retains deferred deleted folder holding a separator', async () => {
+  const { applyBookmarksToBrowser, readLocalBookmarks } = await import('../.test-build/sync/bookmarks.js');
+  const tree = [{
+    id: 'root________',
+    title: '',
+    children: [
+      {
+        id: 'toolbar_____',
+        parentId: 'root________',
+        title: 'Bookmarks Toolbar',
+        children: [
+          { id: 'bA', parentId: 'toolbar_____', title: 'A', url: 'https://a.example/', index: 0 },
+          { id: 'sep1', parentId: 'toolbar_____', title: '', type: 'separator', index: 1 },
+          { id: 'bB', parentId: 'toolbar_____', title: 'B', url: 'https://b.example/', index: 2 },
+          { id: 'bC', parentId: 'toolbar_____', title: 'C', url: 'https://c.example/', index: 3 },
+          {
+            id: 'fDel',
+            parentId: 'toolbar_____',
+            title: 'DeletedWithSep',
+            index: 4,
+            children: [
+              { id: 'sepInDel', parentId: 'fDel', title: '', type: 'separator', index: 0 },
+              { id: 'bSurvive', parentId: 'fDel', title: 'MovedOut', url: 'https://survive.example/', index: 1 },
+            ],
+          },
+        ],
+      },
+      { id: 'unfiled_____', parentId: 'root________', title: 'Other Bookmarks', children: [] },
+      { id: 'menu________', parentId: 'root________', title: 'Bookmarks Menu', children: [] },
+    ],
+  }];
+  const findParent = (nodes, id) => {
+    for (const n of nodes) {
+      if (n.children) {
+        const idx = n.children.findIndex((c) => c.id === id);
+        if (idx >= 0) return { parent: n, idx };
+        const sub = findParent(n.children, id);
+        if (sub) return sub;
+      }
+    }
+    return null;
+  };
+  const findNode = (nodes, id) => {
+    for (const n of nodes) {
+      if (n.id === id) return n;
+      if (n.children) { const sub = findNode(n.children, id); if (sub) return sub; }
+    }
+    return null;
+  };
+  const api = {
+    async getTree() { return structuredClone(tree); },
+    async create(d) { return { id: `c-${Date.now()}`, ...d }; },
+    async update(id, c) { const n = findNode(tree, id); if (n) Object.assign(n, c); return structuredClone(n); },
+    async move(id, dest) {
+      const found = findParent(tree, id);
+      const targetParent = findNode(tree, dest.parentId);
+      if (found && targetParent) {
+        const [item] = found.parent.children.splice(found.idx, 1);
+        item.parentId = dest.parentId;
+        targetParent.children.splice(dest.index ?? targetParent.children.length, 0, item);
+      }
+      return { id };
+    },
+    async remove(id) { const f = findParent(tree, id); if (f) f.parent.children.splice(f.idx, 1); },
+    async removeTree(id) { const f = findParent(tree, id); if (f) f.parent.children.splice(f.idx, 1); },
+  };
+  const merged = {
+    items: [
+      { id: 'sC', parentId: 'toolbar', kind: 'bookmark', title: 'C', url: 'https://c.example/', position: 0, updatedAt: 2000 },
+      { id: 'sB', parentId: 'toolbar', kind: 'bookmark', title: 'B', url: 'https://b.example/', position: 1, updatedAt: 2000 },
+      { id: 'sA', parentId: 'toolbar', kind: 'bookmark', title: 'A', url: 'https://a.example/', position: 2, updatedAt: 2000 },
+      { id: 'sSurvive', parentId: 'other', kind: 'bookmark', title: 'MovedOut', url: 'https://survive.example/', position: 0, updatedAt: 2000 },
+    ],
+    tombstones: [{ id: 'sDel', deletedAt: 2000 }],
+    orderKeys: { sC: '000010', sB: '000020', sA: '000030', sSurvive: '000010' },
+  };
+  const localMap = {
+    entries: {
+      sA: { syncedId: 'sA', browserId: 'bA', kind: 'bookmark', parentId: 'toolbar', title: 'A', url: 'https://a.example/', position: 0, updatedAt: 1000 },
+      sB: { syncedId: 'sB', browserId: 'bB', kind: 'bookmark', parentId: 'toolbar', title: 'B', url: 'https://b.example/', position: 1, updatedAt: 1000 },
+      sC: { syncedId: 'sC', browserId: 'bC', kind: 'bookmark', parentId: 'toolbar', title: 'C', url: 'https://c.example/', position: 2, updatedAt: 1000 },
+      sDel: { syncedId: 'sDel', browserId: 'fDel', kind: 'folder', parentId: 'toolbar', title: 'DeletedWithSep', position: 3, updatedAt: 1000 },
+      sSurvive: { syncedId: 'sSurvive', browserId: 'bSurvive', kind: 'bookmark', parentId: 'sDel', title: 'MovedOut', url: 'https://survive.example/', position: 0, updatedAt: 1000 },
+    },
+    tombstones: [],
+    orderKeys: { sA: '000010', sB: '000020', sC: '000030', sDel: '000040', sSurvive: '000010' },
+  };
+  const nextMap = await applyBookmarksToBrowser(
+    api,
+    merged,
+    localMap,
+    { sA: 'bA', sB: 'bB', sC: 'bC', sDel: 'fDel', sSurvive: 'bSurvive' },
+    'merge',
+  );
+  const tbIds = tree[0].children[0].children.map((x) => x.id);
+  assert.equal(tbIds.indexOf('sep1'), 1, `separator must stay at index 1, got [${tbIds.join(', ')}]`);
+  assert.deepEqual(tbIds.filter((id) => ['bC', 'bB', 'bA'].includes(id)), ['bC', 'bB', 'bA'], 'synced bookmarks reordered to [C, B, A]');
+
+  // Deferred folder fDel still holds sepInDel so it stayed local: must be marked retained and NOT resurrect on next read.
+  const nextRead = await readLocalBookmarks(api, nextMap, 3000);
+  assert.equal(nextRead.payload.items.some((i) => i.title === 'DeletedWithSep'), false, 'deferred deleted folder holding only a separator must not resurrect');
+});

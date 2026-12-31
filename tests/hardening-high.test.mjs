@@ -679,12 +679,20 @@ test('validateTemplate rejects URL credentials, validateDoc clamps extreme futur
   assert.deepEqual(checkedNames.doc.settings.customEngines.map((e) => e.name), ['Kagi'], 'blank and dangerous-id custom engines dropped and valid name trimmed');
   assert.equal(checkedNames.sanitized.enginesDropped, 3, 'blank and dangerous-id custom engines counted as dropped');
 
-  // Benchmarking (198.18.0.0/15) and 6to4 (2002::/16) hosts are rejected by icon-import SSRF checks.
+  // Benchmarking (198.18.0.0/15), 6to4 (2002::/16), IPv4-compatible (::/96), RFC 8215 NAT64, site-local, and single-label hosts are rejected.
   const { downloadIcon } = await import('../.test-build/data/icon-import.js');
   const prevFetch = globalThis.fetch;
   globalThis.fetch = async () => { throw new Error('must not fetch private host'); };
   try {
-    for (const url of ['https://198.18.0.1/icon.png', 'https://198.19.255.254/icon.png', 'https://[2002:7f00:0001::]/icon.png']) {
+    for (const url of [
+      'https://198.18.0.1/icon.png',
+      'https://198.19.255.254/icon.png',
+      'https://[2002:7f00:0001::]/icon.png',
+      'https://[::127.0.0.1]/icon.png',
+      'https://[64:ff9b:1:1::127.0.0.1]/icon.png',
+      'https://[fec0::1]/icon.png',
+      'https://metadata/icon.png',
+    ]) {
       const res = await downloadIcon(url);
       assert.equal(res.ok, false, `${url} rejected`);
       assert.equal(res.reason, 'invalid-url', `${url} rejected as invalid-url`);
@@ -692,6 +700,13 @@ test('validateTemplate rejects URL credentials, validateDoc clamps extreme futur
   } finally {
     globalThis.fetch = prevFetch;
   }
+
+  // validateDoc clamps extreme future settings.wallpaper.lastRotatedAt to MAX_FUTURE_MS ceiling.
+  const futureRotDoc = createDefaultDoc();
+  futureRotDoc.settings.wallpaper.lastRotatedAt = 1e18;
+  const checkedRot = validateDoc(futureRotDoc);
+  assert.equal(checkedRot.ok, true);
+  assert.ok(checkedRot.doc.settings.wallpaper.lastRotatedAt < Date.now() + 86_400_000 * 365 * 51, 'extreme future lastRotatedAt clamped');
 
   const tDoc = createDefaultDoc();
   tDoc.dials[0].iconData = 'data:image/png;base64,SHORT';

@@ -2364,6 +2364,183 @@ test('clicking New note keeps the inline editor mounted and saves typed edits', 
   rail.close();
 });
 
+test('deleting a to-do ending with backslash throws no unhandled SyntaxError, and checkbox/date edits retain panel focus', async () => {
+  bindAppGlobals();
+  const { createRail } = await import('../.test-build/ui/panels.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { addTodo } = await import('../.test-build/data/ops.js');
+
+  const rejections = [];
+  const onRej = (err) => rejections.push(String(err?.message || err));
+  process.on('unhandledRejection', onRej);
+  const doc = dom.window.document;
+  const panelHost = doc.createElement('div');
+  let rail = null;
+  try {
+    const pageDoc = createDefaultDoc(false);
+    pageDoc.settings.sidebarMode = 'always';
+    addTodo(pageDoc, 'Keep focus on toggle');
+    addTodo(pageDoc, 'Fix C:\\');
+    doc.body.append(panelHost);
+
+    rail = createRail({
+      getDoc: () => pageDoc,
+      mutate: async (fn) => {
+        fn(pageDoc);
+        rail.refresh();
+      },
+    }, panelHost, () => {});
+    doc.body.append(rail.element);
+    rail.open('todos');
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Toggle checkbox and verify focus stays inside the To-dos panel instead of dropping to BODY.
+    const cbx = panelHost.querySelector('.todo-row .cbx');
+    assert.ok(cbx, 'todo checkbox rendered');
+    cbx.focus();
+    cbx.checked = true;
+    cbx.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(panelHost.contains(doc.activeElement), true, 'checkbox change keeps focus inside To-dos panel');
+
+    // Change inline due date and verify focus stays inside the To-dos panel.
+    const dateInput = panelHost.querySelector('.todo-row .todo-date-inline');
+    assert.ok(dateInput, 'todo inline date input rendered');
+    dateInput.focus();
+    dateInput.value = '2027-02-14';
+    dateInput.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(panelHost.contains(doc.activeElement), true, 'inline date edit keeps focus inside To-dos panel');
+
+    // Delete to-do ending with backslash: must NOT throw invalid CSS selector unhandled rejection.
+    const delBackslash = [...panelHost.querySelectorAll('.mini-btn')].find((b) => (b.getAttribute('aria-label') || '').includes('C:\\'));
+    assert.ok(delBackslash, 'backslash to-do delete button rendered');
+    delBackslash.focus();
+    delBackslash.click();
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual(rejections, [], 'deleting a to-do ending with backslash throws no unhandled rejection');
+    rail.close();
+  } finally {
+    rail?.dispose();
+    rail?.element.remove();
+    panelHost.remove();
+    process.off('unhandledRejection', onRej);
+  }
+});
+
+test('Escape closes topmost grid context menu before lower search engine menu, and newFolder keeps focus inside folder panel', async () => {
+  bindAppGlobals();
+  const { boot } = await import('../.test-build/app.js');
+  await boot();
+  const doc = dom.window.document;
+
+  // Open search engine menu, then open grid context menu above it: first Escape closes context menu.
+  doc.querySelector('.engine-btn').click();
+  assert.ok(doc.querySelector('.engine-menu:not([hidden])'), 'engine menu opened');
+  const firstDial = doc.querySelector('.dial:not(.dial-folder):not(.dial-add)');
+  assert.ok(firstDial, 'dial rendered');
+  firstDial.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 120 }));
+  assert.ok(doc.querySelector('.ctx-menu[data-grid-ctx="1"]'), 'grid context menu opened');
+  pressKey('Escape');
+  assert.equal(doc.querySelector('.ctx-menu[data-grid-ctx="1"]'), null, 'first Escape closes topmost grid context menu');
+
+  // Create a new folder via grid context menu -> Create -> focus must land inside .folder-panel and Tab must stay inside.
+  doc.getElementById('grid').dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+  const newFolderItem = [...doc.querySelectorAll('.ctx-menu button')].find((b) => /New folder/i.test(b.textContent || ''));
+  assert.ok(newFolderItem, 'New folder menu item present');
+  newFolderItem.click();
+  const nameInput = doc.querySelector('.dialog input[aria-label="Folder name"]');
+  assert.ok(nameInput, 'folder name input opened');
+  nameInput.value = 'Focus Folder';
+  const createBtn = [...doc.querySelectorAll('.dialog-actions button')].find((b) => b.textContent === 'Create');
+  createBtn.click();
+  await waitFor(() => Boolean(doc.querySelector('.folder-panel')), 2000, 'folder overlay opened after Create');
+  await new Promise((r) => setTimeout(r, 20));
+  const overlay = doc.querySelector('.folder-panel');
+  assert.equal(overlay.contains(doc.activeElement), true, 'focus lands inside newly opened folder overlay after Create dialog closes');
+
+  // Even if focus moves to document.body, Tab must be pulled back inside .folder-panel.
+  doc.body.focus();
+  const tabEvt = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+  doc.dispatchEvent(tabEvt);
+  assert.equal(overlay.contains(doc.activeElement), true, 'Tab from outside is recaptured inside folder overlay');
+  pressKey('Escape');
+});
+
+test('boot retry clears hideTimer, removes stale onboarding bar when completed, and outside-tap dismisses auto-hide rail', async () => {
+  bindAppGlobals();
+  const { createRail } = await import('../.test-build/ui/panels.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { isLightWallpaper } = await import('../.test-build/ui/wallpaper.js');
+
+  // Verify rail.dispose() cancels pending auto-hide timers even before DOM detachment.
+  const origSet = globalThis.setTimeout;
+  const origClear = globalThis.clearTimeout;
+  const active500 = new Set();
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const id = origSet(() => { active500.delete(id); fn(...args); }, ms);
+    if (ms === 500) active500.add(id);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => { active500.delete(id); return origClear(id); };
+  const doc = dom.window.document;
+  const host = doc.createElement('div');
+  const outsideEl = doc.createElement('div');
+  let rail = null;
+  try {
+    doc.body.append(host);
+    const pageDoc = createDefaultDoc(false);
+    pageDoc.settings.sidebarMode = 'auto';
+    rail = createRail({ getDoc: () => pageDoc, mutate: async () => {} }, host, () => {});
+    doc.body.append(rail.element);
+
+    // Outside tap dismisses raised auto-hide rail when no panel is open.
+    const summon = host.querySelector('.rail-summon');
+    summon.click();
+    assert.equal(rail.element.classList.contains('open'), true, 'summon raises auto-hide rail');
+    doc.body.append(outsideEl);
+    outsideEl.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true }));
+    assert.equal(rail.element.classList.contains('open'), false, 'tapping outside dismisses raised auto-hide rail');
+
+    rail.open('todos');
+    await new Promise((r) => origSet(r, 30));
+    assert.equal(typeof rail.dispose, 'function', 'rail exposes dispose() for boot teardown');
+    rail.dispose();
+    rail.element.remove();
+    host.remove();
+    outsideEl.remove();
+    assert.equal(active500.size, 0, 'rail.dispose() leaves zero pending 500ms hideTimers');
+  } finally {
+    rail?.dispose();
+    rail?.element.remove();
+    host.remove();
+    outsideEl.remove();
+    globalThis.setTimeout = origSet;
+    globalThis.clearTimeout = origClear;
+  }
+
+  // Uploaded bright image wallpaper is detected as light via avgColor.
+  const brightImageWp = { ...createDefaultDoc(false).settings.wallpaper, mode: 'image', avgColor: '#f0eee9' };
+  const darkImageWp = { ...createDefaultDoc(false).settings.wallpaper, mode: 'image', avgColor: '#182028' };
+  assert.equal(isLightWallpaper(brightImageWp), true, 'bright uploaded image wallpaper reports light tone from avgColor');
+  assert.equal(isLightWallpaper(darkImageWp), false, 'dark uploaded image wallpaper reports dark tone from avgColor');
+
+  // Verify dark-on-light-wallpaper contrast rules, settings recordTombstone, bootGeneration guard, onboarding removal, and Open-Meteo docs wording.
+  assert.match(css, /body\[data-wallpaper-tone="light"\]\s*\.rail-summon\s*\{[^}]*opacity\s*:\s*0\.9/, 'dark-on-light-wallpaper rail-summon raises opacity');
+  assert.match(css, /body\[data-wallpaper-tone="light"\]\s*\.dial-folder\s+\.dial-tile/, 'dark-on-light-wallpaper folder tile has dark backing scrim');
+  assert.match(css, /body\[data-wallpaper-tone="light"\]\s*\.empty-state/, 'dark-on-light-wallpaper empty state has dark backing scrim');
+
+  const settingsSrc = readFileSync(new URL('../src/ui/settings.ts', import.meta.url), 'utf8');
+  assert.match(settingsSrc, /recordTombstone\(d,\s*'customEngine'/, 'settings custom engine deletion uses recordTombstone');
+  const appSrc = readFileSync(new URL('../src/app.ts', import.meta.url), 'utf8');
+  assert.match(appSrc, /bootGeneration/, 'boot guards afterPaint with bootGeneration');
+  assert.match(appSrc, /onboardingCompleted[\s\S]{0,120}\.onboarding-card/, 'rerender removes onboarding card when onboardingCompleted becomes true');
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const listing = readFileSync(new URL('../STORE-LISTING.md', import.meta.url), 'utf8');
+  assert.match(readme, /search for or add a city/i, 'README Open-Meteo wording matches PRIVACY.md');
+  assert.match(listing, /search for or add a city/i, 'STORE-LISTING Open-Meteo wording matches PRIVACY.md');
+});
+
 test('visual polish rules suppress hidden rail shadow, group page dots in one pill, soften quiet-dusk horizon, wrap todo actions, and mount onboarding before first paint', () => {
   assert.match(
     css,

@@ -24,10 +24,10 @@ Features:
 - Search with 11 bundled engines, `!` bang engine switching, and custom `https://.../%s` engines with no search suggestions sent while typing.
 - Minimal dark and light vector themes, gradients, solid colours, and local photo uploads with blur, tint, daily/random presets, and local photo rotation.
 - Optional end-to-end encrypted sync (AES-256-GCM): sync through a folder you already have (Google Drive, OneDrive, or Dropbox; manual file export/import on Firefox) or through your own WebDAV server (such as Koofr or Nextcloud). Includes first-sync Merge or Replace choice, wallpaper sync up to 1.5 MB, and optional encrypted bookmarks sync (off by default).
-- Weather via Open-Meteo after you add a city, with no location tracking.
+- Weather via Open-Meteo after you search for or add a city, with no location tracking.
 - Plain or passphrase-encrypted backup export/import, dial collections, and importers for Infinity New Tab backups, Netscape bookmarks HTML, Bonjourr JSON, CSV, and JSON dial lists.
 
-Privacy summary: a fresh install makes zero network requests on first open. With sync off, network calls happen only after you act (weather after adding a city, favicons for sites you add, or icon downloads during an import). With sync on, only AES-256-GCM encrypted bytes leave your browser to your chosen folder or WebDAV server.
+Privacy summary: a fresh install makes zero network requests on first open. With sync off, network calls happen only after you act (weather after you search for or add a city, favicons for sites you add, or icon downloads during an import). With sync on, only AES-256-GCM encrypted bytes leave your browser to your chosen folder or WebDAV server.
 
 ## Category suggestion
 
@@ -63,7 +63,7 @@ Productivity
 - No personal data is collected, sold, or transferred to the developer.
 - History and top sites are read locally through optional browser APIs only when opened and are never transmitted.
 - Browser bookmarks stay local unless the user turns on optional bookmarks sync (off by default), which encrypts them inside the user's own sync file or WebDAV server.
-- Weather requests go to Open-Meteo only after the user adds a city.
+- Weather requests go to Open-Meteo only after the user searches for or adds a city.
 - Favicon and backup icon images load only for sites or backup files added by the user.
 - Optional WebDAV sync uses `optional_host_permissions`, requested only for the single origin entered when enabling WebDAV.
 - Single purpose: replacing the browser's new tab page.

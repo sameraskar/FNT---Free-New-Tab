@@ -187,7 +187,7 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
         : 0;
     const lastRotatedAt =
       typeof w.lastRotatedAt === 'number' && Number.isFinite(w.lastRotatedAt) && w.lastRotatedAt >= 0
-        ? w.lastRotatedAt
+        ? Math.min(w.lastRotatedAt, Date.now() + MAX_FUTURE_MS)
         : null;
     s.wallpaper = {
       mode: (['preset', 'color', 'gradient', 'image'] as const).includes(w.mode as never)

@@ -204,6 +204,9 @@ function mutate(fn: (doc: Doc) => void, message?: string, options?: SaveOptions)
 
 function rerender(): void {
   applyTheme();
+  if (store.get().settings.onboardingCompleted === true) {
+    document.querySelector('.onboarding-card')?.remove();
+  }
   renderGrid(document.getElementById('grid')!, gridCtx);
   search?.refresh(store.get().settings);
   rail?.refresh();
@@ -240,7 +243,10 @@ function newFolder(): void {
           if (!title) return false;
           let created: Folder | null = null;
           await mutate((d) => { created = addFolder(d, title); }, 'Folder created');
-          if (created) openFolderOverlay(created);
+          if (created) {
+            const folderToOpen = created;
+            queueMicrotask(() => openFolderOverlay(folderToOpen));
+          }
           return true;
         },
       },
@@ -487,8 +493,16 @@ function openFolderOverlay(folder: Folder): void {
     if (focusables.length === 0) return;
     const first = focusables[0];
     const last = focusables[focusables.length - 1];
-    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    if (!scrim.contains(document.activeElement)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+    } else if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
   };
   document.addEventListener('keydown', onKey);
   closeActiveFolderOverlay = () => {
@@ -1083,7 +1097,10 @@ async function startFresh(): Promise<void> {
   await boot();
 }
 
+let bootGeneration = 0;
+
 export async function boot(): Promise<void> {
+  const myBootGen = ++bootGeneration;
   // A retry replaces the previous store; release its storage subscription so
   // one external write never reaches two stores.
   startBootTiming();
@@ -1093,7 +1110,7 @@ export async function boot(): Promise<void> {
   closeActiveFolderOverlay?.();
   store?.dispose();
   closeAllDialogs();
-  rail?.close();
+  rail?.dispose();
   rail = null;
   shellWired = false;
   buildShell();
@@ -1213,6 +1230,10 @@ export async function boot(): Promise<void> {
       adopt: (doc) => {
         store.adopt(doc);
         store.allowSaves();
+        if (pendingOnboarding) {
+          mountFreshOnboarding(pendingOnboarding);
+          pendingOnboarding = null;
+        }
         // A trimmed snapshot may have painted letter tiles for icons that exist
         // in the authoritative document; fill those in without a repaint.
         refreshDialTiles(gridEl, doc);
@@ -1243,6 +1264,7 @@ export async function boot(): Promise<void> {
   // settings wiring and listener hookup run after paint. Panel data itself loads
   // when a panel is first opened.
   afterPaint(() => {
+    if (myBootGen !== bootGeneration) return;
     if (migratedFrom !== undefined && !loadNotice) {
       void store.save(() => undefined, { acceptNoChange: true }).catch((err) => {
         bootLog(`migrated document not saved: ${(err as Error).message}`);

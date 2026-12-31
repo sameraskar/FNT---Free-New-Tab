@@ -474,9 +474,25 @@ main { flex: 1; }
   border-color: rgba(242, 244, 246, 0.28);
   color: #f2f4f6;
 }
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .rail-summon {
+  opacity: 0.9;
+}
 :root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial-add .dial-tile {
   background: rgba(18, 20, 23, 0.56);
   border-color: rgba(242, 244, 246, 0.5);
+  color: #f2f4f6;
+}
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial-folder .dial-tile {
+  background: rgba(18, 20, 23, 0.64);
+  border-color: rgba(242, 244, 246, 0.28);
+}
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial-folder .mini {
+  background: rgba(242, 244, 246, 0.16);
+  color: #f2f4f6;
+}
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .empty-state {
+  background: rgba(18, 20, 23, 0.68);
+  border-color: rgba(242, 244, 246, 0.28);
   color: #f2f4f6;
 }
 .grid.no-labels .dial-label { display: none; }

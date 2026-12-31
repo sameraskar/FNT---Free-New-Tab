@@ -126,6 +126,7 @@ export function createSearch(
     if (menuOpen && !menu.contains(target) && !engineBtn.contains(target)) closeMenu();
   };
   searchDocEscape = () => {
+    if (document.querySelector('.ctx-menu')) return false;
     if (menuOpen) {
       closeMenu();
       engineBtn.focus();

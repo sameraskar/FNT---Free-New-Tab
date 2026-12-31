@@ -17,6 +17,7 @@ export interface RailHandle {
   applyMode: () => void;
   open: (kind: PanelKind) => void;
   close: () => void;
+  dispose: () => void;
   current: () => PanelKind | null;
 }
 
@@ -36,11 +37,15 @@ const PANEL_META: Record<PanelKind, { title: string; icon: string; perm?: PermNa
 // the active handler instead of stacking another document listener.
 let railDocBound: Document | null = null;
 let railDocEscape: (() => void) | null = null;
+let railDocPointerDown: ((target: Node | null) => void) | null = null;
 function bindRailDoc(): void {
   if (railDocBound === document) return;
   railDocBound = document;
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') railDocEscape?.();
+  });
+  document.addEventListener('pointerdown', (e) => {
+    railDocPointerDown?.(e.target instanceof Node ? e.target : null);
   });
 }
 
@@ -367,6 +372,12 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
       summon.focus({ preventScroll: true });
     }
   };
+  railDocPointerDown = (target) => {
+    if (mode !== 'auto' || !railed || active) return;
+    if (target && (rail.contains(target) || panel.contains(target) || summon.contains(target))) return;
+    clearHide();
+    setRaised(false);
+  };
   bindRailDoc();
 
   const refresh = () => {
@@ -386,12 +397,24 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
         const restore = focusKey
           ? [...panel.querySelectorAll<HTMLElement>('[data-focus-key]')].find((node) => node.getAttribute('data-focus-key') === focusKey)
           : focusAria
-            ? panel.querySelector<HTMLElement>(`[aria-label="${focusAria.replace(/"/g, '\\"')}"]`)
+            ? [...panel.querySelectorAll<HTMLElement>('[aria-label]')].find((node) => node.getAttribute('aria-label') === focusAria)
             : [...panel.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === focusText);
         restore?.focus({ preventScroll: true });
       });
     }
   };
+
+  function dispose() {
+    clearHide();
+    runPanelCleanup();
+    active = null;
+    panelRenderSeq += 1;
+    panel.classList.remove('open');
+    panel.setAttribute('aria-hidden', 'true');
+    panel.toggleAttribute('inert', true);
+    railDocEscape = null;
+    railDocPointerDown = null;
+  }
 
   applyMode();
   renderRail();
@@ -402,6 +425,7 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
     applyMode,
     open,
     close,
+    dispose,
     current: () => active,
   };
 }

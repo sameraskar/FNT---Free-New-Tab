@@ -366,10 +366,51 @@ test('trapFocus excludes closed details descendants and tabindex -1, includes su
     box.dispatchEvent(pullEvt);
     assert.equal(pullEvt.defaultPrevented, true, 'Tab from outside pulls focus into container');
     assert.equal(document.activeElement, firstBtn, 'recaptured focus lands on First');
+
+    // Tab dispatched directly on document.body (when an inner redraw detaches activeElement) is also caught.
+    firstBtn.blur();
+    assert.equal(document.activeElement, document.body, 'focus moved to document.body before Tab');
+    const bodyTabEvt = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    document.body.dispatchEvent(bodyTabEvt);
+    assert.equal(bodyTabEvt.defaultPrevented, true, 'Tab from document.body is caught by trapFocus');
+    assert.equal(document.activeElement, firstBtn, 'focus returns from document.body into container');
     outside.remove();
   } finally {
     cleanup();
     box.remove();
+  }
+});
+
+test('Settings redraw on Temperature unit change keeps focus inside the Settings dialog', async () => {
+  const { openSettings } = await import('../.test-build/ui/settings.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { closeAllDialogs } = await import('../.test-build/ui/dom.js');
+  let doc = createDefaultDoc(false);
+  openSettings({
+    getDoc: () => doc,
+    mutate: async (fn) => { fn(doc); },
+    replaceDoc: async (next) => { doc = next; return true; },
+    rerenderAll: () => {},
+    getBlob: async () => null,
+    putBlob: async () => {},
+    deleteBlob: async () => {},
+    readPreserved: async () => [],
+    clearPreserved: async () => {},
+  });
+  try {
+    const gridTab = [...document.querySelectorAll('.settings-tab')].find((t) => /Grid/i.test(t.textContent || ''));
+    gridTab.click();
+    const unitSelect = document.querySelector('select[aria-label="Temperature unit"]');
+    assert.ok(unitSelect, 'Temperature unit select rendered');
+    unitSelect.focus();
+    unitSelect.value = 'f';
+    unitSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 30));
+    const dialog = document.querySelector('.dialog');
+    assert.equal(dialog.contains(document.activeElement), true, 'Settings redraw restores focus inside dialog');
+    assert.equal(document.activeElement.getAttribute('aria-label'), 'Temperature unit', 'focus returns to Temperature unit select');
+  } finally {
+    closeAllDialogs();
   }
 });
 });

@@ -304,7 +304,28 @@ export async function webdavPut(
         redirect: 'error',
       },
       async (response) => {
-        // Drain response body within the same timeout budget.
+        // Drain a small bounded prefix of the PUT response body and cancel any oversized stream.
+        const MAX_PUT_DRAIN_BYTES = 64 * 1024;
+        if (response.body && typeof response.body.getReader === 'function') {
+          const reader = response.body.getReader();
+          let total = 0;
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value) total += value.byteLength;
+              if (total > MAX_PUT_DRAIN_BYTES) {
+                try { await reader.cancel(); } catch { /* ignore */ }
+                break;
+              }
+            }
+          } catch {
+            try { await reader.cancel(); } catch { /* ignore */ }
+          } finally {
+            try { reader.releaseLock(); } catch { /* ignore */ }
+          }
+          return '';
+        }
         await response.text?.().catch(() => '');
         return '';
       },
