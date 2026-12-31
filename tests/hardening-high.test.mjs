@@ -661,6 +661,36 @@ test('validateTemplate rejects URL credentials, validateDoc clamps extreme futur
   await store.replace(futureDoc);
   assert.ok(Date.parse(storedDoc.updatedAt) < Date.now() + 86_400_000 * 365 * 51, 'performReplace clamps extreme future doc.updatedAt');
 
+  // Empty or whitespace-only trimmed names for weatherCities and customEngines are dropped.
+  const blankNameDoc = createDefaultDoc();
+  blankNameDoc.weatherCities = [
+    { id: 'w-blank', name: '   ', latitude: 40, longitude: -70 },
+    { id: 'w-ok', name: '  Lisbon  ', latitude: 38.7, longitude: -9.1 },
+  ];
+  blankNameDoc.settings.customEngines = [
+    { id: 'e-blank', name: '   ', urlTemplate: 'https://search.example/?q=%s', color: '#112233' },
+    { id: 'e-ok', name: '  Kagi  ', urlTemplate: 'https://kagi.example/?q=%s', color: '#112233' },
+  ];
+  const checkedNames = validateDoc(blankNameDoc);
+  assert.equal(checkedNames.ok, true);
+  assert.deepEqual(checkedNames.doc.weatherCities.map((c) => c.name), ['Lisbon'], 'blank weather city name dropped and valid name trimmed');
+  assert.deepEqual(checkedNames.doc.settings.customEngines.map((e) => e.name), ['Kagi'], 'blank custom engine name dropped and valid name trimmed');
+  assert.equal(checkedNames.sanitized.enginesDropped, 1, 'blank custom engine counted as dropped');
+
+  // Benchmarking (198.18.0.0/15) and 6to4 (2002::/16) hosts are rejected by icon-import SSRF checks.
+  const { downloadIcon } = await import('../.test-build/data/icon-import.js');
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('must not fetch private host'); };
+  try {
+    for (const url of ['https://198.18.0.1/icon.png', 'https://198.19.255.254/icon.png', 'https://[2002:7f00:0001::]/icon.png']) {
+      const res = await downloadIcon(url);
+      assert.equal(res.ok, false, `${url} rejected`);
+      assert.equal(res.reason, 'invalid-url', `${url} rejected as invalid-url`);
+    }
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+
   const tDoc = createDefaultDoc();
   tDoc.dials[0].iconData = 'data:image/png;base64,SHORT';
   const attached = applyThumbs(tDoc, new Map([[tDoc.dials[0].id, 'data:image/png;base64,MUCH_LONGER_THUMBNAIL']]));

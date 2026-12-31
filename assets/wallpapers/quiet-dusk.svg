@@ -10,8 +10,21 @@
       <stop offset="50%" stop-color="#38a8b8" stop-opacity="0.14"/>
       <stop offset="100%" stop-color="#2c5364" stop-opacity="0"/>
     </linearGradient>
+    <linearGradient id="horizon-fade-v" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="48%" stop-color="#ffffff" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="horizon-mask">
+      <rect y="540" width="1920" height="420" fill="url(#horizon-fade-v)"/>
+    </mask>
+    <linearGradient id="horizon-line" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#8ad4df" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#8ad4df" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#8ad4df" stop-opacity="0"/>
+    </linearGradient>
   </defs>
   <rect width="1920" height="1080" fill="url(#bg)"/>
-  <rect y="640" width="1920" height="220" fill="url(#horizon)"/>
-  <line x1="0" y1="748" x2="1920" y2="748" stroke="#8ad4df" stroke-opacity="0.08" stroke-width="1"/>
+  <rect y="540" width="1920" height="420" fill="url(#horizon)" mask="url(#horizon-mask)"/>
+  <rect y="747.5" width="1920" height="1" fill="url(#horizon-line)"/>
 </svg>

@@ -102,7 +102,11 @@ export function parseLegacyBackup(raw: string): LegacyParseResult {
     if (isEmbedded && !embedded) {
       skipped.push({ group: 'icons', detail: `Icon for "${title}" skipped: exceeds size cap.` });
     }
-    const remoteImage = !isEmbedded && /^https?:\/\//i.test(rawImage.trim()) ? rawImage.trim() : undefined;
+    const trimmedImage = rawImage.trim();
+    if (!isEmbedded && /^http:\/\//i.test(trimmedImage)) {
+      skipped.push({ group: 'icons', detail: `Icon link for "${title}" skipped: only https links are accepted.` });
+    }
+    const remoteImage = !isEmbedded && /^https:\/\//i.test(trimmedImage) ? trimmedImage : undefined;
     const now = Date.now();
     const position = countByFolder.get(folderId) ?? 0;
     countByFolder.set(folderId, position + 1);

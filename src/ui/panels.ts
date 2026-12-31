@@ -194,7 +194,8 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
         else if (summon.isConnected) summon.focus();
       }
     }
-    if (!hovering) scheduleHide();
+    if (!rail.isConnected || mode !== 'auto') clearHide();
+    else if (!hovering) scheduleHide();
   }
 
   function open(kind: PanelKind) {

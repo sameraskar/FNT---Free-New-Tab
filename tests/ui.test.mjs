@@ -2325,6 +2325,53 @@ test('To-dos Hide/Show completed toggle retains keyboard focus on the toggle but
   assert.equal(doc.activeElement?.getAttribute('aria-expanded'), 'false');
 });
 
+test('visual polish rules suppress hidden rail shadow, group page dots in one pill, soften quiet-dusk horizon, wrap todo actions, and mount onboarding before first paint', () => {
+  assert.match(
+    css,
+    /body\[data-sidebar="auto"\]\s*\.rail:not\(\.open\)\s*\{[^}]*box-shadow\s*:\s*none/,
+    'closed auto-hide rail clears its box-shadow so nothing bleeds across light wallpaper',
+  );
+  assert.doesNotMatch(
+    css,
+    /body\[data-wallpaper-tone="light"\]\s*\.page-dots\s+button\s*\{[^}]*background\s*:/,
+    'individual 28px page-dot buttons must not draw dark circular discs',
+  );
+  assert.match(
+    css,
+    /body\[data-wallpaper-tone="light"\]\s*\.page-dots\s*\{[^}]*border-radius\s*:\s*999px[^}]*background\s*:/,
+    'page-dots renders as a single subtle pill on light wallpaper',
+  );
+  assert.match(
+    css,
+    /\.todo-row\s*\{[^}]*flex-wrap\s*:\s*wrap/,
+    'todo rows wrap actions below the task text so narrow drawers avoid mid-word truncation',
+  );
+  assert.match(
+    css,
+    /\.todo-actions\s*\{[^}]*flex\s*:\s*1\s+0\s+100%/,
+    'todo actions sit on a clean sub-row below the text input',
+  );
+  const svg = readFileSync(new URL('../assets/wallpapers/quiet-dusk.svg', import.meta.url), 'utf8');
+  assert.match(svg, /<mask\b/, 'quiet-dusk horizon glow uses a vertical fade mask');
+  assert.doesNotMatch(svg, /<line\b[^>]*stroke="#8ad4df"/, 'quiet-dusk avoids a hard un-faded full-width stroke line');
+
+  const appSrc = readFileSync(new URL('../src/app.ts', import.meta.url), 'utf8');
+  assert.match(
+    appSrc,
+    /pendingOnboarding/,
+    'fresh-install onboarding loads before authoritative first paint so the grid does not jump down afterward',
+  );
+  const weatherSrc = readFileSync(new URL('../src/ui/weather.ts', import.meta.url), 'utf8');
+  assert.match(weatherSrc, /recordTombstone\(/, 'weather city removal routes through recordTombstone');
+  assert.doesNotMatch(weatherSrc, /d\.tombstones\.push\(/, 'weather city removal must not push tombstones directly');
+  const panelsSrc = readFileSync(new URL('../src/ui/panels.ts', import.meta.url), 'utf8');
+  assert.match(
+    panelsSrc,
+    /if\s*\(\s*!rail\.isConnected\s*\|\|\s*mode\s*!==\s*'auto'\s*\)\s*clearHide\(\)/,
+    'rail.close clears hideTimer when detached or not in auto mode',
+  );
+});
+
 test('source and test files contain no residual audit or group identifiers', async () => {
   const { readdirSync } = await import('node:fs');
   const { join } = await import('node:path');

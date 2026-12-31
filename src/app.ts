@@ -1151,6 +1151,28 @@ export async function boot(): Promise<void> {
   let loadNotice: SanitizeNotice | null = null;
   let migratedFrom: number | undefined;
   let isFreshInstall = false;
+  let pendingOnboarding: typeof import('./ui/onboarding') | null = null;
+  const mountFreshOnboarding = (mod: typeof import('./ui/onboarding')) => {
+    const main = document.querySelector('main');
+    if (!main || !mod.shouldShowOnboarding(store.get(), isFreshInstall)) return;
+    mod.mountOnboarding(main, {
+      getDoc: () => store.get(),
+      mutate,
+      replaceDoc: async (doc) => {
+        try {
+          await store.replace(doc);
+          rerender();
+          return true;
+        } catch (err) {
+          if (err instanceof StorageWriteError) void import('./ui/dom').then(({ showStorageError }) => showStorageError(err));
+          rerender();
+          return false;
+        }
+      },
+      rerenderAll: rerender,
+      openSettings: () => openSettingsPanel(),
+    });
+  };
   try {
     outcome = await runBootSequence({
       readSnapshot: () => snapshot?.doc ?? null,
@@ -1165,11 +1187,18 @@ export async function boot(): Promise<void> {
         loadNotice = loaded.notice;
         migratedFrom = loaded.migratedFrom;
         isFreshInstall = loaded.isFreshInstall === true;
+        if (isFreshInstall) {
+          pendingOnboarding = await import('./ui/onboarding').catch(() => null);
+        }
         return loaded.doc;
       },
       render: (doc, source) => {
         store.adopt(doc);
         applyTheme();
+        if (source === 'authoritative' && pendingOnboarding) {
+          mountFreshOnboarding(pendingOnboarding);
+          pendingOnboarding = null;
+        }
         renderGrid(gridEl, gridCtx);
         if (source === 'snapshot') markSnapshotPaint();
         gridEl.setAttribute('aria-busy', 'false');
@@ -1219,28 +1248,9 @@ export async function boot(): Promise<void> {
         bootLog(`migrated document not saved: ${(err as Error).message}`);
       });
     }
-    if (isFreshInstall) {
-      void import('./ui/onboarding').then(({ shouldShowOnboarding, mountOnboarding }) => {
-        const main = document.querySelector('main');
-        if (!main || !shouldShowOnboarding(store.get(), isFreshInstall)) return;
-        mountOnboarding(main, {
-          getDoc: () => store.get(),
-          mutate,
-          replaceDoc: async (doc) => {
-            try {
-              await store.replace(doc);
-              rerender();
-              return true;
-            } catch (err) {
-              if (err instanceof StorageWriteError) void import('./ui/dom').then(({ showStorageError }) => showStorageError(err));
-              rerender();
-              return false;
-            }
-          },
-          rerenderAll: rerender,
-          openSettings: () => openSettingsPanel(),
-        });
-      });
+    if (pendingOnboarding) {
+      mountFreshOnboarding(pendingOnboarding);
+      pendingOnboarding = null;
     }
     void migrateIconThumbs();
     void reclaimWallpaperBlobs();

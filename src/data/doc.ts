@@ -139,7 +139,7 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
         if (typeof e.color === 'string' && color !== e.color.trim()) counts.colorsSanitised += 1;
         return {
           id: String(e.id ?? '').trim(),
-          name: String(e.name ?? 'Custom'),
+          name: String(e.name ?? '').trim(),
           urlTemplate: String(e.urlTemplate ?? '').trim(),
           color,
         };
@@ -147,7 +147,7 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
       .filter((e) => {
         // A template must be https and contain %s: an imported file must never
         // hand the search box a javascript: or plain-http destination.
-        const ok = Boolean(e.id) && !builtinIds.has(e.id) && !seenEngineIds.has(e.id) && validateTemplate(e.urlTemplate);
+        const ok = Boolean(e.id) && e.name.length > 0 && !builtinIds.has(e.id) && !seenEngineIds.has(e.id) && validateTemplate(e.urlTemplate);
         if (ok) seenEngineIds.add(e.id);
         else counts.enginesDropped += 1;
         return ok;
@@ -373,12 +373,12 @@ export function validateDoc(raw: unknown, opts: { enforceIconCap?: boolean } = {
           const lon = typeof c.longitude === 'number' ? c.longitude : (c.longitude === undefined && typeof c.lon === 'number' ? c.lon : NaN);
           return {
             id: uniqueId(c.id, 'w', i, seenCityIds, nextCitySuffix),
-            name: String(c.name ?? ''),
+            name: String(c.name ?? '').trim(),
             latitude: lat,
             longitude: lon,
           };
         })
-        .filter((c) => Number.isFinite(c.latitude) && Number.isFinite(c.longitude) && c.latitude >= -90 && c.latitude <= 90 && c.longitude >= -180 && c.longitude <= 180)
+        .filter((c) => c.name.length > 0 && Number.isFinite(c.latitude) && Number.isFinite(c.longitude) && c.latitude >= -90 && c.latitude <= 90 && c.longitude >= -180 && c.longitude <= 180)
         .slice(0, 50)
     : [];
   const rawRev = raw.revision;

@@ -231,3 +231,30 @@ test('applyLegacyImport merge reports actual added todo/note counts and resequen
   assert.equal(merged.doc.notes.length, 2);
   assert.equal(merged.report.notes, 1, 'report.notes counts actual non-duplicate additions');
 });
+
+test('legacy import drops plain http sourceIconUrl entries and records a skipped icon note', () => {
+  const synthetic = {
+    version: 'v2',
+    data: {
+      site: {
+        sites: [[
+          { type: 'web', name: 'HttpIcon', target: 'https://http-icon.example/', bgImage: 'http://cdn.example.com/icon.png' },
+          { type: 'web', name: 'HttpsIcon', target: 'https://https-icon.example/', bgImage: 'https://cdn.example.com/icon.png' },
+        ]],
+      },
+      todo: { todoList: [] },
+      note: { list: [] },
+      weather: { list: [] },
+      setting: { setting: {} },
+      wallpaper: { type: 'color', color: '#111111', opacity: 0, blur: 0 },
+      searcher: { searchEngine: { current: { name: 'Google' } } },
+    },
+  };
+  const parsed = parseLegacyBackup(JSON.stringify(synthetic));
+  assert.equal(parsed.ok, true);
+  const httpDial = parsed.data.dials.find((d) => d.title === 'HttpIcon');
+  const httpsDial = parsed.data.dials.find((d) => d.title === 'HttpsIcon');
+  assert.equal(httpDial.sourceIconUrl, undefined, 'plain http sourceIconUrl is filtered out');
+  assert.equal(httpsDial.sourceIconUrl, 'https://cdn.example.com/icon.png', 'https sourceIconUrl is preserved');
+  assert.equal(parsed.data.skipped.some((x) => x.group === 'icons' && /https/i.test(x.detail)), true, 'skipped note explains http icon URL was ignored');
+});

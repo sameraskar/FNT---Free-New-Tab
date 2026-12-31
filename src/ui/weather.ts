@@ -1,4 +1,5 @@
 import type { Doc, WeatherCity } from '../types';
+import { recordTombstone } from '../data/ops';
 import { el, icon, openDialog, showUndoToast, toast } from './dom';
 import type { PanelRendererCtx } from './panels/shared';
 
@@ -163,7 +164,7 @@ function mountWeatherView(
           const removedId = selectedId;
           await ctx.mutate((d) => {
             d.weatherCities = d.weatherCities.filter((c) => c.id !== removedId);
-            d.tombstones.push({ id: removedId, kind: 'weatherCity', deletedAt: Date.now() });
+            recordTombstone(d, 'weatherCity', removedId);
           });
           selectedId = ctx.getDoc().weatherCities[0]?.id ?? null;
           if (viewRoot.isConnected) await draw();
