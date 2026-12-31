@@ -409,10 +409,38 @@ test('external clear during an in-flight replace is not resurrected and notifies
   assert.equal(lastAction, 'cleared', 'aborted in-flight replace reports cleared action');
 });
 
+test('a newer replacement written after an external clear remains in memory', async () => {
+  let stored = createDefaultDoc();
+  let listener = null;
+  const adapter = {
+    async get() { return structuredClone(stored); },
+    async set(next) {
+      stored = structuredClone(next);
+      listener?.(null);
+      const replacement = createDefaultDoc();
+      replacement.revision = next.revision + 1;
+      replacement.writeNonce = 'other-tab-replacement';
+      addDial(replacement, 'https://replacement.example/', 'Replacement');
+      stored = replacement;
+    },
+    async clear() { stored = null; },
+    async getBlob() { return null; },
+    async putBlob() {},
+    async deleteBlob() {},
+    onExternalChange(cb) { listener = cb; return () => { listener = null; }; },
+  };
+  const store = new DocStore(adapter, structuredClone(stored));
+  store.listenForExternalChanges();
+  await assert.rejects(() => store.save((d) => addDial(d, 'https://local.example/', 'Local')), (err) => err instanceof SaveConflictError);
+  assert.ok(store.get().dials.some((d) => d.title === 'Replacement'), 'newer replacement is adopted instead of resetting memory to defaults');
+  assert.equal(store.get().dials.some((d) => d.title === 'Local'), false, 'the in-flight local save remains rejected');
+});
+
 test('external clear during post-write readBack window resets state, notifies cleared, and does not resurrect on follow-up save or replace', async () => {
   for (const mode of ['save', 'replace']) {
     let stored = createDefaultDoc();
     addDial(stored, 'https://before-clear.example/', 'BeforeClear');
+    const staleReadBack = structuredClone(stored);
     let listener = null;
     let lastAction = null;
     let triggerClearOnNextGet = false;
@@ -424,7 +452,7 @@ test('external clear during post-write readBack window resets state, notifies cl
           triggerClearOnNextGet = false;
           stored = null;
           listener?.(null);
-          return null;
+          return structuredClone(staleReadBack);
         }
         return stored ? structuredClone(stored) : null;
       },

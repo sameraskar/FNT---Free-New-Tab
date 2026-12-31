@@ -142,6 +142,15 @@ test('keyboard shortcut guard blocks typing, dialogs, overlays, and open panels;
   assert.equal(cycleEngine('google', [], -1).id, 'sogou');
 });
 
+test('wallpaper tone uses linear luminance at the mid-bright boundary', async () => {
+  const { isLightWallpaper } = await import('../.test-build/ui/wallpaper.js');
+  const image = (avgColor) => ({ mode: 'image', avgColor, color: '#121417' });
+  assert.equal(isLightWallpaper(image('#9f9f9f')), false, 'just below the linear-luminance cutoff stays dark');
+  assert.equal(isLightWallpaper(image('#a0a0a0')), true, 'just above the linear-luminance cutoff is light');
+  assert.equal(isLightWallpaper(image('#d0d0d0')), true, 'bright neutral image is light');
+  assert.equal(isLightWallpaper(image('#182028')), false, 'dark cool image stays dark');
+});
+
 test('theme, focusMode, weekStart, and wallpaper rotation persist and reclaim protects rotation pool', () => {
   assert.equal(resolveTheme('system', true), 'light');
   assert.equal(resolveTheme('system', false), 'dark');

@@ -821,6 +821,56 @@ function reconcileFirstMergeLocalIds(
       folderById.set(candidate.id, lf);
     }
   }
+  const subtreeBookmarkUrls = (items: ReadonlyArray<SyncBookmarkItem>, folderId: string): string[] => {
+    const childrenByParent = new Map<string, SyncBookmarkItem[]>();
+    for (const item of items) {
+      const children = childrenByParent.get(item.parentId) ?? [];
+      children.push(item);
+      childrenByParent.set(item.parentId, children);
+    }
+    const urls: string[] = [];
+    const visited = new Set<string>();
+    const walk = (id: string) => {
+      if (visited.has(id)) return;
+      visited.add(id);
+      for (const child of childrenByParent.get(id) ?? []) {
+        if (child.kind === 'bookmark') urls.push(bmUrl(child));
+        else walk(child.id);
+      }
+    };
+    walk(folderId);
+    return urls.filter(Boolean).sort();
+  };
+
+  for (const lf of localFolders) {
+    if (remoteIds.has(lf.id) || tombIds.has(lf.id) || lf.id in adoptedIdMap) continue;
+    const localUrls = subtreeBookmarkUrls(localItems, lf.id);
+    if (localUrls.length === 0) continue;
+    const localChain = folderChainKey(lf, folderById);
+    const candidates = remoteFolders.filter((rf) => {
+      if (localIds.has(rf.id) || claimedRemote.has(rf.id) || tombIds.has(rf.id)) return false;
+      if (rf.title !== lf.title || folderChainKey(rf, remoteFolderById) !== localChain) return false;
+      const remoteUrls = subtreeBookmarkUrls(remote.items, rf.id);
+      return remoteUrls.length === localUrls.length && remoteUrls.every((url, index) => url === localUrls[index]);
+    });
+    if (candidates.length !== 1) continue;
+    const candidate = candidates[0];
+    const sameNameLocal = localFolders.filter((other) => other.id !== lf.id && other.title === lf.title && folderChainKey(other, folderById) === localChain && !(other.id in adoptedIdMap));
+    if (sameNameLocal.length > 0) continue;
+    const oldId = lf.id;
+    adoptedIdMap[oldId] = candidate.id;
+    claimedRemote.add(candidate.id);
+    lf.id = candidate.id;
+    lf.updatedAt = candidate.updatedAt;
+    if (localOrderKeys[oldId]) {
+      localOrderKeys[candidate.id] = localOrderKeys[oldId];
+      delete localOrderKeys[oldId];
+    }
+    for (const child of localItems) if (child.parentId === oldId) child.parentId = candidate.id;
+    folderById.delete(oldId);
+    folderById.set(candidate.id, lf);
+  }
+
   // Ensure adopted folder parentId references align with adopted remote parents.
   for (const lf of localItems) {
     if (lf.kind === 'folder' && lf.parentId in adoptedIdMap) {

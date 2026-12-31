@@ -14,7 +14,10 @@ export function renderNotesPanel(ctx: PanelRendererCtx): void {
     body.dataset.notesOpening = '1';
     try {
       await ctx.mutate((d) => { created = addNote(d); });
+      if (ctx.isActive?.() === false) return;
       if (created) openNoteInline(ctx, (created as Note).id);
+    } catch {
+      return;
     } finally {
       delete body.dataset.notesOpening;
     }

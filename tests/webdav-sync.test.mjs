@@ -980,4 +980,22 @@ test('webdavPut cancels oversized PUT response body streams instead of buffering
   assert.equal(res.ok, true);
   assert.equal(cancelled, true, 'oversized PUT response body stream is cancelled early');
   assert.ok(chunks <= 6, `bounded drain stopped early (read ${chunks} chunks)`);
+
+  let textCalls = 0;
+  const emptyBody = await webdavPut(
+    { url: 'https://dav.example.com/s.json', username: 'u', appPassword: 'p' },
+    '{}',
+    {
+      etag: '"e1"',
+      fetchImpl: async () => ({
+        status: 200,
+        ok: true,
+        body: null,
+        headers: { get: () => '"e2"' },
+        async text() { textCalls += 1; return 'x'.repeat(2 * 1024 * 1024); },
+      }),
+    },
+  );
+  assert.equal(emptyBody.ok, true);
+  assert.equal(textCalls, 0, 'bodyless PUT responses are not drained through unbounded text()');
 });

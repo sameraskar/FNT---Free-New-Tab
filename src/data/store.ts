@@ -752,12 +752,23 @@ export class DocStore {
       // carries this save's change. An equal-revision overwrite (caught by writeNonce
       // or updatedAt) or missing readBack (cleared concurrently) is a lost write.
       if (this.externalClearDuringSave) {
+        let post: Doc | null = null;
         try {
-          const post = await this.adapter.get();
+          post = await this.adapter.get();
           if (post && post.writeNonce && post.writeNonce === working.writeNonce) {
             await this.adapter.clear();
           }
         } catch { /* ignore */ }
+        if (post && post.writeNonce !== working.writeNonce && post.revision >= working.revision) {
+          this.doc = structuredClone(post);
+          this.persisted();
+          this.listeners.forEach((l) => l(this.doc));
+          this.onExternalUpdate?.(this.doc, 'conflict');
+          throw new SaveConflictError(
+            'Storage changed again after it was cleared, so this change was not applied.',
+            this.doc,
+          );
+        }
         this.doc = createDefaultDoc();
         this.listeners.forEach((l) => l(this.doc));
         this.onExternalUpdate?.(this.doc, 'cleared');
@@ -771,6 +782,15 @@ export class DocStore {
         if (this.externalClearDuringSave) {
           if (readBack && readBack.writeNonce && readBack.writeNonce === working.writeNonce) {
             try { await this.adapter.clear(); } catch { /* ignore */ }
+          } else if (readBack && readBack.revision >= working.revision) {
+            this.doc = structuredClone(readBack);
+            this.persisted();
+            this.listeners.forEach((l) => l(this.doc));
+            this.onExternalUpdate?.(this.doc, 'conflict');
+            throw new SaveConflictError(
+              'Storage changed again after it was cleared, so this change was not applied.',
+              this.doc,
+            );
           }
           this.doc = createDefaultDoc();
           this.listeners.forEach((l) => l(this.doc));
@@ -915,12 +935,23 @@ export class DocStore {
         throw toStorageWriteError(err);
       }
       if (this.externalClearDuringSave) {
+        let post: Doc | null = null;
         try {
-          const post = await this.adapter.get();
+          post = await this.adapter.get();
           if (post && post.writeNonce && post.writeNonce === next.writeNonce) {
             await this.adapter.clear();
           }
         } catch { /* ignore */ }
+        if (post && post.writeNonce !== next.writeNonce && post.revision >= next.revision) {
+          this.doc = structuredClone(post);
+          this.persisted();
+          this.listeners.forEach((l) => l(this.doc));
+          this.onExternalUpdate?.(this.doc, 'conflict');
+          throw new SaveConflictError(
+            'Storage changed again after it was cleared, so this change was not applied.',
+            this.doc,
+          );
+        }
         this.doc = createDefaultDoc();
         this.listeners.forEach((l) => l(this.doc));
         this.onExternalUpdate?.(this.doc, 'cleared');
@@ -936,6 +967,15 @@ export class DocStore {
         if (this.externalClearDuringSave) {
           if (readBack && readBack.writeNonce && readBack.writeNonce === next.writeNonce) {
             try { await this.adapter.clear(); } catch { /* ignore */ }
+          } else if (readBack && readBack.revision >= next.revision) {
+            this.doc = structuredClone(readBack);
+            this.persisted();
+            this.listeners.forEach((l) => l(this.doc));
+            this.onExternalUpdate?.(this.doc, 'conflict');
+            throw new SaveConflictError(
+              'Storage changed again after it was cleared, so this change was not applied.',
+              this.doc,
+            );
           }
           this.doc = createDefaultDoc();
           this.listeners.forEach((l) => l(this.doc));

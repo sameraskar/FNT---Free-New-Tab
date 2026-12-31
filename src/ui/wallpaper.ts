@@ -40,8 +40,11 @@ function hexLuminance(hex: string): number {
   const clean = hex.trim().replace(/^#/, '');
   const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.slice(0, 6);
   if (!/^[0-9a-f]{6}$/i.test(full)) return 0;
-  const [r, g, b] = [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16) / 255);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const linear = [0, 2, 4].map((i) => {
+    const channel = parseInt(full.slice(i, i + 2), 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
 }
 
 export function isLightWallpaper(
@@ -56,10 +59,10 @@ export function isLightWallpaper(
     return preset.tone === 'light';
   }
   if (wp.mode === 'color') {
-    return hexLuminance(wp.color || '#121417') > 0.62;
+    return hexLuminance(wp.color || '#121417') > 0.35;
   }
   if (wp.mode === 'image' && wp.avgColor) {
-    return hexLuminance(wp.avgColor) > 0.62;
+    return hexLuminance(wp.avgColor) > 0.35;
   }
   return false;
 }

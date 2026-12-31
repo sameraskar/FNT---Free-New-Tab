@@ -70,6 +70,7 @@ export function sanitizeColor(value: unknown, fallback: string): string {
 }
 
 export const MAX_FUTURE_MS = 86_400_000 * 365 * 50;
+const MAX_ROTATION_FUTURE_MS = 86_400_000;
 const DANGEROUS_ID_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function validTs(value: unknown, fallback: number): number {
@@ -187,7 +188,7 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
         : 0;
     const lastRotatedAt =
       typeof w.lastRotatedAt === 'number' && Number.isFinite(w.lastRotatedAt) && w.lastRotatedAt >= 0
-        ? Math.min(w.lastRotatedAt, Date.now() + MAX_FUTURE_MS)
+        ? Math.min(w.lastRotatedAt, Date.now() + MAX_ROTATION_FUTURE_MS)
         : null;
     s.wallpaper = {
       mode: (['preset', 'color', 'gradient', 'image'] as const).includes(w.mode as never)

@@ -911,6 +911,49 @@ test('toggling bookmarks sync off and back on in Merge mode causes no tombstones
   );
 });
 
+test('first merge adopts a folder when its only descendant bookmark was renamed remotely', async () => {
+  const { mergeBookmarkTrees } = await import('../.test-build/sync/bookmarks.js');
+  const local = {
+    items: [
+      { id: 'local-reading', parentId: 'toolbar', kind: 'folder', title: 'Reading', position: 0, updatedAt: 1000 },
+      { id: 'local-article', parentId: 'local-reading', kind: 'bookmark', title: 'Old title', url: 'https://article.example/story', position: 0, updatedAt: 1000 },
+    ], tombstones: [], orderKeys: {},
+  };
+  const remote = {
+    items: [
+      { id: 'remote-reading', parentId: 'toolbar', kind: 'folder', title: 'Reading', position: 0, updatedAt: 2000 },
+      { id: 'remote-article', parentId: 'remote-reading', kind: 'bookmark', title: 'New title', url: 'https://article.example/story', position: 0, updatedAt: 2000 },
+    ], tombstones: [], orderKeys: {},
+  };
+  const merged = await mergeBookmarkTrees(local, remote, null, { mode: 'merge', now: 3000 });
+  assert.equal(merged.payload.items.filter((x) => x.kind === 'folder' && x.title === 'Reading').length, 1);
+  assert.equal(merged.payload.items.filter((x) => x.kind === 'bookmark' && x.url?.includes('/story')).length, 1);
+  assert.equal(merged.payload.items.find((x) => x.kind === 'bookmark')?.title, 'New title');
+});
+
+test('first merge does not combine unrelated same-named folders', async () => {
+  const { mergeBookmarkTrees } = await import('../.test-build/sync/bookmarks.js');
+  const local = {
+    items: [
+      { id: 'local-a', parentId: 'toolbar', kind: 'folder', title: 'Reading', position: 0, updatedAt: 1000 },
+      { id: 'local-a-bookmark', parentId: 'local-a', kind: 'bookmark', title: 'Local A', url: 'https://local-a.example/', position: 0, updatedAt: 1000 },
+      { id: 'local-b', parentId: 'toolbar', kind: 'folder', title: 'Reading', position: 1, updatedAt: 1000 },
+      { id: 'local-b-bookmark', parentId: 'local-b', kind: 'bookmark', title: 'Local B', url: 'https://local-b.example/', position: 0, updatedAt: 1000 },
+    ], tombstones: [], orderKeys: {},
+  };
+  const remote = {
+    items: [
+      { id: 'remote-a', parentId: 'toolbar', kind: 'folder', title: 'Reading', position: 0, updatedAt: 1000 },
+      { id: 'remote-a-bookmark', parentId: 'remote-a', kind: 'bookmark', title: 'Remote A', url: 'https://remote-a.example/', position: 0, updatedAt: 1000 },
+      { id: 'remote-b', parentId: 'toolbar', kind: 'folder', title: 'Reading', position: 1, updatedAt: 1000 },
+      { id: 'remote-b-bookmark', parentId: 'remote-b', kind: 'bookmark', title: 'Remote B', url: 'https://remote-b.example/', position: 0, updatedAt: 1000 },
+    ], tombstones: [], orderKeys: {},
+  };
+  const merged = await mergeBookmarkTrees(local, remote, null, { mode: 'merge', now: 2000 });
+  assert.equal(merged.payload.items.filter((x) => x.kind === 'folder' && x.title === 'Reading').length, 4);
+  assert.equal(merged.payload.items.filter((x) => x.kind === 'bookmark').length, 4);
+});
+
 test('first merge matches identical nested bookmark folders without duplicating subtrees', async () => {
   const { mergeBookmarkTrees } = await import('../.test-build/sync/bookmarks.js');
   const local = {

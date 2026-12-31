@@ -706,7 +706,16 @@ test('validateTemplate rejects URL credentials, validateDoc clamps extreme futur
   futureRotDoc.settings.wallpaper.lastRotatedAt = 1e18;
   const checkedRot = validateDoc(futureRotDoc);
   assert.equal(checkedRot.ok, true);
-  assert.ok(checkedRot.doc.settings.wallpaper.lastRotatedAt < Date.now() + 86_400_000 * 365 * 51, 'extreme future lastRotatedAt clamped');
+  const clampNow = Date.now();
+  assert.ok(checkedRot.doc.settings.wallpaper.lastRotatedAt <= clampNow + 86_400_000, 'extreme future rotation timestamp clamps within one day');
+  const { selectRotatedWallpaperKey } = await import('../.test-build/ui/wallpaper.js');
+  const rotation = checkedRot.doc.settings.wallpaper;
+  rotation.storedKeys = ['one', 'two'];
+  rotation.imageKey = 'one';
+  rotation.rotateIntervalMinutes = 15;
+  assert.equal(selectRotatedWallpaperKey(rotation, clampNow + 2 * 86_400_000), 'two', 'hostile timestamp cannot postpone rotation for years');
+  rotation.lastRotatedAt = clampNow + 5 * 60_000;
+  assert.equal(selectRotatedWallpaperKey(rotation, clampNow), null, 'a valid near-future timestamp is respected');
 
   const tDoc = createDefaultDoc();
   tDoc.dials[0].iconData = 'data:image/png;base64,SHORT';

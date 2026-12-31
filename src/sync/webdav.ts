@@ -326,7 +326,6 @@ export async function webdavPut(
           }
           return '';
         }
-        await response.text?.().catch(() => '');
         return '';
       },
       timeoutMs,
