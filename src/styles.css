@@ -509,7 +509,8 @@ main { flex: 1; }
   background: rgba(242, 244, 246, 0.72);
 }
 .dial-folder .folder-preview.is-empty {
-  grid-column: 1 / -1;
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
 }
 .grid.no-labels .dial-label { display: none; }
 

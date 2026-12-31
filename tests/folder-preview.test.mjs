@@ -125,7 +125,8 @@ test('folder preview: a stored thumbnail is used when the full icon is absent', 
 
 test('empty folder preview spans both tile columns and centers its glyph', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
-  assert.match(css, /\.dial-folder \.folder-preview\.is-empty\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
+  assert.match(css, /\.dial-folder \.folder-preview\.is-empty\s*\{[^}]*grid-template-columns:\s*1fr/);
+  assert.match(css, /\.dial-folder \.folder-preview\.is-empty\s*\{[^}]*grid-template-rows:\s*1fr/);
   assert.match(css, /\.dial-folder \.folder-preview\.is-empty\s*\{[^}]*place-items:\s*center/);
 });
 
