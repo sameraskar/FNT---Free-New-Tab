@@ -211,6 +211,15 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
     }
   };
 
+  const reportSyncOutcome = (out: { ok: boolean; changed?: boolean; message: string }) => {
+    // Keep the Undo toast intact whenever a Replace or merge already mutated local state.
+    if (coordinator.canUndo()) {
+      if (!out.ok) inlineSyncError = out.message;
+      return;
+    }
+    toast(out.message);
+  };
+
   const readAnyActiveEnvelopeText = async (
     state: SyncState,
     handleOverride?: Awaited<ReturnType<typeof loadSyncFileHandle>>,
@@ -466,7 +475,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               const k = await ensureKeyForFile(existingText);
               if (k) {
                 const out = await coordinator.runFileSync(k, 'file');
-                if (!(out.ok && out.changed && coordinator.canUndo())) toast(out.message);
+                reportSyncOutcome(out);
                 if (out.ok && out.changed) ctx.rerenderAll();
               }
             } catch (err) {
@@ -496,7 +505,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               const saved = await safeSaveState({ ...latest, fileEnabled: true, primaryRoute: nextPrimary });
               if (!saved) { await render(); return; }
               const out = await coordinator.runSyncNow(k, { forceMirror: nextPrimary === 'webdav' });
-              toast(out.message);
+              reportSyncOutcome(out);
             } catch (err) {
               toast(reportErr(err, 'Could not create sync file.'));
             }
@@ -539,7 +548,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                 k,
                 actingAsMirror ? { forceMirror: true } : { firstSyncMode: firstMode },
               );
-              if (!(out.ok && out.changed && coordinator.canUndo())) toast(out.message);
+              reportSyncOutcome(out);
               if (out.ok && out.changed) ctx.rerenderAll();
             } catch (err) {
               toast(reportErr(err, 'Could not open sync file.'));
@@ -592,7 +601,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
           const firstMode = await resolveFirstSyncMode(read.text, k, cur);
           if (!firstMode) return;
           const out = await coordinator.importManualEnvelope(read.text, k, { firstSyncMode: firstMode });
-          if (!(out.ok && out.changed && coordinator.canUndo())) toast(out.message);
+          reportSyncOutcome(out);
           if (out.ok && out.changed) ctx.rerenderAll();
         } catch (err) {
           toast(reportErr(err, 'Could not import sync file.'));
@@ -688,9 +697,36 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               }
               const created = await openCreatePassphraseDialog();
               if (!created) return;
-              // Reload state after pre-sync so we never overwrite advanced ETag/generation.
+              // Re-encrypt remote before persisting new key material or salt locally so
+              // any failure or tab close mid-request never strands local storage on a mismatched key.
+              if (key && hasActiveTarget) {
+                const reenc = await coordinator.reencryptActiveTarget(created.keyMaterial, {
+                  previousKey: effectivePrevKey,
+                  rememberKey: created.rememberOnDevice,
+                });
+                if (!reenc.ok && !reenc.wrotePrimary) {
+                  inlineSyncError = `Passphrase not changed: ${reenc.message}`;
+                  toast(inlineSyncError);
+                  await render();
+                  return;
+                }
+                try {
+                  await persistSyncKeyPreference(created.keyMaterial, created.rememberOnDevice);
+                } catch (persistErr) {
+                  const detail = reportErr(persistErr, 'Could not save new key preference.');
+                  inlineSyncError = `The remote sync file was re-encrypted with your new passphrase, but this browser could not save it locally: ${detail}`;
+                  toast(inlineSyncError);
+                  await render();
+                  return;
+                }
+                if (!reenc.ok) {
+                  inlineSyncError = reenc.message;
+                }
+                toast(reenc.message);
+                await render();
+                return;
+              }
               const postSyncState = await loadSyncState();
-              await persistSyncKeyPreference(created.keyMaterial, created.rememberOnDevice);
               const newVerifier = await computeKeyVerifier(created.keyMaterial);
               const saved = await safeSaveState({
                 ...postSyncState,
@@ -700,41 +736,21 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                 lastKeyVerifier: created.rememberOnDevice ? newVerifier : null,
               });
               if (!saved) {
-                const latest = await loadSyncState();
-                await persistSyncKeyPreference(effectivePrevKey, prevRemember);
-                await safeSaveState({
-                  ...latest,
-                  rememberKey: prevRemember,
-                  lastVaultSalt: effectivePrevKey?.vaultSalt ?? latest.lastVaultSalt ?? null,
-                  lastKdfIterations: effectivePrevKey?.iterations ?? latest.lastKdfIterations ?? null,
-                  lastKeyVerifier: prevRemember && effectivePrevKey ? await computeKeyVerifier(effectivePrevKey) : (prevRemember ? (latest.lastKeyVerifier ?? null) : null),
-                });
                 await render();
                 return;
               }
-              if (key && hasActiveTarget) {
-                const reenc = await coordinator.reencryptActiveTarget(created.keyMaterial, { previousKey: effectivePrevKey });
-                if (!reenc.ok) {
-                  if (reenc.wrotePrimary) {
-                    inlineSyncError = reenc.message;
-                    toast(reenc.message);
-                    await render();
-                    return;
-                  }
-                  const latest = await loadSyncState();
-                  await persistSyncKeyPreference(effectivePrevKey, prevRemember);
-                  await safeSaveState({
-                    ...latest,
-                    rememberKey: prevRemember,
-                    lastVaultSalt: effectivePrevKey?.vaultSalt ?? latest.lastVaultSalt ?? null,
-                    lastKdfIterations: effectivePrevKey?.iterations ?? latest.lastKdfIterations ?? null,
-                    lastKeyVerifier: prevRemember && effectivePrevKey ? await computeKeyVerifier(effectivePrevKey) : (prevRemember ? (latest.lastKeyVerifier ?? null) : null),
-                  });
-                  toast(`Passphrase not changed: ${reenc.message}`);
-                  await render();
-                  return;
-                }
-                toast(reenc.message);
+              try {
+                await persistSyncKeyPreference(created.keyMaterial, created.rememberOnDevice);
+              } catch (persistErr) {
+                const latest = await loadSyncState();
+                await safeSaveState({
+                  ...latest,
+                  rememberKey: prevRemember,
+                  lastVaultSalt: effectivePrevKey?.vaultSalt ?? postSyncState.lastVaultSalt ?? null,
+                  lastKdfIterations: effectivePrevKey?.iterations ?? postSyncState.lastKdfIterations ?? null,
+                  lastKeyVerifier: prevRemember && effectivePrevKey ? await computeKeyVerifier(effectivePrevKey) : (prevRemember ? (postSyncState.lastKeyVerifier ?? null) : null),
+                });
+                toast(reportErr(persistErr, 'Could not save sync key preference.'));
                 await render();
                 return;
               }
@@ -827,7 +843,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               const k = await ensureKeyForFile(existingText);
               if (!k) return;
               const out = await coordinator.runSyncNow(k);
-              if (!(out.ok && out.changed && coordinator.canUndo())) toast(out.message);
+              reportSyncOutcome(out);
               if (out.ok && out.changed) ctx.rerenderAll();
             } catch (err) {
               const msg = reportErr(err, 'Sync failed.');
@@ -1008,7 +1024,7 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
                 const out = latest.fileEnabled && latest.primaryRoute === 'file'
                   ? await coordinator.runFileSync(k, 'file', { forceMirror: true })
                   : await coordinator.runWebDavSync(k, { firstSyncMode: firstMode });
-                if (!(out.ok && out.changed && coordinator.canUndo())) toast(out.message);
+                reportSyncOutcome(out);
                 if (out.ok && out.changed) ctx.rerenderAll();
               } catch (err) {
                 inlineDavError = reportErr(err, 'Could not enable WebDAV sync.');
@@ -1092,10 +1108,17 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
         const cur = await loadSyncState();
         if (cur.bookmarksEnabled) {
           await clearLocalBookmarksMap();
+          const stripBmBase = (b: SyncState['base']): SyncState['base'] => {
+            if (!b) return null;
+            const { bookmarks: _bm, bookmarkOrderKeys: _bo, ...rest } = b;
+            return rest;
+          };
           const saved = await safeSaveState({
             ...cur,
             bookmarksEnabled: false,
             bookmarksInitialized: false,
+            base: stripBmBase(cur.base),
+            previousBase: stripBmBase(cur.previousBase ?? null),
             status: { ...cur.status, result: 'Bookmarks sync turned off. Nothing was deleted.' },
           });
           if (saved) toast('Bookmarks sync turned off. Nothing was deleted.');
@@ -1172,9 +1195,9 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
             const curAfter = await loadSyncState();
             await safeSaveState({ ...curAfter, bookmarksEnabled: false, bookmarksInitialized: false });
             inlineSyncError = out.message;
-            toast(out.message);
-          } else if (!(out.changed && coordinator.canUndo())) {
-            toast(out.message);
+            if (!coordinator.canUndo()) toast(out.message);
+          } else {
+            reportSyncOutcome(out);
           }
           if (out.ok && out.changed) ctx.rerenderAll();
         } catch (err) {

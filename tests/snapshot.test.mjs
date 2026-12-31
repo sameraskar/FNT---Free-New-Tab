@@ -6,6 +6,7 @@ import {
   SNAPSHOT_KEY,
   SNAPSHOT_MAX_CHARS,
   fitToBudget,
+  isSnapshotValid,
   readBootSnapshot,
   writeBootSnapshot,
   clearBootSnapshot,
@@ -198,4 +199,31 @@ test('writeBootSnapshot accounts for iconHints and wrapper overhead so readBootS
   assert.ok(readBack, 'snapshot written by writeBootSnapshot reads back cleanly without thrashing');
   assert.equal(memory.has(SNAPSHOT_KEY), true);
   assert.equal(readBack.doc.dials.length, 11);
+}));
+
+test('corrupt JSON snapshot is purged on read and incomplete dial or folder shapes fail validation', () => withStorage(async () => {
+  memory.clear();
+  memory.set(SNAPSHOT_KEY, '{not-valid-json');
+  assert.equal(readBootSnapshot(), null);
+  assert.equal(memory.has(SNAPSHOT_KEY), false, 'invalid JSON snapshot must be purged from localStorage');
+
+  const partialDialDoc = createDefaultDoc(false);
+  partialDialDoc.dials = [{ id: 'd1' }];
+  assert.equal(isSnapshotValid({
+    appVersion: APP_VERSION,
+    schemaVersion: SCHEMA_VERSION,
+    savedAt: Date.now(),
+    doc: partialDialDoc,
+    iconHints: {},
+  }), false, 'dial missing title/url strings must fail snapshot validation');
+
+  const partialFolderDoc = createDefaultDoc(false);
+  partialFolderDoc.folders = [{ id: 'f1' }];
+  assert.equal(isSnapshotValid({
+    appVersion: APP_VERSION,
+    schemaVersion: SCHEMA_VERSION,
+    savedAt: Date.now(),
+    doc: partialFolderDoc,
+    iconHints: {},
+  }), false, 'folder missing title string must fail snapshot validation');
 }));

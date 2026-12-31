@@ -758,3 +758,54 @@ test('unified sync runner mirrors both dual-route directions on outbound write, 
   assert.ok(!doc.dials.some((d) => d.id === d1.id), 'deleted Alpha stayed deleted');
   assert.equal(fileBox.text, davBody, 'fast-forward mirrored gen 3 to file backup');
 });
+
+test('passphrase change refuses to overwrite concurrent same-generation WebDAV envelope on servers returning 501 for If-Match', async () => {
+  const key = await deriveMasterKey('dav-501-if-match-old-key!');
+  const newKey = await deriveMasterKey('dav-501-if-match-new-key!');
+  const baseDoc = createDefaultDoc(false);
+  baseDoc.dials = [];
+  addDial(baseDoc, 'https://base.example/', 'Base');
+  const peerDoc = structuredClone(baseDoc);
+  addDial(peerDoc, 'https://other.example/', 'OtherPeerDial');
+
+  const basePacked = await packSyncEnvelope(baseDoc, createEmptySyncState(), key);
+  const peerPacked = await packSyncEnvelope(peerDoc, createEmptySyncState(), key);
+
+  let davBody = peerPacked.envelopeText;
+  let putCalls = 0;
+  const fetchImpl = async (_u, init = {}) => {
+    const m = (init.method ?? 'GET').toUpperCase();
+    if (m === 'GET') {
+      return new Response(davBody, { status: 200, headers: { ETag: '"e1"' } });
+    }
+    if (init.headers?.['If-Match']) {
+      return new Response('Not Implemented', { status: 501 });
+    }
+    putCalls += 1;
+    davBody = String(init.body ?? '');
+    return new Response(null, { status: 204 });
+  };
+
+  let state = {
+    ...createEmptySyncState(),
+    webdavEnabled: true,
+    primaryRoute: 'webdav',
+    lastGeneration: 1,
+    lastEnvelopeHash: basePacked.envelopeHash,
+    lastEtag: '"e1"',
+  };
+  const coord = createSyncCoordinator({
+    getDoc: () => baseDoc,
+    replaceDoc: async () => true,
+    loadState: async () => state,
+    saveState: async (next) => { state = next; },
+    getKeyMaterial: async () => key,
+    getWebDavConfig: async () => ({ url: 'https://dav.example.com/s.json', username: 'u', appPassword: 'p' }),
+    fetchImpl,
+  });
+
+  const res = await coord.reencryptActiveTarget(newKey, { previousKey: key });
+  assert.equal(res.ok, false, 'reencryptActiveTarget must fail closed when remote hash differs even if lastEtag is set');
+  assert.equal(putCalls, 0, 'must not PUT over diverged same-generation envelope');
+  assert.equal(davBody, peerPacked.envelopeText, 'remote peer envelope stays intact');
+});

@@ -1882,3 +1882,205 @@ test('Also sync bookmarks toggle is off by default, requests bookmarks permissio
     }
   });
 });
+
+test('passphrase change keeps existing key and salt intact if re-encryption fails and rollback storage write fails', async () => {
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { SYNC_KEY_STORAGE_KEY, SYNC_STATE_KEY, computeKeyVerifier, persistSyncKeyPreference, saveSyncState } = await import('../.test-build/sync/state.js');
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const { saveWebDavConfig } = await import('../.test-build/sync/webdav.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { buildSyncSection } = await import('../.test-build/ui/sync-settings.js');
+
+  const oldKey = await deriveMasterKey('keep-old-passphrase-on-fail!');
+  const packed = await packSyncEnvelope(createDefaultDoc(false), createEmptySyncState(), oldKey);
+
+  await withSyncUiEnv({ grantOrigin: true }, null, async () => {
+    await persistSyncKeyPreference(oldKey, true);
+    await saveWebDavConfig({ url: 'https://dav.example.com/s.json', username: 'u', appPassword: 'p' });
+    await saveSyncState({
+      ...createEmptySyncState(),
+      webdavEnabled: true,
+      primaryRoute: 'webdav',
+      rememberKey: true,
+      lastGeneration: 1,
+      lastEnvelopeHash: packed.envelopeHash,
+      lastVaultSalt: oldKey.vaultSalt,
+      lastKdfIterations: oldKey.iterations,
+      lastKeyVerifier: await computeKeyVerifier(oldKey),
+    });
+
+    const origSet = globalThis.chrome.storage.local.set;
+    let reencCalls = 0;
+    let failLocalSet = false;
+    globalThis.chrome.storage.local.set = async (obj) => {
+      if (failLocalSet) throw new Error('QuotaExceededError');
+      return origSet(obj);
+    };
+
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(packed.envelopeText, { status: 200, headers: { etag: '"e1"' } });
+
+    try {
+      let doc = createDefaultDoc(false);
+      const baseCoord = createSyncCoordinator({
+        getDoc: () => doc,
+        replaceDoc: async (next) => { doc = next; return true; },
+        getKeyMaterial: async () => oldKey,
+      });
+      const wrappedCoord = {
+        ...baseCoord,
+        async reencryptActiveTarget() {
+          reencCalls += 1;
+          failLocalSet = true;
+          return { ok: false, code: 'error', wrotePrimary: false, message: 'Server returned 503' };
+        },
+      };
+      const section = buildSyncSection({
+        getDoc: () => doc,
+        replaceDoc: async (next) => { doc = next; return true; },
+        rerenderAll: () => undefined,
+        coordinator: wrappedCoord,
+      });
+      document.body.append(section);
+
+      const changeBtn = await waitFor(
+        () => [...section.querySelectorAll('button')].find((b) => b.textContent === 'Change passphrase'),
+        2000,
+        'Change passphrase button',
+      );
+      changeBtn.click();
+
+      const dialog = await waitFor(
+        () => document.querySelector('.dialog'),
+        2000,
+        'create passphrase dialog',
+      );
+      const inputs = dialog.querySelectorAll('input[type="password"]');
+      inputs[0].value = 'brand-new-passphrase-value!';
+      inputs[0].dispatchEvent(new Event('input', { bubbles: true }));
+      inputs[1].value = 'brand-new-passphrase-value!';
+      inputs[1].dispatchEvent(new Event('input', { bubbles: true }));
+      const savedCb = dialog.querySelectorAll('input[type="checkbox"]')[0];
+      savedCb.checked = true;
+      savedCb.dispatchEvent(new Event('change', { bubbles: true }));
+      [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Create').click();
+
+      await waitFor(() => reencCalls === 1, 5000, 'reencryptActiveTarget called');
+      await new Promise((r) => setTimeout(r, 80));
+
+      const raw = await globalThis.chrome.storage.local.get([SYNC_KEY_STORAGE_KEY, SYNC_STATE_KEY]);
+      assert.equal(raw[SYNC_KEY_STORAGE_KEY]?.vaultSalt, oldKey.vaultSalt, 'stored key must stay on oldKey when re-encryption fails');
+      assert.equal(raw[SYNC_STATE_KEY]?.lastVaultSalt, oldKey.vaultSalt, 'stored vault salt must stay on oldKey when re-encryption fails');
+    } finally {
+      globalThis.chrome.storage.local.set = origSet;
+      globalThis.fetch = prevFetch;
+    }
+  });
+});
+
+test('bookmarks Replace enable failure after local mutation keeps the Undo toast visible and clickable', async () => {
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { persistSyncKeyPreference, saveSyncState } = await import('../.test-build/sync/state.js');
+  const { saveWebDavConfig } = await import('../.test-build/sync/webdav.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { buildSyncSection } = await import('../.test-build/ui/sync-settings.js');
+
+  const key = await deriveMasterKey('undo-toast-not-clobbered-key!');
+  const docRemote = createDefaultDoc(false);
+  const remoteBm = {
+    items: [
+      { id: 'r1', parentId: 'toolbar', kind: 'bookmark', title: 'R1', url: 'https://r1.example/', position: 0, updatedAt: 2000 },
+      { id: 'r2', parentId: 'toolbar', kind: 'bookmark', title: 'R2', url: 'https://r2.example/', position: 1, updatedAt: 2000 },
+    ],
+    tombstones: [],
+    orderKeys: { r1: '000010', r2: '000020' },
+  };
+  const packed = await packSyncEnvelope(docRemote, createEmptySyncState(), key, undefined, undefined, undefined, remoteBm);
+
+  await withSyncUiEnv({ grantOrigin: true }, null, async () => {
+    await persistSyncKeyPreference(key, true);
+    await saveWebDavConfig({ url: 'https://dav.example.com/s.json', username: 'u', appPassword: 'p' });
+    await saveSyncState({
+      ...createEmptySyncState(),
+      webdavEnabled: true,
+      primaryRoute: 'webdav',
+      rememberKey: true,
+      lastGeneration: 1,
+      lastEnvelopeHash: packed.envelopeHash,
+      lastVaultSalt: key.vaultSalt,
+      lastKdfIterations: key.iterations,
+    });
+    globalThis.chrome.permissions.request = async () => true;
+    let createCalls = 0;
+    const mockTree = [
+      {
+        id: '0',
+        title: '',
+        children: [
+          { id: '1', parentId: '0', title: 'Bookmarks bar', children: [{ id: 'l1', parentId: '1', title: 'Local1', url: 'https://l1.example/' }] },
+          { id: '2', parentId: '0', title: 'Other bookmarks', children: [] },
+        ],
+      },
+    ];
+    globalThis.chrome.bookmarks = {
+      async getTree() { return structuredClone(mockTree); },
+      async create(d) {
+        createCalls += 1;
+        if (createCalls >= 2) throw new Error('Simulated bookmark create failure');
+        const node = { id: `n-${createCalls}`, parentId: d.parentId, title: d.title ?? '', ...(d.url ? { url: d.url } : { children: [] }) };
+        mockTree[0].children[0].children.push(node);
+        return structuredClone(node);
+      },
+      async update(id) { return { id }; },
+      async move(id) { return { id }; },
+      async remove() {},
+      async removeTree() {},
+    };
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(packed.envelopeText, { status: 200, headers: { etag: '"e1"' } });
+    try {
+      let doc = structuredClone(docRemote);
+      const section = buildSyncSection({
+        getDoc: () => doc,
+        replaceDoc: async (next) => { doc = next; return true; },
+        rerenderAll: () => undefined,
+      });
+      document.body.append(section);
+
+      const toggle = await waitFor(
+        () => section.querySelector('button[aria-label="Also sync bookmarks"]'),
+        2000,
+        'bookmarks toggle',
+      );
+      toggle.click();
+      const bmDialog = await waitFor(
+        () => document.querySelector('.dialog[aria-label="First bookmarks sync: merge or replace?"]'),
+        2000,
+        'bookmarks choice dialog',
+      );
+      const replaceRadio = bmDialog.querySelector('input[type="radio"][value="replace"]');
+      replaceRadio.checked = true;
+      replaceRadio.dispatchEvent(new Event('change', { bubbles: true }));
+      [...bmDialog.querySelectorAll('button')].find((b) => b.textContent === 'Continue').click();
+      const confirmBtn = await waitFor(
+        () => [...document.querySelectorAll('.dialog button')].find((b) => b.textContent === 'Replace bookmarks'),
+        2000,
+        'Replace bookmarks confirm button',
+      );
+      confirmBtn.click();
+
+      await waitFor(() => createCalls >= 2, 3000, 'bookmark create failure reached');
+      await new Promise((r) => setTimeout(r, 80));
+
+      const toastEl = document.querySelector('.toast');
+      assert.ok(toastEl?.classList.contains('toast-undo'), 'Undo toast must remain visible and not be clobbered on partial bookmark failure');
+      assert.ok(toastEl.querySelector('button'), 'Undo button must remain clickable inside toast');
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+});

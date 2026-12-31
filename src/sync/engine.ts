@@ -369,7 +369,7 @@ export async function applyRemoteEnvelope(
   if (options.bookmarksEnabled && options.localBookmarks) {
     if (hydrated.bookmarks) {
       const bmMode: FirstSyncMode = options.bookmarksMode ?? (replaceMode ? 'replace' : 'merge');
-      const bmBase = effectiveBase?.bookmarks ? effectiveBase : null;
+      const bmBase = state.bookmarksInitialized && effectiveBase?.bookmarks ? effectiveBase : null;
       try {
         const bmRes = await mergeBookmarkTrees(options.localBookmarks, hydrated.bookmarks, bmBase, {
           mode: bmMode,

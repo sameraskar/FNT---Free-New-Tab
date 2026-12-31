@@ -11,6 +11,7 @@ import { letterColor } from './defaults';
 import { EMPTY_SANITIZE_COUNTS, validateDoc } from './doc';
 import { BUILTIN_ENGINES } from './engines';
 import { MAX_ICON_DATA_URL_CHARS } from './icon-cap';
+import { MAX_BACKUP_BYTES } from './backup';
 import { safeJsonParse } from './importers';
 import { clamp, isObj, uid as makeUid } from './util';
 
@@ -57,8 +58,11 @@ function mapSetting(
 }
 
 export function parseLegacyBackup(raw: string): LegacyParseResult {
-  const parsedRes = safeJsonParse(raw);
+  const parsedRes = safeJsonParse(raw, MAX_BACKUP_BYTES);
   if (!parsedRes.ok) {
+    if (/exceeding/i.test(parsedRes.error)) {
+      return { ok: false, error: parsedRes.error };
+    }
     return { ok: false, error: 'That file is not valid JSON. Choose a backup exported from your previous new tab page.' };
   }
   const parsed: unknown = parsedRes.value;

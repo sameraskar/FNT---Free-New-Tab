@@ -206,14 +206,25 @@ function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
 
 const MAX_SAFE_REVISION = Number.MAX_SAFE_INTEGER - 1_000_000;
 
-function uniqueId(rawId: unknown, prefix: string, index: number, seen: Set<string>): string {
+function uniqueId(
+  rawId: unknown,
+  prefix: string,
+  index: number,
+  seen: Set<string>,
+  nextSuffix: Map<string, number>,
+): string {
   const base = typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim() : `${prefix}-${index}`;
-  let id = base;
-  let suffix = 1;
-  while (seen.has(id)) {
-    id = `${base}-${suffix}`;
-    suffix += 1;
+  if (!seen.has(base)) {
+    seen.add(base);
+    return base;
   }
+  let suffix = nextSuffix.get(base) ?? 1;
+  let id = `${base}-${suffix}`;
+  while (seen.has(id)) {
+    suffix += 1;
+    id = `${base}-${suffix}`;
+  }
+  nextSuffix.set(base, suffix + 1);
   seen.add(id);
   return id;
 }
@@ -230,10 +241,11 @@ export function validateDoc(raw: unknown, opts: { enforceIconCap?: boolean } = {
   const parsedDocTs = typeof raw.updatedAt === 'string' ? Date.parse(raw.updatedAt) : NaN;
   const fallbackTs = Number.isFinite(parsedDocTs) && parsedDocTs >= 0 ? parsedDocTs : now;
   const seenFolderIds = new Set<string>();
+  const nextFolderSuffix = new Map<string, number>();
   const folders: Folder[] = raw.folders
     .filter(isObj)
     .map((f, i) => ({
-      id: uniqueId(f.id, 'f', i, seenFolderIds),
+      id: uniqueId(f.id, 'f', i, seenFolderIds, nextFolderSuffix),
       title: String(f.title ?? 'Folder'),
       position: typeof f.position === 'number' && Number.isFinite(f.position) ? Math.max(0, Math.min(100_000, Math.round(f.position))) : i,
       updatedAt: validTs(f.updatedAt, fallbackTs),
@@ -241,6 +253,7 @@ export function validateDoc(raw: unknown, opts: { enforceIconCap?: boolean } = {
   const folderIds = new Set(folders.map((f) => f.id));
   const counts: SanitizeCounts = { ...EMPTY_SANITIZE_COUNTS };
   const seenDialIds = new Set<string>();
+  const nextDialSuffix = new Map<string, number>();
   const dials: Dial[] = [];
   raw.dials.forEach((entry, i) => {
     if (!isObj(entry)) {
@@ -273,7 +286,7 @@ export function validateDoc(raw: unknown, opts: { enforceIconCap?: boolean } = {
     const createdAt = validTs(d.createdAt, fallbackTs);
     const safeSourceIcon = typeof d.sourceIconUrl === 'string' ? sanitizeUrl(d.sourceIconUrl.trim()) ?? undefined : undefined;
     dials.push({
-      id: uniqueId(d.id, 'd', i, seenDialIds),
+      id: uniqueId(d.id, 'd', i, seenDialIds, nextDialSuffix),
       title,
       url,
       folderId: typeof d.folderId === 'string' && folderIds.has(d.folderId) ? d.folderId : null,
@@ -291,12 +304,13 @@ export function validateDoc(raw: unknown, opts: { enforceIconCap?: boolean } = {
     });
   });
   const seenTodoIds = new Set<string>();
+  const nextTodoSuffix = new Map<string, number>();
   const todos: Todo[] = Array.isArray(raw.todos)
     ? raw.todos.filter(isObj).map((t, i) => {
         const createdAt = validTs(t.createdAt, fallbackTs);
         const dueDate = isValidDueDate(t.dueDate) ? t.dueDate : null;
         return {
-          id: uniqueId(t.id, 't', i, seenTodoIds),
+          id: uniqueId(t.id, 't', i, seenTodoIds, nextTodoSuffix),
           text: String(t.text ?? ''),
           done: Boolean(t.done),
           position: typeof t.position === 'number' && Number.isFinite(t.position) ? Math.max(0, Math.min(100_000, Math.round(t.position))) : i,
@@ -307,9 +321,10 @@ export function validateDoc(raw: unknown, opts: { enforceIconCap?: boolean } = {
       })
     : [];
   const seenNoteIds = new Set<string>();
+  const nextNoteSuffix = new Map<string, number>();
   const notes: Note[] = Array.isArray(raw.notes)
     ? raw.notes.filter(isObj).map((n, i) => ({
-        id: uniqueId(n.id, 'n', i, seenNoteIds),
+        id: uniqueId(n.id, 'n', i, seenNoteIds, nextNoteSuffix),
         title: String(n.title ?? ''),
         body: String(n.body ?? ''),
         updatedAt: validTs(n.updatedAt, fallbackTs),
@@ -332,6 +347,7 @@ export function validateDoc(raw: unknown, opts: { enforceIconCap?: boolean } = {
         .slice(0, 500)
     : [];
   const seenCityIds = new Set<string>();
+  const nextCitySuffix = new Map<string, number>();
   const weatherCities: WeatherCity[] = Array.isArray(raw.weatherCities)
     ? raw.weatherCities
         .filter(isObj)
@@ -339,7 +355,7 @@ export function validateDoc(raw: unknown, opts: { enforceIconCap?: boolean } = {
           const lat = typeof c.latitude === 'number' ? c.latitude : (c.latitude === undefined && typeof c.lat === 'number' ? c.lat : NaN);
           const lon = typeof c.longitude === 'number' ? c.longitude : (c.longitude === undefined && typeof c.lon === 'number' ? c.lon : NaN);
           return {
-            id: uniqueId(c.id, 'w', i, seenCityIds),
+            id: uniqueId(c.id, 'w', i, seenCityIds, nextCitySuffix),
             name: String(c.name ?? ''),
             latitude: lat,
             longitude: lon,

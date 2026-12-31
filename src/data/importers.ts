@@ -104,8 +104,9 @@ function sanitizeImportedIcon(
  */
 export function safeJsonParse(
   raw: string,
+  maxBytes = MAX_IMPORTER_BYTES,
 ): { ok: true; value: unknown; protoKeysStripped: number } | { ok: false; error: string } {
-  const sizeError = checkByteSize(raw);
+  const sizeError = checkByteSize(raw, maxBytes);
   if (sizeError) return { ok: false, error: sizeError };
 
   let protoKeysStripped = 0;

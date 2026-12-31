@@ -617,13 +617,11 @@ export async function mergeDocuments(
         takeRemote = remoteDocTs > localDocTs;
       }
     } else if (options.hadPriorBase) {
-      const priorHash = options.priorBase?.settingsFields?.[key];
-      if (priorHash !== undefined && lHash === priorHash && remoteDocTs >= localDocTs) {
-        takeRemote = true;
-      } else {
-        isConflict = true;
-        takeRemote = remoteDocTs > localDocTs;
-      }
+      // Without a proven common ancestor (for example an older envelope lacking
+      // ancestorHashes or multi-step divergence), report a conflict instead of
+      // silently overwriting local settings.
+      isConflict = true;
+      takeRemote = remoteDocTs > localDocTs;
     } else if (lHash === defHash && rHash !== defHash) {
       takeRemote = true;
     } else if (rHash === defHash && lHash !== defHash) {
@@ -775,13 +773,10 @@ export async function mergeDocuments(
           takeRemoteWp = remoteDocTs > localDocTs;
         }
       } else if (options.hadPriorBase) {
-        const priorWpHash = options.priorBase?.wallpaperHash;
-        if (priorWpHash !== undefined && localWpHash === priorWpHash && remoteDocTs >= localDocTs) {
-          takeRemoteWp = true;
-        } else {
-          isWpConflict = true;
-          takeRemoteWp = remoteDocTs > localDocTs;
-        }
+        // Without a proven common ancestor, report a wallpaper conflict instead
+        // of silently overwriting local wallpaper state.
+        isWpConflict = true;
+        takeRemoteWp = remoteDocTs > localDocTs;
       } else if (isDefaultWallpaper(local.settings) && isDefaultWallpaper(remote.settings)) {
         takeRemoteWp = false;
       } else if (isDefaultWallpaper(local.settings) && !isDefaultWallpaper(remote.settings)) {

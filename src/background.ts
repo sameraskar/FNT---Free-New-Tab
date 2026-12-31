@@ -1,6 +1,11 @@
-import { extensionApi } from './platform/index';
+function backgroundApi(): any {
+  const g = globalThis as Record<string, any>;
+  if (g.browser?.runtime || g.browser?.storage) return g.browser;
+  if (g.chrome?.runtime || g.chrome?.storage) return g.chrome;
+  return g.browser ?? g.chrome ?? null;
+}
 
-const api: any = extensionApi();
+const api: any = backgroundApi();
 
 async function refreshTodoBadge(): Promise<void> {
   if (!api) return;

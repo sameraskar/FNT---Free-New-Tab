@@ -128,6 +128,22 @@ test('wallpaper blob install failure recomputes base wallpaperHash so next sync 
   assert.equal(dec.ok, true);
   const remotePayload = JSON.parse(dec.plaintext);
   assert.equal(remotePayload.doc.settings.wallpaper.mode, 'image', 'remote synced image wallpaper must survive local putBlob failure');
+
+  // Adding an unrelated dial on B and syncing must still keep remote image wallpaper intact.
+  const { addDial } = await import('../.test-build/data/ops.js');
+  addDial(docB, 'https://after-wp-fail.example/', 'AfterWpFail');
+  const sync3 = await coordB.runWebDavSync(key);
+  assert.equal(sync3.ok, true);
+  const dec3 = await decryptSyncEnvelope(remoteText, { keyMaterial: key });
+  assert.equal(dec3.ok, true);
+  const remotePayload3 = JSON.parse(dec3.plaintext);
+  assert.equal(remotePayload3.wallpaperSynced, undefined, 'device B must omit wallpaperSynced after putBlob failed');
+
+  // Device A syncing back must keep its image wallpaper.
+  const syncA2 = await coordA.runWebDavSync(key);
+  assert.equal(syncA2.ok, true);
+  assert.equal(docA.settings.wallpaper.mode, 'image', 'device A keeps image wallpaper after device B dial edit');
+  assert.ok(docA.dials.some((d) => d.title === 'AfterWpFail'), 'device B dial edit still synced cleanly');
 });
 
 test('first-sync prompt counts local bookmarks and does not default to starter-only Replace when local bookmarks exist', async () => {
@@ -556,4 +572,28 @@ test('validateDoc bounds, icon-import SSRF/stream/MIME hardening, Netscape scann
   const { doc: fitted } = fitToBudget(noteHeavy);
   assert.equal(fitted.notes.length, 0, 'fitToBudget strips notes not painted on frame 1');
   assert.ok(JSON.stringify(fitted).length < 50_000);
+});
+
+test('validateDoc deduplicates 10,000 duplicate dial IDs in linear time', async () => {
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { validateDoc } = await import('../.test-build/data/doc.js');
+
+  const doc = createDefaultDoc(false);
+  doc.dials = Array.from({ length: 10_000 }, (_, i) => ({
+    id: 'dup',
+    title: `D${i}`,
+    url: `https://d${i}.example/`,
+    folderId: null,
+    position: i,
+    iconType: 'letter',
+    createdAt: 1,
+    updatedAt: 1,
+  }));
+
+  const started = performance.now();
+  const checked = validateDoc(doc);
+  const elapsedMs = performance.now() - started;
+  assert.equal(checked.ok, true);
+  assert.equal(new Set(checked.doc.dials.map((d) => d.id)).size, 10_000);
+  assert.ok(elapsedMs < 500, `validateDoc took ${elapsedMs.toFixed(1)} ms for 10,000 duplicate IDs`);
 });

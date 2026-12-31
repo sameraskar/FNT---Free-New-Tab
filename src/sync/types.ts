@@ -188,6 +188,7 @@ export interface SyncState {
   bookmarksInitialized: boolean;
   primaryRoute: SyncRouteKind;
   rememberKey: boolean;
+  failedWallpaper?: { remoteHash: string; localHash: string } | null;
   status: SyncRouteStatus;
 }
 
@@ -214,6 +215,7 @@ export function createEmptySyncState(): SyncState {
     bookmarksInitialized: false,
     primaryRoute: 'file',
     rememberKey: false,
+    failedWallpaper: null,
     status: {
       lastSyncedAt: null,
       route: null,

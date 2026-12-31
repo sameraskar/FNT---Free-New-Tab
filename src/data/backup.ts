@@ -105,8 +105,10 @@ export interface ImportResult {
   sanitized?: SanitizeCounts;
 }
 
+export const MAX_BACKUP_BYTES = 32 * 1024 * 1024;
+
 export async function importDoc(raw: string, passphrase?: string): Promise<ImportResult> {
-  const parsedRes = safeJsonParse(raw);
+  const parsedRes = safeJsonParse(raw, MAX_BACKUP_BYTES);
   if (!parsedRes.ok) return { ok: false, error: parsedRes.error };
   const parsed: unknown = parsedRes.value;
   if (typeof parsed !== 'object' || parsed === null) return { ok: false, error: 'Unrecognised backup file.' };
@@ -128,7 +130,9 @@ export async function importDoc(raw: string, passphrase?: string): Promise<Impor
         key,
         fromB64(String(env.ciphertext)) as BufferSource,
       );
-      const doc = JSON.parse(new TextDecoder().decode(plain));
+      const plainRes = safeJsonParse(new TextDecoder().decode(plain), MAX_BACKUP_BYTES);
+      if (!plainRes.ok) return { ok: false, error: plainRes.error };
+      const doc = plainRes.value;
       const migrated = migrateRawDoc(doc);
       if (!migrated.ok) return { ok: false, error: migrated.error };
       const checked = validateDoc(migrated.doc, { enforceIconCap: true });

@@ -2063,4 +2063,59 @@ test('early mutation before afterPaint completes still triggers auto-sync once c
     for (const k of Object.keys(store)) delete store[k];
   }
 });
+
+test('built Chromium and Firefox manifests wire background scripts and module imports consistently', async () => {
+  const { existsSync } = await import('node:fs');
+  const { dirname, join, resolve } = await import('node:path');
+  const { Script } = await import('node:vm');
+  const { fileURLToPath } = await import('node:url');
+
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const esSyntaxRe = /(^|\n)\s*(import\s+[\s\S]*?from\s+['"]|import\s+['"]|export\s+(default|const|let|var|function|class|\{|\*))/;
+
+  for (const browser of ['chromium', 'firefox']) {
+    const dir = join(root, 'dist', browser);
+    const manifestPath = join(dir, 'manifest.json');
+    assert.equal(existsSync(manifestPath), true, `${browser} manifest exists in dist`);
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    const bgFiles = browser === 'chromium'
+      ? [manifest.background?.service_worker].filter(Boolean)
+      : (manifest.background?.scripts ?? []);
+    assert.ok(bgFiles.length > 0, `${browser} manifest declares background script`);
+
+    for (const rel of bgFiles) {
+      const full = join(dir, rel);
+      assert.equal(existsSync(full), true, `${browser} background file exists: ${rel}`);
+      const code = readFileSync(full, 'utf8');
+      assert.ok(code.trim().length > 0, `${browser} background file non-empty: ${rel}`);
+      if (esSyntaxRe.test(code)) {
+        assert.equal(
+          manifest.background?.type,
+          'module',
+          `${browser} background script ${rel} uses ES module syntax, so manifest.background.type must be 'module'`,
+        );
+      } else {
+        // Must parse cleanly as a classic script when type is not 'module'.
+        assert.doesNotThrow(() => new Script(code, { filename: full }), `${browser} classic background parses cleanly`);
+      }
+    }
+
+    // Verify newtab.html entry module and every relative ES import resolve inside dist/<browser>.
+    const html = readFileSync(join(dir, 'newtab.html'), 'utf8');
+    const entryMatch = html.match(/<script[^>]*type="module"[^>]*src="([^"]+)"/i);
+    assert.ok(entryMatch, `${browser} newtab.html declares module entry script`);
+    const visited = new Set();
+    const queue = [resolve(dir, entryMatch[1].replace(/^\.\//, ''))];
+    while (queue.length > 0) {
+      const file = queue.pop();
+      if (visited.has(file)) continue;
+      visited.add(file);
+      assert.equal(existsSync(file), true, `${browser} imported module exists: ${file}`);
+      const src = readFileSync(file, 'utf8');
+      for (const m of src.matchAll(/(?:from\s+|import\s*\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g)) {
+        queue.push(resolve(dirname(file), m[1]));
+      }
+    }
+  }
+});
 });

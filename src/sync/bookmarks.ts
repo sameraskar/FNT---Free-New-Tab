@@ -790,6 +790,42 @@ function reconcileFirstMergeLocalIds(
     }
   }
 
+  // Pass 2b: when a bookmark was renamed remotely while local mapping was absent
+  // (for example after toggling bookmarks sync off and back on), match remaining
+  // unmapped bookmarks 1-to-1 by (parentId, canonicalUrl) only when unique on both sides.
+  const unmatchedLocalByUrl = new Map<string, SyncBookmarkItem[]>();
+  for (const lb of localItems) {
+    if (lb.kind !== 'bookmark') continue;
+    if (remoteIds.has(lb.id) || tombIds.has(lb.id) || lb.id in adoptedIdMap) continue;
+    const key = `${lb.parentId}\0${bmUrl(lb)}`;
+    const list = unmatchedLocalByUrl.get(key) ?? [];
+    list.push(lb);
+    unmatchedLocalByUrl.set(key, list);
+  }
+  const unmatchedRemoteByUrl = new Map<string, SyncBookmarkItem[]>();
+  for (const rb of remote.items) {
+    if (rb.kind !== 'bookmark') continue;
+    if (localIds.has(rb.id) || claimedRemote.has(rb.id) || tombIds.has(rb.id)) continue;
+    const key = `${rb.parentId}\0${bmUrl(rb)}`;
+    const list = unmatchedRemoteByUrl.get(key) ?? [];
+    list.push(rb);
+    unmatchedRemoteByUrl.set(key, list);
+  }
+  for (const [key, localList] of unmatchedLocalByUrl.entries()) {
+    const remoteList = unmatchedRemoteByUrl.get(key);
+    if (localList.length !== 1 || !remoteList || remoteList.length !== 1) continue;
+    const lb = localList[0];
+    const rb = remoteList[0];
+    const oldId = lb.id;
+    adoptedIdMap[oldId] = rb.id;
+    claimedRemote.add(rb.id);
+    lb.id = rb.id;
+    if (localOrderKeys[oldId]) {
+      localOrderKeys[rb.id] = localOrderKeys[oldId];
+      delete localOrderKeys[oldId];
+    }
+  }
+
   return {
     local: {
       items: localItems,

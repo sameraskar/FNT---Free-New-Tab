@@ -9,6 +9,7 @@ export const SKELETON_DELAY_MS = 1000;
 
 export interface BootSequenceHooks {
   readSnapshot: () => Doc | null;
+  clearSnapshot?: () => void;
   loadAuthoritative: () => Promise<Doc>;
   /** Paints the grid from `doc`; called before the load resolves for a snapshot. */
   render: (doc: Doc, source: 'snapshot' | 'authoritative') => void;
@@ -46,10 +47,18 @@ export async function runBootSequence(hooks: BootSequenceHooks): Promise<BootOut
 
   snapshot = hooks.readSnapshot();
   if (snapshot) {
-    hooks.render(snapshot, 'snapshot');
-    firstPaintMs = Math.round((now() - start) * 10) / 10;
-    hooks.log(`first dial paint ${firstPaintMs} ms from snapshot`);
-  } else {
+    try {
+      hooks.render(snapshot, 'snapshot');
+      firstPaintMs = Math.round((now() - start) * 10) / 10;
+      hooks.log(`first dial paint ${firstPaintMs} ms from snapshot`);
+    } catch (err) {
+      hooks.clearSnapshot?.();
+      snapshot = null;
+      firstPaintMs = null;
+      hooks.log(`snapshot render failed; cleared cache (${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
+  if (!snapshot) {
     skeletonTimer = setTimeout(() => {
       skeletonTimer = null;
       skeletonShown = true;

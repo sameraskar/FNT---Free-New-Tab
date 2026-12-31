@@ -226,3 +226,31 @@ test('a snapshot from another device is repainted once, not left stale', () => w
   assert.deepEqual(order, ['render', 'render']);
   assert.ok(document.getElementById('grid').textContent.includes('Changed Elsewhere'));
 }));
+
+test('a throw while painting the boot snapshot clears the snapshot and falls back to authoritative load', () => withDom(async () => {
+  resetGrid();
+  const snapshot = createDefaultDoc();
+  const authoritative = createDefaultDoc();
+  authoritative.dials[0].title = 'Recovered After Snapshot Throw';
+  let cleared = 0;
+  let authoritativeLoaded = false;
+
+  const outcome = await runBootSequence({
+    readSnapshot: () => snapshot,
+    clearSnapshot: () => { cleared += 1; },
+    loadAuthoritative: async () => { authoritativeLoaded = true; return authoritative; },
+    render: (d, source) => {
+      if (source === 'snapshot') throw new TypeError('Corrupt snapshot dial');
+      renderGrid(document.getElementById('grid'), gridContext({ doc: d }));
+    },
+    adopt: () => {},
+    showSkeleton: () => {},
+    hideSkeleton: () => {},
+    log: () => {},
+  });
+
+  assert.equal(cleared, 1, 'corrupt snapshot cleared when render throws');
+  assert.equal(authoritativeLoaded, true, 'boot falls back to authoritative load');
+  assert.equal(outcome.fromSnapshot, false);
+  assert.ok(document.getElementById('grid').textContent.includes('Recovered After Snapshot Throw'));
+}));

@@ -438,7 +438,7 @@ export async function hydrateAndValidateSyncPayload(
 
   const rehydratedDials = raw.doc.dials.map((item) => {
     if (!isObj(item)) return item;
-    const { iconHash, ...rest } = item;
+    const { iconHash, iconData: _droppedIconData, iconThumb: _droppedIconThumb, ...rest } = item;
     const iconData = typeof iconHash === 'string' ? verifiedIcons.get(iconHash) : undefined;
     return {
       ...rest,
@@ -455,7 +455,7 @@ export async function hydrateAndValidateSyncPayload(
   if (!migrated.ok) {
     return { ok: false, error: migrated.error };
   }
-  const checked = validateDoc(migrated.doc);
+  const checked = validateDoc(migrated.doc, { enforceIconCap: true });
   if (!checked.ok || !checked.doc) {
     return { ok: false, error: checked.error ?? 'Inbound sync payload failed validation.' };
   }

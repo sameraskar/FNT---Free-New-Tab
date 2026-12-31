@@ -38,6 +38,7 @@ const memSessionStore = new Map<string, unknown>();
 let sessionKey: SyncKeyMaterial | null = null;
 let sessionKeyEpoch = 0;
 let keepingSessionKeyInMemory = false;
+let sessionWriteFailed = false;
 let cachedSyncEnabled = false;
 const boundOnChanged = new WeakSet<object>();
 
@@ -55,12 +56,14 @@ function ensureStorageListener(): void {
       const raw = changes[SYNC_KEY_STORAGE_KEY]?.newValue;
       sessionKey = isValidKeyMaterial(raw) ? { ...raw } : null;
       keepingSessionKeyInMemory = false;
+      sessionWriteFailed = false;
     }
     if (area === 'local' && SYNC_KEY_STORAGE_KEY in changes) {
       const raw = changes[SYNC_KEY_STORAGE_KEY]?.newValue;
       if (isValidKeyMaterial(raw)) {
         sessionKey = { ...raw };
         keepingSessionKeyInMemory = false;
+        sessionWriteFailed = false;
       } else if (!getExtSessionStorage() && !keepingSessionKeyInMemory) {
         sessionKey = null;
       }
@@ -72,6 +75,7 @@ function ensureStorageListener(): void {
         // Another tab updated or forgot the key: drop cached memory key immediately.
         sessionKey = null;
         keepingSessionKeyInMemory = false;
+        sessionWriteFailed = false;
       }
     }
   });
@@ -90,6 +94,7 @@ export function resetInMemorySessionKey(): void {
   sessionKey = null;
   sessionKeyEpoch = 0;
   keepingSessionKeyInMemory = false;
+  sessionWriteFailed = false;
 }
 
 function toFriendlyStorageError(err: unknown, fallback: string): Error {
@@ -141,6 +146,12 @@ function normalizeState(raw: unknown): SyncState {
     bookmarksInitialized: raw.bookmarksInitialized === true,
     primaryRoute: route,
     rememberKey,
+    failedWallpaper:
+      isObj(raw.failedWallpaper) &&
+      typeof raw.failedWallpaper.remoteHash === 'string' &&
+      typeof raw.failedWallpaper.localHash === 'string'
+        ? { remoteHash: raw.failedWallpaper.remoteHash, localHash: raw.failedWallpaper.localHash }
+        : null,
     status: {
       lastSyncedAt: typeof statusRaw.lastSyncedAt === 'string' ? statusRaw.lastSyncedAt : null,
       route: statusRoute,
@@ -186,6 +197,9 @@ export async function loadRememberedSyncKey(): Promise<SyncKeyMaterial | null> {
   const sess = getExtSessionStorage();
   const st = getExtStorage();
   if (sess) {
+    if (sessionWriteFailed && keepingSessionKeyInMemory && sessionKey) {
+      return sessionKey;
+    }
     try {
       const sessRaw = (await sess.get(SYNC_KEY_STORAGE_KEY))?.[SYNC_KEY_STORAGE_KEY];
       if (isValidKeyMaterial(sessRaw)) {
@@ -224,6 +238,9 @@ export async function loadRememberedSyncKey(): Promise<SyncKeyMaterial | null> {
         return sessionKey;
       }
       if (storedEpoch !== sessionKeyEpoch) {
+        if (keepingSessionKeyInMemory && sessionKey && storedEpoch < sessionKeyEpoch) {
+          return sessionKey;
+        }
         sessionKeyEpoch = storedEpoch;
         sessionKey = null;
         return null;
@@ -260,14 +277,13 @@ async function bumpKeyEpoch(): Promise<number> {
     } catch {
       /* ignore */
     }
-    const prevEpoch = sessionKeyEpoch;
     const next = cur + 1;
     sessionKeyEpoch = next;
     try {
       await st.set({ [SYNC_KEY_EPOCH_KEY]: next });
     } catch {
-      // Revert sessionKeyEpoch on write failure so this tab stays aligned with stored epoch.
-      sessionKeyEpoch = prevEpoch;
+      // Revert to the last known stored epoch so this tab does not lock itself out after a restart.
+      sessionKeyEpoch = cur;
     }
     return sessionKeyEpoch;
   }
@@ -288,14 +304,17 @@ export async function persistSyncKeyPreference(key: SyncKeyMaterial | null, reme
   const sess = getExtSessionStorage();
   const keepInMem = Boolean(key && !remember && !sess);
   keepingSessionKeyInMemory = keepInMem;
+  sessionWriteFailed = false;
   sessionKey = key ? { ...key } : null;
   if (key) {
     if (sess) {
       try {
         await sess.set({ [SYNC_KEY_STORAGE_KEY]: { ...key } });
       } catch {
-        // Fallback to in-memory session key for this tab when storage.session refuses writes.
+        // Clear any stale previous key so it cannot overwrite the new in-memory key on reload.
+        try { await sess.remove(SYNC_KEY_STORAGE_KEY); } catch { /* ignore */ }
         keepingSessionKeyInMemory = true;
+        sessionWriteFailed = true;
       }
     } else {
       memSessionStore.set(SYNC_KEY_STORAGE_KEY, { ...key });
@@ -331,6 +350,7 @@ export async function persistSyncKeyPreference(key: SyncKeyMaterial | null, reme
 export async function clearRememberedSyncKey(): Promise<void> {
   ensureStorageListener();
   keepingSessionKeyInMemory = false;
+  sessionWriteFailed = false;
   sessionKey = null;
   memSessionStore.delete(SYNC_KEY_STORAGE_KEY);
   const sess = getExtSessionStorage();

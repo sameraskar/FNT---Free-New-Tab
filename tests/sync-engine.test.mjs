@@ -1640,3 +1640,18 @@ test('false settings conflicts never appear for identical settings, first-run de
     assert.deepEqual(tSecond.report?.conflicts.filter((c) => c.kind === 'settings') ?? [], []);
   });
 });
+
+test('inbound sync payload strips unhashed direct iconData and enforces icon cap', async () => {
+  const doc = createDefaultDoc(false);
+  const d = addDial(doc, 'https://direct-icon.example/', 'DirectIcon');
+  const payload = await buildSyncPayload(doc);
+  payload.doc.dials = payload.doc.dials.map((item) =>
+    item.id === d.id
+      ? { ...item, iconType: 'upload', iconData: `data:image/png;base64,${'A'.repeat(100_000)}` }
+      : item,
+  );
+  const hydrated = await hydrateAndValidateSyncPayload(payload);
+  assert.equal(hydrated.ok, true);
+  const hydratedDial = hydrated.doc.dials.find((x) => x.id === d.id);
+  assert.equal(hydratedDial?.iconData, undefined, 'oversized direct iconData on inbound sync dial must be stripped');
+});

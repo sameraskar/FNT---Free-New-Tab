@@ -29,7 +29,7 @@ import {
   sha256Hex,
   type LocalWallpaperPrep,
 } from './payload';
-import { computeBaseSnapshot, hasLocalChangesSinceBase } from './merge';
+import { computeBaseSnapshot, hasLocalChangesSinceBase, syncedWallpaperShape } from './merge';
 import { computeKeyVerifier, isSyncEnabledCached, loadRememberedSyncKey, loadSyncState, saveSyncState } from './state';
 import type {
   FirstSyncMode,
@@ -236,6 +236,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     docChanged: boolean;
     docReplaced: boolean;
     bookmarksReplaced: boolean;
+    docRestored?: boolean;
     preState?: SyncState | null;
     preBookmarks?: { payload: SyncBookmarksPayload; map: LocalBookmarksMap } | null;
   } | null = null;
@@ -271,18 +272,39 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     const preState = pendingUndo.preState ?? null;
     const preBookmarks = pendingUndo.preBookmarks ?? null;
     const target = structuredClone(pendingUndo.preMergeDoc);
+    const pauseRoutesNow = async (resultMsg: string) => {
+      const state = await loadState();
+      const pauseRoute = preState ? preState.lastGeneration === 0 : false;
+      const disableBookmarks = Boolean(bookmarksReplaced && (!preState || !preState.bookmarksInitialized));
+      const pausedState: SyncState = {
+        ...state,
+        fileEnabled: pauseRoute ? false : state.fileEnabled,
+        webdavEnabled: pauseRoute ? false : state.webdavEnabled,
+        bookmarksEnabled: disableBookmarks ? false : state.bookmarksEnabled,
+        bookmarksInitialized: disableBookmarks ? false : state.bookmarksInitialized,
+      };
+      await updateStatus(pausedState, { result: resultMsg });
+    };
 
     if (docReplaced) {
       // Undoing a first-sync Replace restores the exact pre-replace local copy
       // and pauses the newly connected route so the next local edit never merges into remote.
-      const ok = await deps.replaceDoc(target);
-      if (!ok) {
-        return { ok: false, message: 'Could not restore the document before replace.' };
+      if (!pendingUndo.docRestored) {
+        const ok = await deps.replaceDoc(target);
+        if (!ok) {
+          return { ok: false, message: 'Could not restore the document before replace.' };
+        }
+        const afterDoc = deps.getDoc();
+        pendingUndo.docRestored = true;
+        pendingUndo.postMergeRevision = afterDoc.revision;
+        pendingUndo.postMergeHash = docUndoFingerprint(afterDoc);
       }
       if (preBookmarks) {
         const bmApi = getBookmarksApi();
         if (!bmApi) {
-          return { ok: false, message: 'Restored local dials, but the browser bookmarks API is unavailable.' };
+          const msg = 'Restored local dials, but the browser bookmarks API is unavailable.';
+          await pauseRoutesNow(msg);
+          return { ok: false, message: msg };
         }
         try {
           const curMap = await loadBookmarksMap();
@@ -298,8 +320,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           );
           await saveBookmarksMap(restoredMap);
         } catch (err) {
-          const msg = (err as Error).message || 'Could not restore browser bookmarks.';
-          return { ok: false, message: `Restored local dials, but could not restore browser bookmarks: ${msg}` };
+          const detail = (err as Error).message || 'Could not restore browser bookmarks.';
+          const msg = `Restored local dials, but could not restore browser bookmarks: ${detail}`;
+          await pauseRoutesNow(msg);
+          return { ok: false, message: msg };
         }
       }
       pendingUndo = null;
@@ -325,7 +349,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       return { ok: true, message: 'Reverted replace. Local copy restored.' };
     }
 
-    if (docChanged) {
+    if (docChanged && !pendingUndo.docRestored) {
       // Bump updatedAt and clear matching tombstones for items restored from
       // preMergeDoc that the undone merge had deleted or overwritten, so a confirmed
       // cross-device undo propagates instead of being blocked by tombstones.
@@ -374,12 +398,18 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       if (!ok) {
         return { ok: false, message: 'Could not restore the document before the last merge.' };
       }
+      const afterDoc = deps.getDoc();
+      pendingUndo.docRestored = true;
+      pendingUndo.postMergeRevision = afterDoc.revision;
+      pendingUndo.postMergeHash = docUndoFingerprint(afterDoc);
     }
 
     if (preBookmarks) {
       const bmApi = getBookmarksApi();
       if (!bmApi) {
-        return { ok: false, message: 'Could not restore browser bookmarks because the bookmarks API is unavailable.' };
+        const msg = 'Could not restore browser bookmarks because the bookmarks API is unavailable.';
+        await pauseRoutesNow(msg);
+        return { ok: false, message: msg };
       }
       try {
         const curMap = await loadBookmarksMap();
@@ -395,8 +425,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         );
         await saveBookmarksMap(restoredMap);
       } catch (err) {
-        const msg = (err as Error).message || 'Could not restore browser bookmarks.';
-        return { ok: false, message: `Could not restore browser bookmarks: ${msg}` };
+        const detail = (err as Error).message || 'Could not restore browser bookmarks.';
+        const msg = `Could not restore browser bookmarks: ${detail}`;
+        await pauseRoutesNow(msg);
+        return { ok: false, message: msg };
       }
     }
 
@@ -611,9 +643,20 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       const localDoc = deps.getDoc();
       const now = Date.now();
       const localWpPrep = await prepareLocalWallpaperForSync(localDoc, deps.getBlob);
+      const localWpHash = await sha256Hex(canonicalStringify(syncedWallpaperShape(localDoc.settings, localWpPrep.blobHash)));
       const bmPrep = await prepareBookmarksForRun(state, now);
       let wallpaperNote: string | null = localWpPrep.note;
       let outboundWpPrep: LocalWallpaperPrep = localWpPrep;
+      let failedWallpaper = state.failedWallpaper ?? null;
+      if (failedWallpaper) {
+        if (localWpHash === failedWallpaper.localHash) {
+          // Do not overwrite the remote image wallpaper while local storage failed to install it.
+          wallpaperNote = wallpaperNote ?? state.status.wallpaperNote ?? 'Could not store synced wallpaper image locally; other changes synced.';
+          outboundWpPrep = { wallpaperSynced: false, blobHash: null, oversized: false, note: wallpaperNote };
+        } else {
+          failedWallpaper = null;
+        }
+      }
       let outboundBookmarks: SyncBookmarksPayload | undefined = bmPrep.active ? bmPrep.snap.payload : undefined;
       let mergedBookmarksToApply: SyncBookmarksPayload | undefined;
       let adoptedBookmarkIds: Record<string, string> | undefined;
@@ -621,6 +664,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       let docChanged = false;
       let nextDoc = localDoc;
       let nextState = structuredClone(state);
+      nextState.failedWallpaper = failedWallpaper;
       let report: MergeReport | null = null;
       let changed = false;
       let adoptedWallpaperBlob: SyncWallpaperBlob | undefined;
@@ -761,6 +805,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             } else if (nextDoc.settings.wallpaper.mode !== 'image') {
               outboundWpPrep = { wallpaperSynced: true, blobHash: null, oversized: false, note: null };
               wallpaperNote = null;
+              nextState.failedWallpaper = null;
             }
             const bmAdoptOnly =
               effectiveBmMode === 'replace' &&
@@ -786,6 +831,9 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
                   if (!inst.installed && nextState.base) {
                     const recomputed = await computeBaseSnapshot(nextDoc, nextState.base.generation, nextState.base.orderKeys, localWpPrep.blobHash);
                     nextState.base.wallpaperHash = recomputed.wallpaperHash;
+                    nextState.failedWallpaper = { remoteHash: adoptedWallpaperBlob.hash, localHash: localWpHash };
+                  } else if (inst.installed) {
+                    nextState.failedWallpaper = null;
                   }
                 }
                 const saved = await deps.replaceDoc(nextDoc);
@@ -813,7 +861,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
                   preBookmarks: replaceBmUndo,
                 };
                 undoPreMerge = preMerge;
-              } else if (replaceBmUndo) {
+              } else if (replaceBmUndo || applied.replaced) {
                 const afterDoc = deps.getDoc();
                 pendingUndo = {
                   preMergeDoc: structuredClone(localDoc),
@@ -821,8 +869,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
                   postMergeHash: docUndoFingerprint(afterDoc),
                   at: new Date(now).toISOString(),
                   docChanged: false,
-                  docReplaced: false,
-                  bookmarksReplaced: true,
+                  docReplaced: applied.replaced,
+                  bookmarksReplaced: Boolean(replaceBmUndo),
                   preState: structuredClone(state),
                   preBookmarks: replaceBmUndo,
                 };
@@ -841,8 +889,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
                   );
                   await saveBookmarksMap(nextBmMap);
                 } catch (bmErr) {
-                  if (undoPreMerge && replaceBmUndo) {
-                    deps.onUndoAvailable?.(undoPreMerge, report, 'replace');
+                  if (undoPreMerge) {
+                    deps.onUndoAvailable?.(undoPreMerge, report, undoKind);
                   }
                   throw bmErr;
                 }
@@ -908,7 +956,10 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           const inst = await installSyncedWallpaperBlob(nextDoc, localDoc, adoptedWallpaperBlob, deps.putBlob, now);
           if (inst.note) wallpaperNote = inst.note;
           if (!inst.installed) {
-            outboundWpPrep = localWpPrep;
+            outboundWpPrep = { ...localWpPrep, wallpaperSynced: false };
+            nextState.failedWallpaper = { remoteHash: adoptedWallpaperBlob.hash, localHash: localWpHash };
+          } else {
+            nextState.failedWallpaper = null;
           }
         }
         const saved = await deps.replaceDoc(nextDoc);
@@ -966,8 +1017,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             );
             await saveBookmarksMap(nextBmMap);
           } catch (bmErr) {
-            if (outboundUndoPreMerge && outboundBmReplaceUndo && report) {
-              deps.onUndoAvailable?.(outboundUndoPreMerge, report, 'replace');
+            if (outboundUndoPreMerge && report) {
+              deps.onUndoAvailable?.(outboundUndoPreMerge, report, outboundUndoKind);
             }
             throw bmErr;
           }
@@ -1224,7 +1275,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           preBookmarks: replaceBmUndoManual,
         };
         manualUndoPreMerge = preMerge;
-      } else if (replaceBmUndoManual) {
+      } else if (replaceBmUndoManual || applied.replaced) {
         const afterDoc = deps.getDoc();
         pendingUndo = {
           preMergeDoc: structuredClone(localDoc),
@@ -1232,8 +1283,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           postMergeHash: docUndoFingerprint(afterDoc),
           at: new Date(now).toISOString(),
           docChanged: false,
-          docReplaced: false,
-          bookmarksReplaced: true,
+          docReplaced: applied.replaced,
+          bookmarksReplaced: Boolean(replaceBmUndoManual),
           preState: structuredClone(state),
           preBookmarks: replaceBmUndoManual,
         };
@@ -1252,8 +1303,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           );
           await saveBookmarksMap(nextBmMap);
         } catch (bmErr) {
-          if (manualUndoPreMerge && replaceBmUndoManual) {
-            deps.onUndoAvailable?.(manualUndoPreMerge, applied.report, 'replace');
+          if (manualUndoPreMerge) {
+            deps.onUndoAvailable?.(manualUndoPreMerge, applied.report, manualUndoKind);
           }
           throw bmErr;
         }
@@ -1367,7 +1418,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
 
   const reencryptActiveTarget = async (
     newKey: SyncKeyMaterial,
-    opts?: { previousKey?: SyncKeyMaterial | null },
+    opts?: { previousKey?: SyncKeyMaterial | null; rememberKey?: boolean },
   ): Promise<SyncRunOutcome> => runExclusiveSync(async () => {
     let wrotePrimary = false;
     try {
@@ -1385,6 +1436,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
       let existingRemoteText: string | null = null;
       let activeDavCfg: WebDavConfig | null = null;
       let activeFileHandle: SyncFileHandleLike | null = null;
+      let readDavEtag: string | null = state.lastEtag;
 
       if (useWebDavPrimary) {
         activeDavCfg = await getWebDavConfig();
@@ -1397,13 +1449,22 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             message: got.error || 'Could not read existing WebDAV sync file before changing passphrase. Passphrase was not changed.',
           };
         }
-        if (!got.empty) {
-          if (state.lastEtag === null && state.lastEnvelopeHash !== null) {
+        if (got.empty) {
+          if (state.lastEnvelopeHash !== null) {
+            return {
+              ok: false,
+              code: 'error',
+              message: 'The existing WebDAV sync file is missing or empty. Passphrase was not changed.',
+            };
+          }
+        } else {
+          if (state.lastEnvelopeHash !== null) {
             const curHash = await sha256Hex(got.text.trim());
             if (curHash !== state.lastEnvelopeHash) {
               return { ok: false, code: 'error', message: 'The WebDAV sync file changed before passphrase update finished. Sync again first.' };
             }
           }
+          readDavEtag = got.etag ?? state.lastEtag;
           existingRemoteText = got.text;
         }
       } else if (useFilePrimary) {
@@ -1421,7 +1482,15 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
             message: read.error || 'Could not read the sync file before changing passphrase. Passphrase was not changed.',
           };
         }
-        if (read.text.trim().length > 0) {
+        if (read.text.trim().length === 0) {
+          if (state.lastEnvelopeHash !== null) {
+            return {
+              ok: false,
+              code: 'error',
+              message: 'The existing sync file is empty. Passphrase was not changed.',
+            };
+          }
+        } else {
           if (state.lastEnvelopeHash !== null) {
             const curHash = await sha256Hex(read.text.trim());
             if (curHash !== state.lastEnvelopeHash) {
@@ -1468,7 +1537,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
 
       if (useWebDavPrimary && activeDavCfg) {
         const put = await webdavPut(activeDavCfg, packed.envelopeText, {
-          etag: state.lastEtag,
+          etag: readDavEtag,
           expectedGeneration: state.lastGeneration,
           fetchImpl,
         });
@@ -1517,15 +1586,17 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
           nextBase.bookmarks = state.base.bookmarks;
           nextBase.bookmarkOrderKeys = state.base.bookmarkOrderKeys;
         }
+        const nextRemember = opts?.rememberKey ?? state.rememberKey;
         const nextState: SyncState = {
           ...state,
+          rememberKey: nextRemember,
           previousBase: nextPreviousBase(state, packed.generation),
           lastGeneration: packed.generation,
           lastEnvelopeHash: envHash,
           knownAncestors: mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors),
           lastVaultSalt: newKey.vaultSalt,
           lastKdfIterations: newKey.iterations,
-          lastKeyVerifier: state.rememberKey ? await computeKeyVerifier(newKey) : null,
+          lastKeyVerifier: nextRemember ? await computeKeyVerifier(newKey) : null,
           lastEtag: nextEtag,
           base: nextBase,
           status: {

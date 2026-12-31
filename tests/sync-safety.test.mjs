@@ -755,3 +755,170 @@ test('extra Chromium top-level roots such as Managed Bookmarks are never mapped 
   assert.deepEqual(snap.payload.items.map((i) => i.url), ['https://bar.example/'], 'managed and unknown extra roots must be ignored');
   assert.equal(snap.payload.items.some((i) => i.parentId === 'menu'), false, 'extra Chromium roots must never be hijacked as menu');
 });
+
+test('passphrase change fails closed when WebDAV returns 404 or file is empty while lastEnvelopeHash is set', async () => {
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+
+  const oldKey = await deriveMasterKey('reencrypt-404-old-passphrase!');
+  const newKey = await deriveMasterKey('reencrypt-404-new-passphrase!');
+
+  let putCalls = 0;
+  let stateDav = {
+    ...createEmptySyncState(),
+    webdavEnabled: true,
+    primaryRoute: 'webdav',
+    bookmarksEnabled: false,
+    lastGeneration: 2,
+    lastEnvelopeHash: 'b'.repeat(64),
+  };
+  const coordDav = createSyncCoordinator({
+    getDoc: () => createDefaultDoc(false),
+    replaceDoc: async () => true,
+    loadState: async () => structuredClone(stateDav),
+    saveState: async (s) => { stateDav = structuredClone(s); },
+    getWebDavConfig: async () => ({ url: 'https://dav.example.com/sync.json', username: 'u', appPassword: 'p' }),
+    fetchImpl: async (_url, init) => {
+      if ((init?.method ?? 'GET') === 'GET') return new Response('', { status: 404 });
+      putCalls += 1;
+      return new Response(null, { status: 204 });
+    },
+  });
+  const resDav = await coordDav.reencryptActiveTarget(newKey, { previousKey: oldKey });
+  assert.equal(resDav.ok, false, 'WebDAV 404 with existing lastEnvelopeHash must fail closed');
+  assert.equal(putCalls, 0, 'WebDAV PUT must not run on missing remote envelope');
+
+  let fileWrites = 0;
+  let stateFile = {
+    ...createEmptySyncState(),
+    fileEnabled: true,
+    primaryRoute: 'file',
+    bookmarksEnabled: false,
+    lastGeneration: 2,
+    lastEnvelopeHash: 'c'.repeat(64),
+  };
+  const coordFile = createSyncCoordinator({
+    getDoc: () => createDefaultDoc(false),
+    replaceDoc: async () => true,
+    getHandle: async () => ({
+      name: 'sync.json',
+      async queryPermission() { return 'granted'; },
+      async requestPermission() { return 'granted'; },
+      async getFile() { return new File([''], 'sync.json', { type: 'application/json' }); },
+      async createWritable() {
+        return { async write() {}, async close() { fileWrites += 1; } };
+      },
+    }),
+    loadState: async () => structuredClone(stateFile),
+    saveState: async (s) => { stateFile = structuredClone(s); },
+  });
+  const resFile = await coordFile.reencryptActiveTarget(newKey, { previousKey: oldKey });
+  assert.equal(resFile.ok, false, 'empty file with existing lastEnvelopeHash must fail closed');
+  assert.equal(fileWrites, 0, 'file write must not run on empty remote envelope');
+});
+
+test('first-sync Replace Undo pauses route even when doc matches remote and only bookmarks differ', async () => {
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
+
+  const key = await deriveMasterKey('replace-undo-unchanged-doc-key!');
+  const sharedDoc = createDefaultDoc(false);
+  const remoteBm = {
+    items: [{ id: 'bm-r1', parentId: 'toolbar', kind: 'bookmark', title: 'RemoteOnly', url: 'https://remote.example/', position: 0, updatedAt: 2000 }],
+    tombstones: [],
+    orderKeys: { 'bm-r1': '000010' },
+  };
+  const packed = await packSyncEnvelope(sharedDoc, createEmptySyncState(), key, undefined, undefined, undefined, remoteBm);
+  const bmApi = makeMockBookmarksApi([{ title: 'LocalOnly', url: 'https://local.example/' }]);
+
+  let doc = structuredClone(sharedDoc);
+  let state = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+  let map = { entries: {}, tombstones: [], orderKeys: {} };
+  const coord = createSyncCoordinator({
+    getDoc: () => doc,
+    replaceDoc: async (d) => { doc = d; return true; },
+    getBookmarksApi: () => bmApi,
+    loadBookmarksMap: async () => structuredClone(map),
+    saveBookmarksMap: async (m) => { map = structuredClone(m); },
+    loadState: async () => structuredClone(state),
+    saveState: async (s) => { state = structuredClone(s); },
+    getWebDavConfig: async () => ({ url: 'https://dav.example.com/sync.json', username: 'u', appPassword: 'p' }),
+    fetchImpl: async (_url, init) => {
+      if ((init?.method ?? 'GET') === 'GET') return new Response(packed.envelopeText, { status: 200, headers: { etag: '"e1"' } });
+      return new Response(null, { status: 204 });
+    },
+  });
+
+  const syncRes = await coord.runWebDavSync(key, { firstSyncMode: 'replace', bookmarksFirstSyncMode: 'replace' });
+  assert.equal(syncRes.ok, true);
+  assert.equal(coord.canUndo(), true);
+  const undoRes = await coord.undoLastMerge();
+  assert.equal(undoRes.ok, true);
+  assert.equal(state.webdavEnabled, false, 'Replace Undo must pause newly connected route even when doc matched remote');
+  assert.equal(state.lastGeneration, 0, 'Replace Undo must restore lastGeneration to 0');
+  assert.equal(state.bookmarksEnabled, false, 'Replace Undo must disable uninitialized bookmarks sync');
+});
+
+test('mid-Undo bookmark restore failure pauses route and leaves Undo retryable', async () => {
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { createSyncCoordinator } = await import('../.test-build/sync/coordinator.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
+  const { addDial } = await import('../.test-build/data/ops.js');
+
+  const key = await deriveMasterKey('mid-undo-bm-fail-retry-key!');
+  const localDoc = createDefaultDoc(false);
+  const remoteDoc = createDefaultDoc(false);
+  addDial(remoteDoc, 'https://r.example/', 'R');
+  const remoteBm = {
+    items: [{ id: 'bm-r1', parentId: 'toolbar', kind: 'bookmark', title: 'RemoteBm', url: 'https://r.example/', position: 0, updatedAt: 2000 }],
+    tombstones: [],
+    orderKeys: { 'bm-r1': '000010' },
+  };
+  const packed = await packSyncEnvelope(remoteDoc, createEmptySyncState(), key, undefined, undefined, undefined, remoteBm);
+  const rawBm = makeMockBookmarksApi([{ title: 'LocalBm', url: 'https://l.example/' }]);
+
+  let failCreate = false;
+  const bmApi = {
+    ...rawBm,
+    async create(details) {
+      if (failCreate) throw new Error('Bookmarks database busy');
+      return rawBm.create(details);
+    },
+  };
+
+  let doc = structuredClone(localDoc);
+  let state = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+  let map = { entries: {}, tombstones: [], orderKeys: {} };
+  const coord = createSyncCoordinator({
+    getDoc: () => doc,
+    replaceDoc: async (d) => { doc = { ...d, revision: doc.revision + 1 }; return true; },
+    getBookmarksApi: () => bmApi,
+    loadBookmarksMap: async () => structuredClone(map),
+    saveBookmarksMap: async (m) => { map = structuredClone(m); },
+    loadState: async () => structuredClone(state),
+    saveState: async (s) => { state = structuredClone(s); },
+    getWebDavConfig: async () => ({ url: 'https://dav.example.com/sync.json', username: 'u', appPassword: 'p' }),
+    fetchImpl: async () => new Response(packed.envelopeText, { status: 200, headers: { etag: '"e1"' } }),
+  });
+
+  const syncRes = await coord.runWebDavSync(key, { firstSyncMode: 'replace', bookmarksFirstSyncMode: 'replace' });
+  assert.equal(syncRes.ok, true);
+  failCreate = true;
+  const failedUndo = await coord.undoLastMerge();
+  assert.equal(failedUndo.ok, false);
+  assert.equal(state.webdavEnabled, false, 'route must be paused immediately even when bookmark restore fails mid-Undo');
+  assert.equal(coord.canUndo(), true, 'Undo must remain retryable after mid-Undo bookmark failure');
+
+  failCreate = false;
+  const retryUndo = await coord.undoLastMerge();
+  assert.equal(retryUndo.ok, true, 'retrying Undo succeeds once bookmarks API recovers');
+  assert.equal(state.lastGeneration, 0, 'preState restored after retry');
+  assert.ok(rawBm.barChildren.some((b) => b.url === 'https://l.example/'), 'local bookmark restored on retry');
+});

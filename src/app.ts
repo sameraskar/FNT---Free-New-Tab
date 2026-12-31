@@ -1052,7 +1052,7 @@ async function downloadPreservedData(inMemoryRaw?: unknown): Promise<boolean> {
       downloadText(`free-new-tab-saved-data-${stamp}.json`, await recoveryFileText(kept.raw));
       return true;
     }
-    const snapshot = readBootSnapshot();
+    let snapshot = readBootSnapshot();
     if (snapshot) {
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
       downloadText(`free-new-tab-last-saved-copy-${stamp}.json`, await recoveryFileText(snapshot.doc));
@@ -1098,7 +1098,7 @@ export async function boot(): Promise<void> {
   shellWired = false;
   buildShell();
   const gridEl = document.getElementById('grid')!;
-  const snapshot = readBootSnapshot();
+  let snapshot = readBootSnapshot();
   bootSnapshot = snapshot;
   store = new DocStore(adapter, snapshot?.doc ?? createDefaultDoc(), (doc) => {
     // Derived cache, refreshed on every save, import (replace) and reset.
@@ -1151,6 +1151,11 @@ export async function boot(): Promise<void> {
   try {
     outcome = await runBootSequence({
       readSnapshot: () => snapshot?.doc ?? null,
+      clearSnapshot: () => {
+        snapshot = null;
+        bootSnapshot = null;
+        clearBootSnapshot();
+      },
       loadAuthoritative: async () => {
         const loaded = await loadAuthoritative(adapter);
         markAuthoritativeReady();

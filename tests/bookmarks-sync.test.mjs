@@ -853,3 +853,60 @@ test('delete then re-add same bookmark URL works and toggle off before delete do
     'deleting a bookmark while toggle is OFF on A never deletes it on B',
   );
 });
+
+test('toggling bookmarks sync off and back on in Merge mode causes no tombstones or duplicates for remotely edited bookmarks', async () => {
+  const { applyRemoteEnvelope, packSyncEnvelope } = await import('../.test-build/sync/engine.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { createEmptyBookmarksMap, readLocalBookmarks } = await import('../.test-build/sync/bookmarks.js');
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+
+  const key = await deriveMasterKey('bm-toggle-off-on-no-dup-key!');
+  const bmA = makeMockBookmarksApi('chromium');
+  const bmB = makeMockBookmarksApi('chromium');
+  await bmA.create({ parentId: bmA.roots.toolbar, title: 'Keep', url: 'https://keep.example/' });
+  await bmA.create({ parentId: bmA.roots.toolbar, title: 'EditMe', url: 'https://edit.example/' });
+
+  const server = { text: '', etag: '', ver: 0 };
+  const fetchImpl = makeWebDavServerFetch(server);
+  const davCfg = { url: 'https://dav.example/sync.json', username: 'u', appPassword: 'p' };
+  let docA = createDefaultDoc(false);
+  let docB = createDefaultDoc(false);
+  let stA = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+  let stB = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+  let mapA = createEmptyBookmarksMap();
+  let mapB = createEmptyBookmarksMap();
+
+  const cA = createSyncCoordinator({ getDoc: () => docA, replaceDoc: async (d) => { docA = d; return true; }, getBookmarksApi: () => bmA, loadBookmarksMap: async () => structuredClone(mapA), saveBookmarksMap: async (m) => { mapA = structuredClone(m); }, loadState: async () => stA, saveState: async (s) => { stA = s; }, getKeyMaterial: async () => key, getWebDavConfig: async () => davCfg, fetchImpl });
+  const cB = createSyncCoordinator({ getDoc: () => docB, replaceDoc: async (d) => { docB = d; return true; }, getBookmarksApi: () => bmB, loadBookmarksMap: async () => structuredClone(mapB), saveBookmarksMap: async (m) => { mapB = structuredClone(m); }, loadState: async () => stB, saveState: async (s) => { stB = s; }, getKeyMaterial: async () => key, getWebDavConfig: async () => davCfg, fetchImpl });
+
+  assert.equal((await cA.runWebDavSync(key)).ok, true);
+  assert.equal((await cB.runWebDavSync(key)).ok, true);
+
+  // Toggle bookmarks OFF on A (clears local bookmarks map and marks uninitialized).
+  mapA = createEmptyBookmarksMap();
+  stA = { ...stA, bookmarksEnabled: false, bookmarksInitialized: false };
+
+  // Peer B edits EditMe while A's bookmarks sync is off.
+  await pause(10);
+  const editNode = bmB.flattenBookmarks().find((b) => b.title === 'EditMe');
+  await bmB.update(editNode.id, { title: 'EditedRemotely' });
+  assert.equal((await cB.runWebDavSync(key)).ok, true);
+
+  // Re-enable bookmarks sync on A in Merge mode.
+  const snapA = await readLocalBookmarks(bmA, mapA, Date.now());
+  const applied = await applyRemoteEnvelope(
+    server.text,
+    docA,
+    { ...stA, bookmarksEnabled: true, bookmarksInitialized: false },
+    { keyMaterial: key },
+    { bookmarksEnabled: true, localBookmarks: snapA.payload, bookmarksMode: 'merge' },
+  );
+  assert.equal(applied.ok, true);
+  assert.equal(applied.mergedBookmarks.tombstones.length, 0, 're-enabling bookmarks sync must not tombstone original remote IDs');
+  assert.deepEqual(
+    applied.mergedBookmarks.items.filter((i) => i.kind === 'bookmark').map((i) => i.title).sort(),
+    ['EditedRemotely', 'Keep'],
+    'remotely edited bookmark must merge cleanly without duplicating',
+  );
+});

@@ -639,3 +639,122 @@ test('data integrity polish: Chrome quota wording, commitImport color+tombstones
     assert.match(text, /icon shadow/i, `${rel} must mention Icon shadow`);
   }
 });
+
+test('unproven ancestry from an older envelope without ancestorHashes reports conflicts instead of silently overwriting local settings or wallpaper', async () => {
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { computeBaseSnapshot } = await import('../.test-build/sync/merge.js');
+  const { applyRemoteEnvelope } = await import('../.test-build/sync/engine.js');
+  const { buildSyncPayload, canonicalStringify } = await import('../.test-build/sync/payload.js');
+  const { deriveMasterKey, encryptSyncPayload } = await import('../.test-build/sync/crypto.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { addDial } = await import('../.test-build/data/ops.js');
+
+  const key = await deriveMasterKey('unproven-ancestry-conflict-test!');
+  const localDoc = createDefaultDoc(false);
+  localDoc.settings.theme = 'light';
+  localDoc.settings.wallpaper.mode = 'preset';
+  localDoc.settings.wallpaper.presetId = 'warm-paper';
+  localDoc.updatedAt = '2026-06-01T00:00:00.000Z';
+  const base = await computeBaseSnapshot(localDoc, 5);
+  base.envelopeHash = 'a'.repeat(64);
+  const state = {
+    ...createEmptySyncState(),
+    lastGeneration: 5,
+    lastEnvelopeHash: 'a'.repeat(64),
+    base,
+    previousBase: null,
+    knownAncestors: ['a'.repeat(64)],
+  };
+
+  // Remote envelope lacks ancestorHashes (like a 1.2.0 peer) and has newer doc updatedAt
+  // while still carrying the old theme and wallpaper.
+  const remoteDoc = createDefaultDoc(false);
+  remoteDoc.settings.theme = 'dark';
+  remoteDoc.settings.wallpaper.mode = 'preset';
+  remoteDoc.settings.wallpaper.presetId = 'quiet-dusk';
+  addDial(remoteDoc, 'https://peer-edit.example/', 'PeerEdit');
+  remoteDoc.updatedAt = '2026-06-02T00:00:00.000Z';
+  const payload = await buildSyncPayload(remoteDoc, undefined, undefined, {
+    wallpaperSynced: true,
+    blobHash: null,
+    oversized: false,
+    note: null,
+  });
+  delete payload.ancestorHashes;
+  const env = await encryptSyncPayload(canonicalStringify(payload), key, { generation: 6, deviceId: 'peer-12' });
+
+  const applied = await applyRemoteEnvelope(JSON.stringify(env), localDoc, state, { keyMaterial: key });
+  assert.equal(applied.ok, true);
+  assert.ok(
+    applied.report.conflicts.some((c) => c.kind === 'settings' && c.id === 'theme'),
+    'theme change under unproven ancestry must surface a conflict rather than silently overwriting',
+  );
+  assert.ok(
+    applied.report.conflicts.some((c) => c.kind === 'settings' && c.id === 'wallpaper'),
+    'wallpaper change under unproven ancestry must surface a conflict rather than silently overwriting',
+  );
+});
+
+test('Firefox key epoch quota failure preserves current tab session key and session write failure clears stale key', async () => {
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const {
+    SYNC_KEY_EPOCH_KEY,
+    SYNC_KEY_STORAGE_KEY,
+    loadRememberedSyncKey,
+    persistSyncKeyPreference,
+    resetInMemorySessionKey,
+  } = await import('../.test-build/sync/state.js');
+
+  const keyOld = await deriveMasterKey('session-old-key-passphrase-1');
+  const keyNew = await deriveMasterKey('session-new-key-passphrase-2');
+  const prevChrome = globalThis.chrome;
+
+  try {
+    // Case A: Firefox without storage.session, stored epoch is 3 after restart, st.set fails on bumpKeyEpoch.
+    resetInMemorySessionKey();
+    const localMap = { [SYNC_KEY_EPOCH_KEY]: 3 };
+    globalThis.chrome = {
+      storage: {
+        local: {
+          async get(k) {
+            if (Array.isArray(k)) return Object.fromEntries(k.map((x) => [x, localMap[x]]));
+            return { [k]: localMap[k] };
+          },
+          async set() { throw new Error('QuotaExceededError'); },
+          async remove(k) { delete localMap[k]; },
+        },
+      },
+    };
+    await persistSyncKeyPreference(keyNew, false);
+    const loadedA = await loadRememberedSyncKey();
+    assert.equal(loadedA?.vaultSalt, keyNew.vaultSalt, 'current tab must keep new session key when bumpKeyEpoch fails after restart');
+
+    // Case B: storage.session holds keyOld, sess.set throws quota when saving keyNew.
+    resetInMemorySessionKey();
+    const sessMap = { [SYNC_KEY_STORAGE_KEY]: { ...keyOld } };
+    const localMapB = {};
+    globalThis.chrome = {
+      storage: {
+        session: {
+          async get(k) { return { [k]: sessMap[k] }; },
+          async set() { throw new Error('QuotaExceededError'); },
+          async remove(k) { delete sessMap[k]; },
+        },
+        local: {
+          async get(k) {
+            if (Array.isArray(k)) return Object.fromEntries(k.map((x) => [x, localMapB[x]]));
+            return { [k]: localMapB[k] };
+          },
+          async set(obj) { Object.assign(localMapB, obj); },
+          async remove(k) { delete localMapB[k]; },
+        },
+      },
+    };
+    await persistSyncKeyPreference(keyNew, false);
+    const loadedB = await loadRememberedSyncKey();
+    assert.equal(loadedB?.vaultSalt, keyNew.vaultSalt, 'stale keyOld in storage.session must never overwrite keyNew after sess.set failure');
+  } finally {
+    resetInMemorySessionKey();
+    globalThis.chrome = prevChrome;
+  }
+});

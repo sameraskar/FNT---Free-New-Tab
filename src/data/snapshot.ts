@@ -85,8 +85,8 @@ export function isSnapshotValid(raw: unknown): raw is BootSnapshot {
   if (!doc.settings || typeof doc.settings !== 'object') return false;
   const wp = (doc.settings as { wallpaper?: unknown }).wallpaper;
   if (!wp || typeof wp !== 'object' || typeof (wp as { mode?: unknown }).mode !== 'string') return false;
-  if (!doc.dials.every((d) => Boolean(d) && typeof d === 'object')) return false;
-  if (!doc.folders.every((f) => Boolean(f) && typeof f === 'object')) return false;
+  if (!doc.dials.every((d) => Boolean(d) && typeof d === 'object' && typeof d.id === 'string' && typeof d.title === 'string' && typeof d.url === 'string')) return false;
+  if (!doc.folders.every((f) => Boolean(f) && typeof f === 'object' && typeof f.id === 'string' && typeof f.title === 'string')) return false;
   return true;
 }
 
@@ -109,6 +109,7 @@ export function readBootSnapshot(): { doc: Doc; iconHints: Record<string, string
     }
     parsed = JSON.parse(text);
   } catch {
+    try { s.removeItem(SNAPSHOT_KEY); } catch { /* ignore */ }
     return null;
   }
   if (!isSnapshotValid(parsed)) {
