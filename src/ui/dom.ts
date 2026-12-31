@@ -156,10 +156,15 @@ export function showConflictError(): void {
 
 export function trapFocus(container: HTMLElement): () => void {
   const selector =
-    'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
   const isVisibleFocusable = (n: HTMLElement): boolean => {
-    if (n === document.activeElement) return true;
     if (n.closest('[hidden], [inert]')) return false;
+    const closedDetails = n.closest('details:not([open])');
+    if (closedDetails && container.contains(closedDetails) && !n.closest('summary')) {
+      return false;
+    }
+    if (n.getAttribute('tabindex') === '-1') return false;
+    if (n === document.activeElement) return true;
     if (typeof getComputedStyle === 'function') {
       let cur: HTMLElement | null = n;
       while (cur) {
@@ -178,10 +183,16 @@ export function trapFocus(container: HTMLElement): () => void {
     if (nodes.length === 0) return;
     const first = nodes[0];
     const last = nodes[nodes.length - 1];
-    if (e.shiftKey && document.activeElement === first) {
+    const active = document.activeElement as HTMLElement | null;
+    if (!active || !nodes.includes(active)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+      return;
+    }
+    if (e.shiftKey && active === first) {
       e.preventDefault();
       last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
+    } else if (!e.shiftKey && active === last) {
       e.preventDefault();
       first.focus();
     }

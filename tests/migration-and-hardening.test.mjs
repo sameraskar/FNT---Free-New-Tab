@@ -309,3 +309,34 @@ test('showUndoToast is keyboard accessible, replaces prior toast, and clears cal
     globalThis.document = prevDoc;
   }
 });
+
+test('readAllPreserved surfaces pre-migration backup copies so users can inspect or delete them', async () => {
+  const { createStorage } = await import('../.test-build/data/store.js');
+  const g = globalThis;
+  const savedChrome = g.chrome;
+  const data = {};
+  g.chrome = {
+    storage: {
+      local: {
+        async get(k) {
+          if (k === null || k === undefined) return structuredClone(data);
+          return { [k]: structuredClone(data[k]) };
+        },
+        async set(obj) { Object.assign(data, structuredClone(obj)); },
+        async remove(k) { delete data[k]; },
+      },
+    },
+  };
+  try {
+    const adapter = createStorage();
+    await adapter.savePreMigrationBackup(1, { schemaVersion: 1, dials: [{ id: 'old-1' }] });
+    const all = await adapter.readAllPreserved();
+    assert.equal(all.length, 1, 'pre-migration backup must appear in readAllPreserved');
+    assert.match(all[0].error, /pre-migration/i);
+    const removed = await adapter.clearPreserved();
+    assert.equal(removed, 1, 'clearPreserved deletes the surfaced pre-migration backup');
+    assert.equal((await adapter.readAllPreserved()).length, 0);
+  } finally {
+    g.chrome = savedChrome;
+  }
+});

@@ -192,3 +192,32 @@ test('blob reads share one IndexedDB connection until it closes', async () => {
     if (hadChrome) g.chrome = savedChrome; else delete g.chrome;
   }
 });
+
+test('replace() without allowWhileBlocked refuses to overwrite an unreadable or failing read document', async () => {
+  let writes = 0;
+  const unreadableAdapter = {
+    async read() { return { state: 'unreadable', error: 'Unsupported future schema', raw: { schemaVersion: 99 } }; },
+    async get() { throw new Error('unreadable'); },
+    async set() { writes += 1; },
+    async clear() {},
+    async getBlob() { return null; },
+    async putBlob() {},
+    async deleteBlob() {},
+  };
+  const store1 = new DocStore(unreadableAdapter, createDefaultDoc());
+  await assert.rejects(() => store1.replace(createDefaultDoc()), (err) => err instanceof StorageWriteError);
+  assert.equal(writes, 0, 'replace must not overwrite unreadable stored document');
+
+  const throwingAdapter = {
+    async read() { throw new Error('transient I/O error'); },
+    async get() { throw new Error('transient I/O error'); },
+    async set() { writes += 1; },
+    async clear() {},
+    async getBlob() { return null; },
+    async putBlob() {},
+    async deleteBlob() {},
+  };
+  const store2 = new DocStore(throwingAdapter, createDefaultDoc());
+  await assert.rejects(() => store2.replace(createDefaultDoc()), (err) => err instanceof StorageWriteError);
+  assert.equal(writes, 0, 'replace must not overwrite when read throws');
+});

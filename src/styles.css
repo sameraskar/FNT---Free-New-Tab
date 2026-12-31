@@ -907,6 +907,19 @@ button.list-row {
   padding: 22px;
   box-shadow: var(--shadow);
 }
+.folder-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.folder-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .folder-sheet .grid { --cols: 4 !important; }
 
 /* context menu */
@@ -1774,6 +1787,10 @@ body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
   .rail-spacer { display: none; }
   .rail-tip { display: none; }
   body[data-sidebar="auto"] .rail:not(.open) { transform: translateY(100%); }
+  body[data-sidebar="auto"] .rail.open ~ .rail-summon {
+    opacity: 0;
+    pointer-events: none;
+  }
   .rail-hotzone {
     top: auto;
     left: 0;

@@ -240,10 +240,15 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
       const got = await webdavGet(cfg);
       return got.ok && !got.empty ? got.text : undefined;
     };
-    if (state.primaryRoute === 'webdav') {
-      return (await readDavEnv()) ?? (await readFileEnv());
+    if (state.primaryRoute === 'webdav' && state.webdavEnabled) {
+      // Never fall back to the secondary mirror when primary WebDAV is active,
+      // so a stale mirror cannot unlock or overwrite primary key/salt state.
+      return readDavEnv();
     }
-    return (await readFileEnv()) ?? (await readDavEnv());
+    if (state.fileEnabled) {
+      return readFileEnv();
+    }
+    return readDavEnv();
   };
 
   const ensureKeyForFile = async (envelopeText?: string): Promise<SyncKeyMaterial | null> => {
@@ -474,7 +479,10 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
               const existingText = await readAnyActiveEnvelopeText(nextState, handle);
               const k = await ensureKeyForFile(existingText);
               if (k) {
-                const out = await coordinator.runFileSync(k, 'file');
+                const latestAfterReconnect = await loadSyncState();
+                const out = latestAfterReconnect.webdavEnabled && latestAfterReconnect.primaryRoute === 'webdav'
+                  ? await coordinator.runSyncNow(k, { forceMirror: true })
+                  : await coordinator.runFileSync(k, 'file');
                 reportSyncOutcome(out);
                 if (out.ok && out.changed) ctx.rerenderAll();
               }

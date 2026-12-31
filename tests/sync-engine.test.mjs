@@ -1655,3 +1655,92 @@ test('inbound sync payload strips unhashed direct iconData and enforces icon cap
   const hydratedDial = hydrated.doc.dials.find((x) => x.id === d.id);
   assert.equal(hydratedDial?.iconData, undefined, 'oversized direct iconData on inbound sync dial must be stripped');
 });
+
+test('merge retains newest tombstones past 500 items and keeps deleted cities and custom engines deleted after unrelated offline edits', async () => {
+  const local = createDefaultDoc(false);
+  const remote = createDefaultDoc(false);
+  local.dials = [];
+  remote.dials = [];
+  local.tombstones = Array.from({ length: 500 }, (_, i) => ({
+    id: `old-d-${i}`,
+    kind: 'dial',
+    deletedAt: 1000 + i,
+  }));
+  const newestNoteTomb = { id: 'note-newest', kind: 'note', deletedAt: 999_999 };
+  remote.tombstones = [newestNoteTomb];
+  const mergedTombs = await mergeDocuments(local, remote, null, { now: 1_000_000 });
+  assert.ok(
+    mergedTombs.doc.tombstones.some((t) => t.id === 'note-newest' && t.kind === 'note'),
+    'newest note tombstone must survive the 500-item tombstone cap',
+  );
+
+  // Offline peer has city and custom engine in its base snapshot, adds an unrelated dial later
+  // (bumping local doc updatedAt above deletion timestamps), and merges without proven ancestry.
+  const offlineA = createDefaultDoc(false);
+  offlineA.weatherCities = [{ id: 'city-lisbon', name: 'Lisbon', latitude: 38.7, longitude: -9.1 }];
+  offlineA.settings.customEngines = [{ id: 'ce-kagi', name: 'Kagi', urlTemplate: 'https://kagi.com/search?q=%s', color: '#38a8b8' }];
+  offlineA.updatedAt = new Date(5000).toISOString();
+  const priorBaseA = await computeBaseSnapshot(offlineA, 1);
+  // Offline A adds an unrelated dial at T=9000 (later than deletions at T=7000).
+  addDial(offlineA, 'https://unrelated-offline.example/', 'Unrelated');
+  offlineA.updatedAt = new Date(9000).toISOString();
+
+  const remoteB = createDefaultDoc(false);
+  remoteB.weatherCities = [];
+  remoteB.settings.customEngines = [];
+  remoteB.tombstones = [
+    { id: 'city-lisbon', kind: 'weatherCity', deletedAt: 7000 },
+    { id: 'ce-kagi', kind: 'customEngine', deletedAt: 7000 },
+  ];
+  remoteB.updatedAt = new Date(8000).toISOString();
+
+  const mergedDel = await mergeDocuments(offlineA, remoteB, null, {
+    now: 10_000,
+    hadPriorBase: true,
+    priorBase: priorBaseA,
+  });
+  assert.equal(mergedDel.doc.weatherCities.length, 0, 'deleted weather city must not resurrect after an unrelated offline dial edit');
+  assert.equal(mergedDel.doc.settings.customEngines.length, 0, 'deleted custom engine must not resurrect after an unrelated offline dial edit');
+  assert.ok(mergedDel.doc.dials.some((d) => d.title === 'Unrelated'), 'unrelated offline dial edit survives');
+});
+
+test('reordering dials, folders, or to-dos does not bump updatedAt on shifted siblings', async () => {
+  const { reorderFolder } = await import('../.test-build/data/ops.js');
+  const { reorderTodo } = await import('../.test-build/data/todos.js');
+
+  const doc = createDefaultDoc(false);
+  doc.dials = [
+    { id: 'd1', title: 'One', url: 'https://1.example/', folderId: null, position: 0, iconType: 'letter', createdAt: 1000, updatedAt: 1000 },
+    { id: 'd2', title: 'Two', url: 'https://2.example/', folderId: null, position: 1, iconType: 'letter', createdAt: 1000, updatedAt: 1000 },
+    { id: 'd3', title: 'Three', url: 'https://3.example/', folderId: null, position: 2, iconType: 'letter', createdAt: 1000, updatedAt: 1000 },
+  ];
+  const base = await computeBaseSnapshot(doc, 1);
+
+  const remote = structuredClone(doc);
+  remote.dials = remote.dials.filter((d) => d.id !== 'd1');
+  remote.tombstones.push({ id: 'd1', kind: 'dial', deletedAt: 2000 });
+  remote.dials.find((d) => d.id === 'd2').title = 'TwoRenamed';
+  remote.dials.find((d) => d.id === 'd2').updatedAt = 2000;
+
+  reorderRootDial(doc, 'd3', 0);
+  assert.equal(doc.dials.find((d) => d.id === 'd1').updatedAt, 1000, 'shifted dial d1 updatedAt stays untouched');
+  assert.equal(doc.dials.find((d) => d.id === 'd2').updatedAt, 1000, 'shifted dial d2 updatedAt stays untouched');
+
+  const merged = await mergeDocuments(doc, remote, base, { now: 5000 });
+  assert.equal(merged.doc.dials.some((d) => d.id === 'd1'), false, 'remotely deleted sibling stays deleted after reorder');
+  assert.equal(merged.doc.dials.find((d) => d.id === 'd2')?.title, 'TwoRenamed', 'remote sibling rename survives local reorder');
+
+  doc.folders = [
+    { id: 'f1', title: 'F1', position: 0, updatedAt: 1000 },
+    { id: 'f2', title: 'F2', position: 1, updatedAt: 1000 },
+  ];
+  reorderFolder(doc, 'f2', 0);
+  assert.equal(doc.folders.find((f) => f.id === 'f1').updatedAt, 1000, 'shifted folder updatedAt stays untouched');
+
+  doc.todos = [
+    { id: 't1', text: 'T1', done: false, position: 0, createdAt: 1000, updatedAt: 1000, dueDate: null },
+    { id: 't2', text: 'T2', done: false, position: 1, createdAt: 1000, updatedAt: 1000, dueDate: null },
+  ];
+  reorderTodo(doc, 't2', 't1');
+  assert.equal(doc.todos.find((t) => t.id === 't1').updatedAt, 1000, 'shifted todo updatedAt stays untouched');
+});

@@ -9,6 +9,7 @@ export async function renderTopSitesPanel(ctx: PanelRendererCtx): Promise<void> 
     return;
   }
   const sites = await api.topSites.get();
+  if (ctx.isActive && !ctx.isActive()) return;
   const list = el('div', { class: 'list', role: 'list' });
   if (!sites.length) {
     body.replaceChildren(el('p', { class: 'panel-empty', text: 'The browser has not collected enough top sites yet. Browsing normally fills this list.' }));

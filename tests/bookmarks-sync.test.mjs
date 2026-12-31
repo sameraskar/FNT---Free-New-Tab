@@ -910,3 +910,27 @@ test('toggling bookmarks sync off and back on in Merge mode causes no tombstones
     'remotely edited bookmark must merge cleanly without duplicating',
   );
 });
+
+test('first merge matches identical nested bookmark folders without duplicating subtrees', async () => {
+  const { mergeBookmarkTrees } = await import('../.test-build/sync/bookmarks.js');
+  const local = {
+    items: [
+      { id: 'lf-work', parentId: 'toolbar', kind: 'folder', title: 'Work', position: 0, updatedAt: 1000 },
+      { id: 'lf-fe', parentId: 'lf-work', kind: 'folder', title: 'Frontend', position: 0, updatedAt: 1000 },
+      { id: 'lb-mdn', parentId: 'lf-fe', kind: 'bookmark', title: 'MDN', url: 'https://developer.mozilla.org/', position: 0, updatedAt: 1000 },
+    ],
+    tombstones: [],
+    orderKeys: { 'lf-work': '000010', 'lf-fe': '000010', 'lb-mdn': '000010' },
+  };
+  const remote = {
+    items: [
+      { id: 'rf-work', parentId: 'toolbar', kind: 'folder', title: 'Work', position: 0, updatedAt: 1000 },
+      { id: 'rf-fe', parentId: 'rf-work', kind: 'folder', title: 'Frontend', position: 0, updatedAt: 1000 },
+      { id: 'rb-mdn', parentId: 'rf-fe', kind: 'bookmark', title: 'MDN', url: 'https://developer.mozilla.org/', position: 0, updatedAt: 1000 },
+    ],
+    tombstones: [],
+    orderKeys: { 'rf-work': '000010', 'rf-fe': '000010', 'rb-mdn': '000010' },
+  };
+  const merged = await mergeBookmarkTrees(local, remote, null, { mode: 'merge', now: 2000 });
+  assert.equal(merged.payload.items.length, 3, `expected 3 reconciled items, got ${merged.payload.items.length}`);
+});

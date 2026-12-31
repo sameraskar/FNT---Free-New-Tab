@@ -809,3 +809,56 @@ test('passphrase change refuses to overwrite concurrent same-generation WebDAV e
   assert.equal(putCalls, 0, 'must not PUT over diverged same-generation envelope');
   assert.equal(davBody, peerPacked.envelopeText, 'remote peer envelope stays intact');
 });
+
+test('outbound sync persists uploaded generation even when post-write bookmark map save fails', async () => {
+  const key = await deriveMasterKey('post-write-state-persist-key!');
+  let davBody = '';
+  let etagSeq = 0;
+  const fetchImpl = async (_u, init = {}) => {
+    const m = (init.method ?? 'GET').toUpperCase();
+    if (m === 'GET') {
+      return davBody
+        ? new Response(davBody, { status: 200, headers: { ETag: `"e${etagSeq}"` } })
+        : new Response('', { status: 404 });
+    }
+    davBody = String(init.body ?? '');
+    etagSeq += 1;
+    return new Response(null, { status: 204, headers: { ETag: `"e${etagSeq}"` } });
+  };
+
+  let doc = createDefaultDoc(false);
+  addDial(doc, 'https://out.example/', 'OutDial');
+  let state = { ...createEmptySyncState(), webdavEnabled: true, primaryRoute: 'webdav', bookmarksEnabled: true };
+  let failSaveMap = true;
+  const bmApi = {
+    async getTree() {
+      return [{ id: '0', title: '', children: [{ id: '1', parentId: '0', title: 'Bookmarks Bar', children: [{ id: '10', parentId: '1', title: 'BM1', url: 'https://bm1.example/' }] }, { id: '2', parentId: '0', title: 'Other Bookmarks', children: [] }] }];
+    },
+    async create(d) { return { id: 'c1', ...d }; },
+    async update(id) { return { id }; },
+    async move(id) { return { id }; },
+    async remove() {},
+    async removeTree() {},
+  };
+
+  const coord = createSyncCoordinator({
+    getDoc: () => doc,
+    replaceDoc: async (next) => { doc = next; return true; },
+    getBookmarksApi: () => bmApi,
+    loadBookmarksMap: async () => ({ entries: {}, tombstones: [], orderKeys: {} }),
+    saveBookmarksMap: async () => {
+      if (failSaveMap) throw new Error('Bookmarks map storage quota exceeded');
+    },
+    loadState: async () => structuredClone(state),
+    saveState: async (next) => { state = structuredClone(next); },
+    getKeyMaterial: async () => key,
+    getWebDavConfig: async () => ({ url: 'https://dav.example.com/s.json', username: 'u', appPassword: 'p' }),
+    fetchImpl,
+  });
+
+  const first = await coord.runWebDavSync(key);
+  assert.equal(first.ok, false);
+  assert.equal(state.lastGeneration, 1, 'uploaded generation 1 must be recorded even when saveBookmarksMap fails after PUT');
+  assert.ok(state.lastEnvelopeHash, 'lastEnvelopeHash must be recorded after successful PUT');
+  assert.equal(state.bookmarksInitialized, false, 'bookmarksInitialized stays false until map persists');
+});

@@ -125,7 +125,6 @@ export function moveDial(doc: Doc, dialId: string, targetFolderId: string | null
   if (index >= 0) list.splice(index, 0, dial);
   else list.push(dial);
   list.forEach((d, i) => {
-    if (d.position !== i) d.updatedAt = now;
     d.position = i;
   });
 }
@@ -142,7 +141,6 @@ export function reorderRootDial(doc: Doc, dialId: string, index: number): void {
   const at = Math.max(0, Math.min(index, list.length));
   list.splice(at, 0, dial);
   list.forEach((d, i) => {
-    if (d.position !== i) d.updatedAt = now;
     d.position = i;
   });
 }
@@ -158,7 +156,6 @@ export function reorderFolder(doc: Doc, folderId: string, index: number): void {
   const at = Math.max(0, Math.min(index, list.length));
   list.splice(at, 0, folder);
   list.forEach((f, i) => {
-    if (f.position !== i) f.updatedAt = now;
     f.position = i;
   });
 }

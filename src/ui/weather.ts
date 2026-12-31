@@ -74,17 +74,20 @@ function mountWeatherView(
     const addBtn = el('button', { class: 'btn btn-primary', type: 'submit', text: 'Add city' });
     const form = el('form', { class: 'todo-add' }, search, addBtn);
     const results = el('div', { class: 'list' });
+    let searchSeq = 0;
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const q = search.value.trim();
       if (!q) return;
+      const mySeq = ++searchSeq;
       results.replaceChildren(el('p', { class: 'panel-empty', text: 'Searching...' }));
       try {
         const res = await fetchWithTimeout(`${GEO_URL}?name=${encodeURIComponent(q)}&count=6&language=en&format=json`);
+        if (mySeq !== searchSeq || !viewRoot.isConnected) return;
         if (!res.ok) throw new Error(`Weather service answered ${res.status}`);
         const data = await res.json();
-        if (!viewRoot.isConnected) return;
+        if (mySeq !== searchSeq || !viewRoot.isConnected) return;
         results.replaceChildren();
         const list = (data.results ?? []) as Array<{ id: number; name: string; country?: string; admin1?: string; latitude: number; longitude: number }>;
         if (list.length === 0) {
@@ -117,7 +120,7 @@ function mountWeatherView(
           );
         }
       } catch (err) {
-        if (!viewRoot.isConnected) return;
+        if (mySeq !== searchSeq || !viewRoot.isConnected) return;
         results.replaceChildren(
           el('div', { class: 'permission-gate', role: 'alert' },
             el('p', { text: `Could not search for a city: ${(err as Error).message}` }),

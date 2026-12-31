@@ -699,18 +699,50 @@ function reconcileFirstMergeLocalIds(
 
   const bmUrl = (x: SyncBookmarkItem) => (x.url ? (canonicalBookmarkUrl(x.url) ?? x.url) : '');
 
-  const directBookmarkSigs = (items: ReadonlyArray<SyncBookmarkItem>, folderId: string): Set<string> => {
-    const sigs = new Set<string>();
+  const subtreeBookmarkSigs = (items: ReadonlyArray<SyncBookmarkItem>, folderId: string): Set<string> => {
+    const childrenByParent = new Map<string, SyncBookmarkItem[]>();
     for (const it of items) {
-      if (it.kind === 'bookmark' && it.parentId === folderId) {
-        sigs.add(`${it.title}\0${bmUrl(it)}`);
-      }
+      const list = childrenByParent.get(it.parentId) ?? [];
+      list.push(it);
+      childrenByParent.set(it.parentId, list);
     }
+    const sigs = new Set<string>();
+    const visited = new Set<string>();
+    const walk = (id: string, prefix: string) => {
+      if (visited.has(id)) return;
+      visited.add(id);
+      for (const ch of childrenByParent.get(id) ?? []) {
+        if (ch.kind === 'bookmark') {
+          sigs.add(`${prefix}\0${ch.title}\0${bmUrl(ch)}`);
+        } else {
+          walk(ch.id, `${prefix}/${ch.title}`);
+        }
+      }
+    };
+    walk(folderId, '');
     return sigs;
   };
 
-  // Pass 1: match unmapped folders top-down ONLY when they share at least one identical bookmark child.
+  // Pass 1: match unmapped folders bottom-up by matching parent chain titles and
+  // at least one identical descendant bookmark signature (recursive path + title + URL).
   const folderById = new Map(localItems.filter((x) => x.kind === 'folder').map((f) => [f.id, f]));
+  const remoteFolderById = new Map(remote.items.filter((x) => x.kind === 'folder').map((f) => [f.id, f]));
+  const folderChainKey = (
+    folder: SyncBookmarkItem,
+    byId: ReadonlyMap<string, SyncBookmarkItem>,
+  ): string => {
+    const parts: string[] = [folder.title];
+    let cur = folder.parentId;
+    const seen = new Set<string>([folder.id]);
+    while (!CANONICAL_ROOTS.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      const p = byId.get(cur);
+      if (!p) break;
+      parts.push(p.title);
+      cur = p.parentId;
+    }
+    return `${cur}\0${parts.reverse().join('\0')}`;
+  };
   const depthOf = (f: SyncBookmarkItem): number => {
     let d = 0;
     let cur = f.parentId;
@@ -724,18 +756,19 @@ function reconcileFirstMergeLocalIds(
     }
     return d;
   };
-  const localFolders = localItems.filter((x) => x.kind === 'folder').sort((a, b) => depthOf(a) - depthOf(b));
+  const localFolders = localItems.filter((x) => x.kind === 'folder').sort((a, b) => depthOf(b) - depthOf(a));
   const remoteFolders = remote.items.filter((x) => x.kind === 'folder');
 
   for (const lf of localFolders) {
     if (remoteIds.has(lf.id) || tombIds.has(lf.id)) continue;
-    const mappedParent = adoptedIdMap[lf.parentId] ?? lf.parentId;
-    const localChildSigs = directBookmarkSigs(localItems, lf.id);
+    const localChildSigs = subtreeBookmarkSigs(localItems, lf.id);
     if (localChildSigs.size === 0) continue; // Never match empty folders by title alone.
+    const localChain = folderChainKey(lf, folderById);
     const candidate = remoteFolders.find((rf) => {
       if (localIds.has(rf.id) || claimedRemote.has(rf.id) || tombIds.has(rf.id)) return false;
-      if (rf.parentId !== mappedParent || rf.title !== lf.title) return false;
-      const remoteChildSigs = directBookmarkSigs(remote.items, rf.id);
+      if (rf.title !== lf.title) return false;
+      if (folderChainKey(rf, remoteFolderById) !== localChain) return false;
+      const remoteChildSigs = subtreeBookmarkSigs(remote.items, rf.id);
       for (const sig of localChildSigs) {
         if (remoteChildSigs.has(sig)) return true;
       }
@@ -746,7 +779,6 @@ function reconcileFirstMergeLocalIds(
       adoptedIdMap[oldId] = candidate.id;
       claimedRemote.add(candidate.id);
       lf.id = candidate.id;
-      lf.parentId = mappedParent;
       lf.updatedAt = candidate.updatedAt;
       if (localOrderKeys[oldId]) {
         localOrderKeys[candidate.id] = localOrderKeys[oldId];
@@ -755,6 +787,14 @@ function reconcileFirstMergeLocalIds(
       for (const child of localItems) {
         if (child.parentId === oldId) child.parentId = candidate.id;
       }
+      folderById.delete(oldId);
+      folderById.set(candidate.id, lf);
+    }
+  }
+  // Ensure adopted folder parentId references align with adopted remote parents.
+  for (const lf of localItems) {
+    if (lf.kind === 'folder' && lf.parentId in adoptedIdMap) {
+      lf.parentId = adoptedIdMap[lf.parentId];
     }
   }
 

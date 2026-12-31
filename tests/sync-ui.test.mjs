@@ -2084,3 +2084,111 @@ test('bookmarks Replace enable failure after local mutation keeps the Undo toast
     }
   });
 });
+
+test('primary WebDAV read failure never unlocks from secondary mirror, and Reconnect sync file re-mirrors primary WebDAV', async () => {
+  const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
+  const { packSyncEnvelope } = await import('../.test-build/sync/engine.js');
+  const { createEmptySyncState } = await import('../.test-build/sync/types.js');
+  const { SYNC_STATE_KEY, loadSyncState, persistSyncKeyPreference, saveSyncState } = await import('../.test-build/sync/state.js');
+  const { saveSyncFileHandle, clearSyncFileHandle } = await import('../.test-build/sync/file-route.js');
+  const { saveWebDavConfig } = await import('../.test-build/sync/webdav.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { addDial } = await import('../.test-build/data/ops.js');
+  const { buildSyncSection } = await import('../.test-build/ui/sync-settings.js');
+
+  const primaryKey = await deriveMasterKey('primary-route-vault-key-1!');
+  const mirrorKey = await deriveMasterKey('stale-secondary-mirror-key!');
+  const docP = createDefaultDoc(false);
+  addDial(docP, 'https://primary.example/', 'Primary');
+  const primaryPacked = await packSyncEnvelope(docP, { ...createEmptySyncState(), lastGeneration: 4 }, primaryKey);
+  const mirrorPacked = await packSyncEnvelope(createDefaultDoc(false), { ...createEmptySyncState(), lastGeneration: 2 }, mirrorKey);
+
+  await withSyncUiEnv({ grantOrigin: true }, null, async () => {
+    const g = globalThis;
+    let fileText = mirrorPacked.envelopeText;
+    let permState = 'granted';
+    let fileWrites = 0;
+    const handle = {
+      name: 'sync.json',
+      async queryPermission() { return permState; },
+      async requestPermission() { permState = 'granted'; return 'granted'; },
+      async getFile() { return new File([fileText], 'sync.json', { type: 'application/json' }); },
+      async createWritable() {
+        let buf = '';
+        return { async write(d) { buf = String(d); }, async close() { fileText = buf; fileWrites += 1; } };
+      },
+    };
+    const savedOpen = g.showOpenFilePicker;
+    const savedSave = g.showSaveFilePicker;
+    g.showOpenFilePicker = async () => [handle];
+    g.showSaveFilePicker = async () => handle;
+    await saveSyncFileHandle(handle);
+    await saveWebDavConfig({ url: 'https://dav.example.com/s.json', username: 'u', appPassword: 'p' });
+    await persistSyncKeyPreference(primaryKey, true);
+    await saveSyncState({
+      ...createEmptySyncState(),
+      fileEnabled: true,
+      webdavEnabled: true,
+      primaryRoute: 'webdav',
+      rememberKey: true,
+      lastGeneration: 5,
+      lastEnvelopeHash: primaryPacked.envelopeHash,
+      lastVaultSalt: primaryKey.vaultSalt,
+      lastKdfIterations: primaryKey.iterations,
+      base: await (await import('../.test-build/sync/merge.js')).computeBaseSnapshot(docP, 5),
+    });
+
+    let davStatus = 503;
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async () => {
+      if (davStatus !== 200) return new Response('Unavailable', { status: davStatus });
+      return new Response(primaryPacked.envelopeText, { status: 200, headers: { etag: '"e5"' } });
+    };
+
+    try {
+      let doc = structuredClone(docP);
+      const section = buildSyncSection({
+        getDoc: () => doc,
+        replaceDoc: async (next) => { doc = next; return true; },
+        rerenderAll: () => undefined,
+      });
+      document.body.append(section);
+
+      // Part 1: primary WebDAV returns 503 while secondary file holds a different vault salt.
+      const syncBtn = await waitFor(
+        () => [...section.querySelectorAll('button')].find((b) => b.textContent === 'Sync now'),
+        2000,
+        'Sync now button',
+      );
+      syncBtn.click();
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(document.querySelector('.dialog'), null, 'must never prompt to unlock from stale secondary mirror when primary fails');
+      assert.equal((await loadSyncState()).lastVaultSalt, primaryKey.vaultSalt, 'primary vaultSalt remains intact');
+
+      // Part 2: Reconnect sync file when WebDAV is primary re-mirrors primary envelope onto secondary file.
+      davStatus = 200;
+      fileText = (await packSyncEnvelope(createDefaultDoc(false), { ...createEmptySyncState(), lastGeneration: 2 }, primaryKey)).envelopeText;
+      permState = 'prompt';
+      // Re-render section so Reconnect button appears.
+      const section2 = buildSyncSection({
+        getDoc: () => doc,
+        replaceDoc: async (next) => { doc = next; return true; },
+        rerenderAll: () => undefined,
+      });
+      section.replaceWith(section2);
+      const reconnectBtn = await waitFor(
+        () => [...section2.querySelectorAll('button')].find((b) => b.textContent === 'Reconnect sync file'),
+        2000,
+        'Reconnect sync file button',
+      );
+      reconnectBtn.click();
+      await waitFor(() => fileWrites >= 1, 3000, 'secondary file re-mirrored');
+      assert.equal(fileText, primaryPacked.envelopeText, 'Reconnect mirrored primary WebDAV envelope to secondary file');
+    } finally {
+      globalThis.fetch = prevFetch;
+      await clearSyncFileHandle();
+      if (savedOpen === undefined) delete g.showOpenFilePicker; else g.showOpenFilePicker = savedOpen;
+      if (savedSave === undefined) delete g.showSaveFilePicker; else g.showSaveFilePicker = savedSave;
+    }
+  });
+});

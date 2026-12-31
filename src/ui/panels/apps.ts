@@ -11,6 +11,7 @@ function appTypeLabel(type: string): string {
 export async function renderAppsPanel(ctx: PanelRendererCtx): Promise<void> {
   const { body } = ctx;
   const items = await api.management.getAll();
+  if (ctx.isActive && !ctx.isActive()) return;
   const list = el('div', { class: 'list', role: 'list' });
   const shown = items.filter((a: any) => a.type === 'extension' || a.type === 'hosted_app' || a.type === 'packaged_app');
   for (const app of shown.sort((a: any, b: any) => a.name.localeCompare(b.name))) {

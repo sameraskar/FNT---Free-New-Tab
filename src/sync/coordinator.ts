@@ -943,6 +943,26 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         return { ok: false, code: 'error', message: written.message, wallpaperNote };
       }
 
+      // Checkpoint uploaded generation/hash/ETag right after remote write succeeds
+      // so any post-write bookmark or state failure never loses track of the upload.
+      const envHash = await sha256Hex(packed.envelopeText.trim());
+      const uploadedCheckpoint: SyncState = {
+        ...state,
+        lastGeneration: packed.generation,
+        lastEnvelopeHash: envHash,
+        knownAncestors: mergeAncestorHashes([envHash, state.lastEnvelopeHash], state.knownAncestors, mergedRemoteAncestors),
+        lastVaultSalt: key.vaultSalt,
+        lastKdfIterations: key.iterations,
+        lastKeyVerifier: nextState.rememberKey ? await computeKeyVerifier(key) : null,
+        failedWallpaper: nextState.failedWallpaper ?? null,
+      };
+      transport.applyWriteEtag?.(uploadedCheckpoint, written.etag);
+      try {
+        await saveState(uploadedCheckpoint);
+      } catch {
+        /* keep proceeding; final saveState below will report quota if still failing */
+      }
+
       // Commit merged doc and offer Undo only after outbound write succeeds.
       const outboundBmReplaceUndo =
         runOpts?.bookmarksFirstSyncMode === 'replace' && bmPrep.active && mergedBookmarksToApply
@@ -1031,7 +1051,6 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
         deps.onUndoAvailable?.(outboundUndoPreMerge, report, outboundUndoKind);
       }
 
-      const envHash = await sha256Hex(packed.envelopeText.trim());
       nextState.previousBase = nextPreviousBase(state, packed.generation);
       nextState.lastGeneration = packed.generation;
       nextState.lastEnvelopeHash = envHash;

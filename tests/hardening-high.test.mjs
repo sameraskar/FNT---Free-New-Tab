@@ -597,3 +597,26 @@ test('validateDoc deduplicates 10,000 duplicate dial IDs in linear time', async 
   assert.equal(new Set(checked.doc.dials.map((d) => d.id)).size, 10_000);
   assert.ok(elapsedMs < 500, `validateDoc took ${elapsedMs.toFixed(1)} ms for 10,000 duplicate IDs`);
 });
+
+test('downloadIcon rejects trailing-dot local hosts, IPv4-mapped IPv6, NAT64, multicast, and broadcast addresses', async () => {
+  const { downloadIcon } = await import('../.test-build/data/icon-import.js');
+  const blockedUrls = [
+    'https://localhost./a.png',
+    'https://metadata.google.internal./a.png',
+    'https://printer.local./a.png',
+    'https://[::ffff:127.0.0.1]/a.png',
+    'https://[::ffff:169.254.169.254]/a.png',
+    'https://[64:ff9b::127.0.0.1]/a.png',
+    'https://224.0.0.1/a.png',
+    'https://255.255.255.255/a.png',
+    'https://[ff02::1]/a.png',
+  ];
+  let fetchCalls = 0;
+  const fetchImpl = async () => { fetchCalls += 1; return new Response('', { status: 200 }); };
+  for (const url of blockedUrls) {
+    const res = await downloadIcon(url, fetchImpl);
+    assert.equal(res.ok, false, `must reject ${url}`);
+    assert.equal(res.reason, 'invalid-url', `expected invalid-url for ${url}`);
+  }
+  assert.equal(fetchCalls, 0, 'blocked SSRF targets must never be fetched');
+});

@@ -32,7 +32,13 @@ export interface BootOutcome {
 }
 
 function sameContent(a: Doc, b: Doc): boolean {
-  return a.revision === b.revision && a.schemaVersion === b.schemaVersion;
+  return (
+    a.revision === b.revision &&
+    a.schemaVersion === b.schemaVersion &&
+    a.deviceId === b.deviceId &&
+    a.updatedAt === b.updatedAt &&
+    (a.writeNonce ?? null) === (b.writeNonce ?? null)
+  );
 }
 
 export async function runBootSequence(hooks: BootSequenceHooks): Promise<BootOutcome> {

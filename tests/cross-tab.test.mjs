@@ -323,3 +323,48 @@ test('a replace that another tab overwrote at the same revision is reported, and
   assert.equal(storeR.get().settings.showLabels, false, 'the replace adopted the document actually stored');
   assert.ok(stored.dials.some((d) => d.title !== 'Restored'), 'storage holds the save, not the replaced restore');
 });
+
+test('external clear during an in-flight save is not resurrected and idle clear notifies as cleared without persisting a default snapshot', async () => {
+  let listener = null;
+  let stored = createDefaultDoc();
+  let persists = 0;
+  let lastAction = null;
+  const setStarted = deferred();
+  const releaseSet = deferred();
+
+  const adapter = {
+    async get() { return stored ? structuredClone(stored) : null; },
+    async set(next) {
+      setStarted.resolve();
+      await releaseSet.promise;
+      stored = structuredClone(next);
+    },
+    async clear() { stored = null; },
+    async getBlob() { return null; },
+    async putBlob() {},
+    async deleteBlob() {},
+    onExternalChange(cb) {
+      listener = cb;
+      return () => { listener = null; };
+    },
+  };
+
+  const store = new DocStore(adapter, structuredClone(stored), () => { persists += 1; }, (_d, action) => { lastAction = action; });
+  store.listenForExternalChanges();
+
+  // Idle external clear must notify as cleared and must NOT re-persist a default snapshot.
+  persists = 0;
+  listener(null);
+  assert.equal(persists, 0, 'idle external clear must not write a fresh default snapshot');
+  assert.equal(lastAction, 'cleared', 'external clear reports cleared action');
+
+  // External clear arriving while a save is in flight must not be overwritten.
+  stored = createDefaultDoc();
+  const savePromise = store.save((d) => { addDial(d, 'https://inflight.example/', 'InFlight'); });
+  await setStarted.promise;
+  listener(null);
+  stored = null;
+  releaseSet.resolve();
+  await assert.rejects(() => savePromise, (err) => err instanceof SaveConflictError);
+  assert.equal(stored, null, 'cleared storage stays cleared after aborted in-flight save');
+});

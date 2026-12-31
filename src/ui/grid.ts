@@ -17,7 +17,7 @@ import { SaveBlockedError, SaveConflictError, StorageWriteError } from '../data/
 import { dropTargetIndex } from './reorder';
 import { attachGridDrag } from './drag';
 import { downloadText, faviconUrl, openUrl } from '../platform/index';
-import { confirmDialog, el, hostnameOf, icon, openDialog, plural, showUndoToast } from './dom';
+import { confirmDialog, el, hostnameOf, icon, isDialogOpen, openDialog, plural, showUndoToast } from './dom';
 import { compressIcon, iconThumbFrom, resizeIconDataUrl } from './wallpaper';
 import { initialIconSrc, resolveDialIcon } from './icons';
 import { markFirstIconRender } from '../boot-timing';
@@ -474,6 +474,7 @@ function bindContextMenuDoc(): void {
     const menu = document.querySelector<HTMLElement>('.ctx-menu[data-grid-ctx="1"]');
     if (!menu) return;
     if (e.key === 'Escape') {
+      if (isDialogOpen()) return;
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();

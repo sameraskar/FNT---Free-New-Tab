@@ -332,4 +332,44 @@ test('C13: Escape closes only the top dialog, one press per dialog', () => {
   document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   assert.equal(dialogs().length, 0, 'a second Escape closes the dialog underneath');
 });
+
+test('trapFocus excludes closed details descendants and tabindex -1, includes summary, and recaptures outside focus', async () => {
+  const { trapFocus } = await import('../.test-build/ui/dom.js');
+  const box = document.createElement('div');
+  const firstBtn = document.createElement('button');
+  firstBtn.textContent = 'First';
+  const details = document.createElement('details');
+  details.open = false;
+  const summary = document.createElement('summary');
+  summary.textContent = 'More';
+  const hiddenInside = document.createElement('input');
+  hiddenInside.type = 'text';
+  const rovingTab = document.createElement('button');
+  rovingTab.setAttribute('tabindex', '-1');
+  rovingTab.textContent = 'Inactive tab';
+  details.append(summary, hiddenInside);
+  box.append(firstBtn, details, rovingTab);
+  document.body.append(box);
+  const cleanup = trapFocus(box);
+  try {
+    // jsdom keeps computed display:block on closed <details> children, matching Chromium.
+    summary.focus();
+    const tabEvt = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    box.dispatchEvent(tabEvt);
+    assert.equal(tabEvt.defaultPrevented, true, 'Tab wraps past summary without entering closed details or tabindex -1');
+    assert.equal(document.activeElement, firstBtn, 'wrapped focus lands on First');
+
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    const pullEvt = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    box.dispatchEvent(pullEvt);
+    assert.equal(pullEvt.defaultPrevented, true, 'Tab from outside pulls focus into container');
+    assert.equal(document.activeElement, firstBtn, 'recaptured focus lands on First');
+    outside.remove();
+  } finally {
+    cleanup();
+    box.remove();
+  }
+});
 });

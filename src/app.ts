@@ -345,8 +345,8 @@ function openFolderOverlay(folder: Folder): void {
     scrim.setAttribute('aria-label', `Folder ${live.title}`);
     const title = el('h2', { style: 'margin:0 0 16px;font-size:18px;font-weight:600', text: live.title });
     const closeBtn = el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close folder', onclick: () => close() }, icon('close'));
-    const head = el('div', { style: 'display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:16px' }, title,
-      el('div', { style: 'display:flex;gap:6px' },
+    const head = el('div', { class: 'folder-head' }, title,
+      el('div', { class: 'folder-head-actions' },
         el('button', {
           class: 'btn', type: 'button', text: 'Rename',
           onclick: () => {
@@ -1004,7 +1004,6 @@ function markNoticeReported(revision: number): void {
 function reportLoadNotice(notice: SanitizeNotice): void {
   const revision = store.get().revision;
   if (noticeReported(revision)) return;
-  markNoticeReported(revision);
   void (async () => {
     const [{ sanitizeSummary }, { toast }] = await Promise.all([
       import('./ui/settings'),
@@ -1024,6 +1023,7 @@ function reportLoadNotice(notice: SanitizeNotice): void {
       toast(`Some saved values could not be used and were replaced: ${summary}. A copy of what was stored could not be kept: ${reason}`);
       return;
     }
+    markNoticeReported(revision);
     // Only once the original is kept: store the cleaned document so the next
     // boot does not remove and report the same values again.
     try {
@@ -1104,9 +1104,12 @@ export async function boot(): Promise<void> {
     // Derived cache, refreshed on every save, import (replace) and reset.
     writeBootSnapshot(doc, faviconHints());
   }, (_doc, reason) => {
-    // A write from another open tab: idle, this tab adopts it and repaints so
-    // every open tab converges on the same state, including the to-do badge.
-    // A conflict: the newer document has already been adopted; tell the user.
+    // A write or clear from another open tab: idle, this tab adopts it and repaints so
+    // every open tab converges on the same state. On clear, purge the boot snapshot so
+    // a concurrent fresh boot does not paint stale default data from this tab.
+    if (reason === 'cleared') {
+      clearBootSnapshot();
+    }
     rerender();
     if (reason === 'conflict') {
       void import('./ui/dom').then(({ showConflictError }) => showConflictError());

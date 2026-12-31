@@ -86,6 +86,9 @@ function openNoteInline(ctx: PanelRendererCtx, noteId: string): void {
   area.addEventListener('input', schedule);
 
   ctx.onCleanup?.(() => {
+    if (timer !== null) {
+      void flush();
+    }
     disposed = true;
     clearTimer();
   });
@@ -105,10 +108,14 @@ function openNoteInline(ctx: PanelRendererCtx, noteId: string): void {
     type: 'button',
     text: 'Delete note',
     onclick: async () => {
-      disposed = true;
       clearTimer();
       const snap = captureNoteUndo(ctx.getDoc(), note.id);
-      await ctx.mutate((d) => { deleteNote(d, note.id); });
+      try {
+        await ctx.mutate((d) => { deleteNote(d, note.id); });
+      } catch {
+        return;
+      }
+      disposed = true;
       if (snap) {
         showUndoToast('Note deleted', async () => {
           await ctx.mutate((d) => restoreNoteUndo(d, snap));

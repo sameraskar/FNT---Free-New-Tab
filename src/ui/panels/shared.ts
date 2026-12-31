@@ -6,6 +6,7 @@ export interface PanelRendererCtx {
   mutate: (fn: (doc: Doc) => void, message?: string) => Promise<void>;
   body: HTMLElement;
   rerender: () => void;
+  isActive?: () => boolean;
   onCleanup?: (fn: () => void) => void;
 }
 

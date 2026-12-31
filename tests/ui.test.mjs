@@ -1238,7 +1238,7 @@ test('a load that replaced values keeps the raw copy once, stores the cleaned do
   assert.equal(keptKeys().length, 1, 'still one kept raw copy');
 });
 
-test('when keeping the raw copy fails the notice says so and is not repeated for the same revision', async () => {
+test('when keeping the raw copy fails the notice says so and retries preservation on the next boot', async () => {
   bindAppGlobals();
   const doc = dom.window.document;
   const { boot } = await import('../.test-build/app.js');
@@ -1248,8 +1248,13 @@ test('when keeping the raw copy fails the notice says so and is not repeated for
   const dirty = dirtyLoadDoc(50);
   store['doc.v1'] = structuredClone(dirty);
   const origSet = local.set;
+  let failPreserve = true;
+  let preserveAttempts = 0;
   local.set = async (obj) => {
-    if (Object.keys(obj).some((k) => k.startsWith('doc.v1.unreadable'))) throw new Error('quota exceeded');
+    if (Object.keys(obj).some((k) => k.startsWith('doc.v1.unreadable'))) {
+      preserveAttempts += 1;
+      if (failPreserve) throw new Error('quota exceeded');
+    }
     return origSet(obj);
   };
   try {
@@ -1261,9 +1266,12 @@ test('when keeping the raw copy fails the notice says so and is not repeated for
     assert.equal(store['doc.v1'].revision, 50, 'nothing was written over the stored document');
     assert.equal(store['doc.v1'].dials.some((d) => d.id === 'bad-1'), true, 'the raw stored document still holds the bad dial');
 
+    // Boot 2 retries preservation once storage succeeds, then marks the revision reported.
+    failPreserve = false;
+    doc.querySelector('.toast')?.remove();
     await boot();
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    assert.equal(doc.querySelector('.toast'), null, 'the notice is not repeated for the same revision');
+    await waitFor(() => doc.querySelector('.toast')?.textContent.includes('was kept'), 3000, 'retry preserved copy');
+    assert.equal(preserveAttempts, 2, 'preservation retried on next boot after failure');
   } finally {
     local.set = origSet;
   }
@@ -2117,5 +2125,152 @@ test('built Chromium and Firefox manifests wire background scripts and module im
       }
     }
   }
+
+  // Firefox strict_min_version must match declared MV3 keys (optional_host_permissions 128+, data_collection_permissions 140+).
+  const ffManifest = JSON.parse(readFileSync(join(root, 'dist', 'firefox', 'manifest.json'), 'utf8'));
+  const minVer = ffManifest.browser_specific_settings?.gecko?.strict_min_version ?? '0';
+  const major = Number.parseInt(minVer, 10);
+  assert.ok(major >= 140, `Firefox strict_min_version (${minVer}) must be >= 140.0 for data_collection_permissions and optional_host_permissions`);
+});
+
+test('Escape closes only one overlay layer at a time across engine menu, folder overlay, context menu, and rail panel', async () => {
+  bindAppGlobals();
+  const { createSearch } = await import('../.test-build/ui/search.js');
+  const { createRail } = await import('../.test-build/ui/panels.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { openDialog } = await import('../.test-build/ui/dom.js');
+
+  const doc = dom.window.document;
+  doc.body.replaceChildren();
+  const panelHost = doc.createElement('div');
+  const pageDoc = createDefaultDoc(false);
+  pageDoc.settings.sidebarMode = 'always';
+  doc.body.append(panelHost);
+  const search = createSearch(() => pageDoc.settings, () => {});
+  doc.body.append(search.element);
+  const rail = createRail({ getDoc: () => pageDoc, mutate: async () => {} }, panelHost, () => {});
+  doc.body.append(rail.element);
+
+  // Open rail panel, then open engine menu: single Escape closes only engine menu.
+  rail.open('todos');
+  search.element.querySelector('.engine-btn').click();
+  assert.equal(doc.querySelector('.engine-menu:not([hidden])') !== null, true, 'engine menu opened');
+  pressKey('Escape');
+  assert.equal(doc.querySelector('.engine-menu:not([hidden])'), null, 'engine menu closed on first Escape');
+  assert.equal(rail.current(), 'todos', 'rail panel stays open on first Escape');
+
+  // Open folder scrim marker above rail panel: single Escape must leave rail panel open.
+  const scrim = doc.createElement('div');
+  scrim.className = 'folder-scrim';
+  doc.body.append(scrim);
+  pressKey('Escape');
+  assert.equal(rail.current(), 'todos', 'rail panel stays open while folder overlay owns Escape');
+  scrim.remove();
+  pressKey('Escape');
+  assert.equal(rail.current(), null, 'second Escape closes rail panel');
+
+  // Context menu open underneath a dialog: single Escape closes dialog, not context menu.
+  const ctxMenu = doc.createElement('div');
+  ctxMenu.className = 'ctx-menu';
+  ctxMenu.dataset.gridCtx = '1';
+  doc.body.append(ctxMenu);
+  const dlg = openDialog({ title: 'Modal over menu', body: doc.createElement('div') });
+  pressKey('Escape');
+  assert.equal(doc.body.contains(dlg.root), false, 'top dialog closes on Escape even if a background context menu exists');
+  assert.equal(doc.body.contains(ctxMenu), true, 'background context menu stays untouched while dialog closes');
+  ctxMenu.remove();
+  await new Promise((r) => setTimeout(r, 30));
+});
+
+test('async panel renders never overwrite a newly selected panel and inline notes flush on close and keep autosave after failed delete', async () => {
+  bindAppGlobals();
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { renderBookmarksPanel } = await import('../.test-build/ui/panels/bookmarks.js');
+  const { renderAppsPanel } = await import('../.test-build/ui/panels/apps.js');
+  const { renderNotesPanel } = await import('../.test-build/ui/panels/notes.js');
+
+  const doc = dom.window.document;
+  const body = doc.createElement('div');
+  doc.body.append(body);
+
+  // Stale async bookmarks/apps panels must not replace body once inactive.
+  let resolveBm;
+  let resolveApps;
+  const prevBm = uiChrome.bookmarks;
+  const prevMgmt = uiChrome.management;
+  uiChrome.bookmarks = { getTree: () => new Promise((r) => { resolveBm = r; }) };
+  uiChrome.management = { getAll: () => new Promise((r) => { resolveApps = r; }) };
+  try {
+    let active = true;
+    const p1 = renderBookmarksPanel({ getDoc: () => createDefaultDoc(false), mutate: async () => {}, body, rerender: () => {}, isActive: () => active });
+    const p2 = renderAppsPanel({ getDoc: () => createDefaultDoc(false), mutate: async () => {}, body, rerender: () => {}, isActive: () => active });
+    active = false;
+    body.textContent = 'Todos content';
+    resolveBm([{ id: '0', children: [] }]);
+    resolveApps([{ id: 'x', type: 'extension', name: 'Ext', enabled: true }]);
+    await Promise.all([p1, p2]);
+    assert.equal(body.textContent, 'Todos content', 'inactive async panels must not overwrite current panel');
+  } finally {
+    uiChrome.bookmarks = prevBm;
+    uiChrome.management = prevMgmt;
+  }
+
+  // Inline note flushes pending debounced edit on cleanup and keeps autosave after a failed delete.
+  const pageDoc = createDefaultDoc(false);
+  pageDoc.notes = [{ id: 'n1', title: 'Initial', body: 'Hello', updatedAt: 1000 }];
+  let cleanup = null;
+  let failDelete = true;
+  renderNotesPanel({
+    getDoc: () => pageDoc,
+    mutate: async (fn) => {
+      const clone = structuredClone(pageDoc);
+      fn(clone);
+      if (failDelete && clone.notes.length < pageDoc.notes.length) {
+        throw new Error('delete failed');
+      }
+      pageDoc.notes = clone.notes;
+    },
+    body,
+    rerender: () => {},
+    onCleanup: (fn) => { cleanup = fn; },
+  });
+  body.querySelector('.list-row-btn').click();
+  const area = body.querySelector('.note-inline-area');
+  area.value = 'Unsaved edit';
+  area.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  cleanup?.();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(pageDoc.notes[0].body, 'Unsaved edit', 'closing inline note within debounce window flushes edits');
+
+  // Reopen note, trigger failing delete, then verify autosave still works.
+  renderNotesPanel({
+    getDoc: () => pageDoc,
+    mutate: async (fn) => {
+      const clone = structuredClone(pageDoc);
+      fn(clone);
+      if (failDelete && clone.notes.length < pageDoc.notes.length) {
+        throw new Error('delete failed');
+      }
+      pageDoc.notes = clone.notes;
+    },
+    body,
+    rerender: () => {},
+    onCleanup: (fn) => { cleanup = fn; },
+  });
+  body.querySelector('.list-row-btn').click();
+  const delBtn = [...body.querySelectorAll('button')].find((b) => b.textContent === 'Delete note');
+  delBtn.click();
+  await new Promise((r) => setTimeout(r, 30));
+  const area2 = body.querySelector('.note-inline-area');
+  area2.value = 'Saved after failed delete';
+  area2.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(pageDoc.notes[0].body, 'Saved after failed delete', 'failed delete must not permanently disable autosave');
+  body.remove();
+});
+
+test('mobile CSS prevents summon overlap on open auto rail and wraps folder sheet header actions', () => {
+  assert.match(css, /\.rail\.open\s*~\s*\.rail-summon|\.rail\.open\s*\+\s*\.rail-summon/, 'mobile auto rail hides or offsets summon button when rail is open');
+  assert.match(css, /\.folder-head\s*\{[^}]*flex-wrap\s*:\s*wrap/, 'folder sheet header wraps cleanly on narrow viewports');
 });
 });

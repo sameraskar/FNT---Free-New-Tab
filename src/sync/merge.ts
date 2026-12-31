@@ -705,13 +705,19 @@ export async function mergeDocuments(
     }
     if (l && !r) {
       const engTomb = combinedTombstones.get(`customEngine:${id}`);
-      if (engTomb && engTomb.deletedAt >= localDocTs) {
+      const lHash = await hashObj(l);
+      const untouchedSincePrior = Boolean(
+        options.hadPriorBase &&
+        options.priorBase?.customEngines &&
+        id in options.priorBase.customEngines &&
+        lHash === options.priorBase.customEngines[id],
+      );
+      if (engTomb && (engTomb.deletedAt >= localDocTs || untouchedSincePrior)) {
         settingsChanged = true;
         nextTombstones.push(engTomb);
         continue;
       }
       if (baseEngines && id in baseEngines) {
-        const lHash = await hashObj(l);
         if (lHash === baseEngines[id]) {
           settingsChanged = true;
           nextTombstones.push({ id, kind: 'customEngine', deletedAt: now });
@@ -843,13 +849,19 @@ export async function mergeDocuments(
     }
     if (l && !r) {
       const cityTomb = combinedTombstones.get(`weatherCity:${id}`);
-      if (cityTomb && cityTomb.deletedAt >= localDocTs) {
+      const lHash = await hashObj(l);
+      const untouchedSincePrior = Boolean(
+        options.hadPriorBase &&
+        options.priorBase?.weatherCities &&
+        id in options.priorBase.weatherCities &&
+        lHash === options.priorBase.weatherCities[id],
+      );
+      if (cityTomb && (cityTomb.deletedAt >= localDocTs || untouchedSincePrior)) {
         report.deleted += 1;
         nextTombstones.push(cityTomb);
         continue;
       }
       if (baseCities && id in baseCities) {
-        const lHash = await hashObj(l);
         if (lHash === baseCities[id]) {
           // Deleted on remote, unchanged locally: keep deleted.
           report.deleted += 1;
@@ -893,7 +905,10 @@ export async function mergeDocuments(
     folders: mergedFolders.items,
     todos: mergedTodos.items,
     notes: mergedNotes.items,
-    tombstones: nextTombstones.filter((t) => t.deletedAt >= now - TOMBSTONE_MAX_AGE_MS).slice(0, TOMBSTONE_MAX_COUNT),
+    tombstones: nextTombstones
+      .filter((t) => t.deletedAt >= now - TOMBSTONE_MAX_AGE_MS)
+      .sort((a, b) => b.deletedAt - a.deletedAt)
+      .slice(0, TOMBSTONE_MAX_COUNT),
     weatherCities: mergedCities,
     wallpaperMeta: local.wallpaperMeta,
     updatedAt: new Date(now).toISOString(),

@@ -109,7 +109,6 @@ export function reorderTodo(doc: Doc, draggedId: string, targetId: string): void
   list.splice(toIdx, 0, moved);
   const now = Date.now();
   list.forEach((t, i) => {
-    if (t.position !== i) t.updatedAt = now;
     t.position = i;
   });
   moved.updatedAt = now;

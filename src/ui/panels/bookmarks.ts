@@ -5,6 +5,7 @@ import { panelRow, type PanelRendererCtx } from './shared';
 export async function renderBookmarksPanel(ctx: PanelRendererCtx): Promise<void> {
   const { body } = ctx;
   const tree = await api.bookmarks.getTree();
+  if (ctx.isActive && !ctx.isActive()) return;
   const list = el('div', { class: 'list', 'aria-label': 'Browser bookmarks' });
   const search = el('input', { class: 'input', type: 'search', placeholder: 'Filter bookmarks', 'aria-label': 'Filter bookmarks' });
   body.replaceChildren(search, list);

@@ -18,7 +18,7 @@ const APP_VERSION = pkg.version;
 // this ID would orphan existing Firefox users on update.
 const GECKO = {
   id: 'freenewtab@example.com',
-  strict_min_version: '115.0',
+  strict_min_version: '140.0',
   data_collection_permissions: { required: ['none'] },
 };
 

@@ -412,13 +412,34 @@ export function createStorage(): StorageAdapter {
     async readAllPreserved(): Promise<RecoveryRecord[]> {
       if (api) {
         const all = (await api.storage.local.get(null)) ?? {};
-        return Object.entries(all)
-          .filter(([key]) => key === RECOVERY_KEY || key.startsWith(RECOVERY_INCIDENT_PREFIX))
-          .map(([, value]) => value as RecoveryRecord)
-          .filter(isRecoveryRecord)
-          .sort((a, b) => a.preservedAt.localeCompare(b.preservedAt));
+        const records: RecoveryRecord[] = [];
+        for (const [key, value] of Object.entries(all)) {
+          if (key === RECOVERY_KEY || key.startsWith(RECOVERY_INCIDENT_PREFIX)) {
+            if (isRecoveryRecord(value)) records.push(value);
+          } else if (
+            key.startsWith(PRE_MIGRATION_BACKUP_PREFIX) &&
+            isObj(value) &&
+            typeof value.backedUpAt === 'string' &&
+            'raw' in value
+          ) {
+            records.push({
+              preservedAt: value.backedUpAt,
+              error: `Pre-migration backup (schema v${String(value.fromVersion ?? '?')})`,
+              raw: value.raw,
+            });
+          }
+        }
+        return records.sort((a, b) => a.preservedAt.localeCompare(b.preservedAt));
       }
-      return [...mem.recovery];
+      const records: RecoveryRecord[] = [...mem.recovery];
+      for (const rec of mem.preMigration.values()) {
+        records.push({
+          preservedAt: rec.backedUpAt,
+          error: `Pre-migration backup (schema v${rec.fromVersion})`,
+          raw: rec.raw,
+        });
+      }
+      return records.sort((a, b) => a.preservedAt.localeCompare(b.preservedAt));
     },
     async clearPreserved(): Promise<number> {
       if (api) {
@@ -522,6 +543,8 @@ export class DocStore {
   private saveQueue: Promise<void> = Promise.resolve();
   /** True while a save/replace of this tab's own is being written. */
   private saving = false;
+  /** True when another tab cleared storage while a save in this tab was in flight. */
+  private externalClearDuringSave = false;
   private externalUnsubscribe: (() => void) | null = null;
   /** When set, every write is refused with SaveBlockedError carrying this reason. */
   private saveBlockedReason: string | null = null;
@@ -534,9 +557,9 @@ export class DocStore {
     /**
      * Called whenever the in-memory document changes for a reason other than this
      * tab's own completed save: adopting a newer document written by another tab
-     * while idle, or after a save conflicted and the newer document was adopted.
+     * while idle, adopting an external clear, or after a save conflicted.
      */
-    private onExternalUpdate?: (doc: Doc, reason: 'adopted' | 'conflict') => void,
+    private onExternalUpdate?: (doc: Doc, reason: 'adopted' | 'conflict' | 'cleared') => void,
   ) {
     this.doc = initial ?? createDefaultDoc();
   }
@@ -582,15 +605,15 @@ export class DocStore {
     this.externalUnsubscribe?.();
     this.externalUnsubscribe = null;
     this.externalUnsubscribe = this.adapter.onExternalChange((incoming) => {
-      // A save in flight verifies what it wrote by reading storage back when it
-      // finishes, so this event is skipped here: acting on it mid-save would
-      // race the save's own read-back. A blocked store must also stay paused.
-      if (this.saving || this.saveBlockedReason !== null) return;
+      if (this.saving) {
+        if (incoming === null) this.externalClearDuringSave = true;
+        return;
+      }
+      if (this.saveBlockedReason !== null) return;
       if (incoming === null) {
         this.doc = createDefaultDoc();
-        this.persisted();
         this.listeners.forEach((l) => l(this.doc));
-        this.onExternalUpdate?.(this.doc, 'adopted');
+        this.onExternalUpdate?.(this.doc, 'cleared');
         return;
       }
       // Ignore a stale event and this tab's own write echoed back to it.
@@ -629,6 +652,7 @@ export class DocStore {
 
   private async performSave(mutator: (doc: Doc) => void, options?: SaveOptions): Promise<Doc> {
     this.saving = true;
+    this.externalClearDuringSave = false;
     try {
       const baselineRevision = this.doc.revision;
       let beforeApply = structuredClone(this.doc);
@@ -727,6 +751,21 @@ export class DocStore {
       // require the revision this save wrote, or a newer document that still
       // carries this save's change. An equal-revision overwrite (caught by writeNonce
       // or updatedAt) or missing readBack (cleared concurrently) is a lost write.
+      if (this.externalClearDuringSave) {
+        try {
+          const post = await this.adapter.get();
+          if (post && post.writeNonce && post.writeNonce === working.writeNonce) {
+            await this.adapter.clear();
+          }
+        } catch { /* ignore */ }
+        this.doc = createDefaultDoc();
+        this.listeners.forEach((l) => l(this.doc));
+        this.onExternalUpdate?.(this.doc, 'cleared');
+        throw new SaveConflictError(
+          'Storage was cleared in another tab while saving, so this change was not applied.',
+          this.doc,
+        );
+      }
       try {
         const readBack = await this.adapter.get();
         let lost = false;
@@ -773,6 +812,7 @@ export class DocStore {
       return this.doc;
     } finally {
       this.saving = false;
+      this.externalClearDuringSave = false;
     }
   }
 
@@ -782,7 +822,7 @@ export class DocStore {
       .catch(() => undefined)
       .then(() => {
         if (!options.allowWhileBlocked) this.assertWritable();
-        return this.performReplace(doc);
+        return this.performReplace(doc, options.allowWhileBlocked === true);
       });
     this.saveQueue = task.then(
       () => undefined,
@@ -791,19 +831,51 @@ export class DocStore {
     return task;
   }
 
-  private async performReplace(doc: Doc): Promise<Doc> {
+  private async performReplace(doc: Doc, allowWhileBlocked = false): Promise<Doc> {
     this.saving = true;
     try {
       // A replace must win over what is stored right now, including a write
-      // another tab made at a higher revision. Reading first and taking the
-      // highest revision keeps the restore authoritative: the other tab adopts
-      // it instead of saving its older copy back over it.
+      // another tab made at a higher revision. Unless explicitly restoring over
+      // an unreadable document (allowWhileBlocked), refuse to overwrite when
+      // storage is unreadable or the pre-read fails.
       let storedRevision = 0;
-      try {
-        storedRevision = (await this.adapter.get())?.revision ?? 0;
-      } catch {
-        // An unreadable stored value cannot be trusted for ordering; the
-        // restore still goes in, and it goes in above the in-memory revision.
+      if (allowWhileBlocked) {
+        try {
+          storedRevision = (await this.adapter.get())?.revision ?? 0;
+        } catch {
+          /* restoring over an unreadable document still proceeds above in-memory revision */
+        }
+      } else {
+        try {
+          if (this.adapter.read) {
+            const readRes = await this.adapter.read();
+            if (readRes.state === 'unreadable') {
+              throw new StorageWriteError(
+                'The stored document could not be read, so this replace was refused to avoid overwriting it.',
+              );
+            }
+            if (readRes.state === 'valid') storedRevision = readRes.doc.revision;
+            else if (readRes.state === 'needs-migration') {
+              const migrated = migrateRawDoc(readRes.raw);
+              if (!migrated.ok) {
+                throw new StorageWriteError(
+                  'The stored document could not be migrated, so this replace was refused to avoid overwriting it.',
+                );
+              }
+              const checked = validateDoc(migrated.doc);
+              if (!checked.ok || !checked.doc) {
+                throw new StorageWriteError(
+                  'The stored document failed validation, so this replace was refused to avoid overwriting it.',
+                );
+              }
+              storedRevision = checked.doc.revision;
+            }
+          } else {
+            storedRevision = (await this.adapter.get())?.revision ?? 0;
+          }
+        } catch (err) {
+          throw toStorageWriteError(err);
+        }
       }
       const next = structuredClone(doc);
       // A restored backup carries the device id of the device that wrote it.

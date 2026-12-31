@@ -1,6 +1,6 @@
 import type { SearchEngine, Settings } from '../types';
 import { BUILTIN_ENGINES, buildSearchUrl, cycleEngine, engineById, matchEnginePrefix } from '../data/engines';
-import { el, toast } from './dom';
+import { el, isDialogOpen, toast } from './dom';
 
 export interface SearchHandle {
   element: HTMLElement;
@@ -12,13 +12,15 @@ export interface SearchHandle {
 // active menu hooks instead of stacking another pair of listeners.
 let searchDocBound: Document | null = null;
 let searchDocClose: ((target: Node) => void) | null = null;
-let searchDocEscape: (() => void) | null = null;
+let searchDocEscape: (() => boolean) | null = null;
 function bindSearchDoc(): void {
   if (searchDocBound === document) return;
   searchDocBound = document;
   document.addEventListener('click', (e) => { searchDocClose?.(e.target as Node); });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') searchDocEscape?.();
+    if (e.key === 'Escape' && !isDialogOpen() && searchDocEscape?.()) {
+      e.stopImmediatePropagation();
+    }
   });
 }
 
@@ -127,7 +129,9 @@ export function createSearch(
     if (menuOpen) {
       closeMenu();
       engineBtn.focus();
+      return true;
     }
+    return false;
   };
   bindSearchDoc();
 

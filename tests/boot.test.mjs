@@ -100,7 +100,7 @@ test('the snapshot paints the real grid before the storage read resolves', () =>
   assert.deepEqual(order, ['render'], 'render happened before the load');
 
   const firstTile = tiles[0];
-  resolveLoad(createDefaultDoc()); // same revision → adopt, not repaint
+  resolveLoad(structuredClone(snapshot)); // same revision, deviceId, updatedAt, writeNonce -> adopt, not repaint
   const outcome = await run;
   assert.equal(outcome.fromSnapshot, true);
   assert.equal(outcome.repainted, false);
@@ -253,4 +253,29 @@ test('a throw while painting the boot snapshot clears the snapshot and falls bac
   assert.equal(authoritativeLoaded, true, 'boot falls back to authoritative load');
   assert.equal(outcome.fromSnapshot, false);
   assert.ok(document.getElementById('grid').textContent.includes('Recovered After Snapshot Throw'));
+}));
+
+test('a same-revision authoritative doc with a different writeNonce or deviceId repaints the snapshot', () => withDom(async () => {
+  resetGrid();
+  const snapshot = createDefaultDoc();
+  snapshot.revision = 1;
+  snapshot.deviceId = 'dev-a';
+  snapshot.writeNonce = 'nonce-1';
+  const authoritative = createDefaultDoc();
+  authoritative.revision = 1;
+  authoritative.deviceId = 'dev-b';
+  authoritative.writeNonce = 'nonce-2';
+  authoritative.dials[0].title = 'Fresh Light Boot';
+
+  const outcome = await runBootSequence({
+    readSnapshot: () => snapshot,
+    loadAuthoritative: async () => authoritative,
+    render: (d) => renderGrid(document.getElementById('grid'), gridContext({ doc: d })),
+    adopt: () => {},
+    showSkeleton: () => {},
+    hideSkeleton: () => {},
+    log: () => {},
+  });
+  assert.equal(outcome.repainted, true, 'different deviceId/writeNonce at same revision must repaint');
+  assert.ok(document.getElementById('grid').textContent.includes('Fresh Light Boot'));
 }));

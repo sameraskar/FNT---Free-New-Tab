@@ -53,9 +53,11 @@ const IMAGE_MIME_RE = /^image\/[a-z0-9.+-]+$/i;
 const MAX_ICON_REDIRECTS = 3;
 
 function isPrivateOrLocalHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
-  if (h === '::1' || h === '::' || /^fe[89ab][0-9a-f]:/i.test(h) || /^f[cd][0-9a-f]{2}:/i.test(h)) return true;
+  if (h === '::1' || h === '::' || /^fe[89ab][0-9a-f]:/i.test(h) || /^f[cd][0-9a-f]{2}:/i.test(h) || /^ff[0-9a-f]{2}:/i.test(h)) return true;
+  // IPv4-mapped IPv6 (both dotted-quad and URL-normalized hex forms) and NAT64 well-known prefix.
+  if (h.startsWith('::ffff:') || h.startsWith('64:ff9b::') || h.startsWith('64:ff9b:1::')) return true;
   const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4) {
     const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
@@ -64,6 +66,7 @@ function isPrivateOrLocalHost(hostname: string): boolean {
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
   }
   return false;
 }
