@@ -187,7 +187,7 @@ function todoRow(
     }
   }));
 
-  const text = el('input', { class: 'todo-text', type: 'text', value: todo.text, 'aria-label': 'To-do text' });
+  const text = el('input', { class: 'todo-text', type: 'text', value: todo.text, title: todo.text, 'aria-label': 'To-do text' });
   const save = () => void commit((d) => {
     const t = d.todos.find((x) => x.id === todo.id);
     if (t) {

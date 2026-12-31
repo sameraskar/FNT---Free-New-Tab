@@ -123,6 +123,12 @@ test('folder preview: a stored thumbnail is used when the full icon is absent', 
   assert.equal(img.getAttribute('src'), 'data:image/png;base64,VEhVTUI=');
 }));
 
+test('empty folder preview spans both tile columns and centers its glyph', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.dial-folder \.folder-preview\.is-empty\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
+  assert.match(css, /\.dial-folder \.folder-preview\.is-empty\s*\{[^}]*place-items:\s*center/);
+});
+
 test('folder preview: an empty folder shows a clear empty state, not a blank tile', () => withDom(() => {
   const { doc, folder } = makeDoc(0);
   const preview = previewOf(render(doc), folder.id);

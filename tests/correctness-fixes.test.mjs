@@ -79,6 +79,24 @@ function makeMockChromeStorage(opts = {}) {
   return { storage, localData, sessionData, listeners };
 }
 
+test('open desktop auto-hide rail hides its summon without removing keyboard access', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const desktop = css.slice(0, css.indexOf('@media (max-width: 720px)'));
+  assert.match(desktop, /body\[data-sidebar="auto"\] \.rail-summon\.is-obscured\s*\{[^}]*opacity:\s*0/);
+  assert.match(desktop, /body\[data-sidebar="auto"\] \.rail-summon\.is-obscured\s*\{[^}]*pointer-events:\s*none/);
+  assert.match(desktop, /\.rail-summon:focus-visible\s*\{[^}]*opacity:\s*1/);
+  const panels = readFileSync(new URL('../src/ui/panels.ts', import.meta.url), 'utf8');
+  assert.match(panels, /summon\.classList\.toggle\('is-obscured', mode === 'auto' && visible\)/);
+  assert.match(panels, /summon\.setAttribute\('aria-label', next \? 'Hide panel rail' : 'Show panel rail'\)/);
+});
+
+
+test('long to-do text exposes its complete value without changing the single-line edit control', () => {
+  const source = readFileSync(new URL('../src/ui/panels/todos.ts', import.meta.url), 'utf8');
+  assert.match(source, /class:\s*'todo-text',[^}]*title:\s*todo\.text/);
+  assert.match(source, /class:\s*'todo-text',\s*type:\s*'text'/);
+});
+
 test('search prefix requires explicit bang and does not hijack ordinary words or trap Tab', async () => {
   const { matchEnginePrefix } = await import('../.test-build/data/engines.js');
   assert.equal(matchEnginePrefix('so why is this happening', [], true), null, 'ordinary word "so " must not hijack');
@@ -1221,7 +1239,7 @@ test('bookmarks sync toggle reverts to off when initial sync fails', async () =>
 
 test('layout and accessibility details: page dots centering, touch-action, recovery copy wording', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
-  const dotsRule = css.match(/\.page-dots\s*\{([^}]*)\}/)?.[1] ?? '';
+  const dotsRule = css.match(/^\.page-dots\s*\{([^}]*)\}/m)?.[1] ?? '';
   assert.match(dotsRule, /right:\s*0\b/, '.page-dots defaults to right: 0 for true centering');
   assert.match(css, /body\[data-sidebar="always"\]:not\(\[data-focus-mode="true"\]\)\s+\.page-dots\s*\{[^}]*right:\s*56px/);
 

@@ -495,6 +495,22 @@ main { flex: 1; }
   border-color: rgba(242, 244, 246, 0.28);
   color: #f2f4f6;
 }
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial:not(.dial-folder):not(.dial-add) .dial-tile > .letter {
+  background: rgba(18, 20, 23, 0.9);
+  border-color: rgba(242, 244, 246, 0.34);
+}
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial-folder .mini {
+  background: rgba(18, 20, 23, 0.55);
+}
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .page-dots {
+  background: rgba(18, 20, 23, 0.84);
+}
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .page-dot::before {
+  background: rgba(242, 244, 246, 0.72);
+}
+.dial-folder .folder-preview.is-empty {
+  grid-column: 1 / -1;
+}
 .grid.no-labels .dial-label { display: none; }
 
 /* icon-only is the default rendering; folders and the add tile always keep their box */
@@ -691,9 +707,20 @@ body[data-sidebar="hidden"] .rail-summon { display: none; }
 .rail-summon:hover { opacity: 1; background: rgba(242, 244, 246, 0.3); }
 .rail-summon:focus-visible {
   opacity: 1;
+  pointer-events: auto;
   background: rgba(242, 244, 246, 0.3);
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+@media (min-width: 721px) {
+  body[data-sidebar="auto"] .rail-summon.is-obscured {
+    opacity: 0;
+    pointer-events: none;
+  }
+  body[data-sidebar="auto"] .rail-summon.is-obscured:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .rail-summon svg { width: 16px; height: 16px; }
 .rail-item {

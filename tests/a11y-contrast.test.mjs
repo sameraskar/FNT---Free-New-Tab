@@ -227,6 +227,32 @@ test('Light theme regression guard fails if light chrome foreground returns to a
   assert.doesNotMatch(withoutPrimary, /(^|[;{\s])color:\s*(#f[0-9a-f]{2,5}|rgba\(\s*242\s*,\s*244\s*,\s*246)/im);
 });
 
+test('dark letter tiles, folder previews, and inactive page dots stay legible over light wallpapers', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const letter = css.match(/:root:not\(\[data-theme="light"\]\) body\[data-wallpaper-tone="light"\] \.dial:not\(\.dial-folder\):not\(\.dial-add\) \.dial-tile > \.letter\s*\{([^}]*)\}/)?.[1] ?? '';
+  const darkWall = css.slice(css.indexOf(':root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial:not(.dial-folder):not(.dial-add) .dial-tile > .letter'));
+  const mini = darkWall.match(/\.dial-folder \.mini\s*\{([^}]*)\}/)?.[1] ?? '';
+  const dots = darkWall.match(/\.page-dots\s*\{([^}]*)\}/)?.[1] ?? '';
+  const inactiveDot = darkWall.match(/\.page-dot::before\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(letter, /background:\s*rgba\(18,\s*20,\s*23,\s*0\.9\)/, 'letter tiles use an opaque dark backing at every wallpaper dim');
+  assert.match(mini, /background:\s*rgba\(18,\s*20,\s*23,\s*0\.55\)/, 'folder letter previews get a dark scrim');
+  assert.match(dots, /background:\s*rgba\(18,\s*20,\s*23,\s*0\.84\)/, 'page-dot tray provides a dark backing');
+  assert.match(inactiveDot, /background:\s*rgba\(242,\s*244,\s*246,\s*0\.72\)/, 'inactive dots have enough luminance against the tray');
+
+  const whiteGlyph = parseCssColor('#ffffff');
+  const letterBg = blendOver(parseCssColor('rgba(18, 20, 23, 0.9)'), parseCssColor('#ffffff'));
+  const letterRatio = contrastRgb(whiteGlyph, letterBg);
+  const folderTileBg = blendOver(parseCssColor('rgba(18, 20, 23, 0.64)'), parseCssColor('#ffffff'));
+  const miniBg = blendOver(parseCssColor('rgba(18, 20, 23, 0.55)'), folderTileBg);
+  const miniRatio = contrastRgb(whiteGlyph, miniBg);
+  const dotTrayBg = blendOver(parseCssColor('rgba(18, 20, 23, 0.84)'), parseCssColor('#ffffff'));
+  const inactiveDotColor = blendOver(parseCssColor('rgba(242, 244, 246, 0.72)'), dotTrayBg);
+  const dotRatio = contrastRgb(inactiveDotColor, dotTrayBg);
+  assert.ok(letterRatio >= 4.5, `letter glyph contrast ${letterRatio.toFixed(2)} >= 4.5 on the brightest wallpaper at dim 0`);
+  assert.ok(miniRatio >= 4.5, `folder preview glyph contrast ${miniRatio.toFixed(2)} >= 4.5 on the brightest wallpaper at dim 0`);
+  assert.ok(dotRatio >= 3, `inactive page dot contrast ${dotRatio.toFixed(2)} >= 3 on the brightest wallpaper at dim 0`);
+});
+
 test('.rail-item .badge meets WCAG AA 4.5:1 contrast in both dark and light themes', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   const badgeRule = css.match(/\.rail-item\s+\.badge\s*\{([^}]*)\}/)?.[1] ?? '';
