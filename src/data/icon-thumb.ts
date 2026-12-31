@@ -41,7 +41,7 @@ export async function missingThumbs(
     if (skip.has(thumbSkipKey(dial))) continue;
     try {
       const thumb = await generate(dial.iconData);
-      if (thumb && thumb !== dial.iconData) thumbs.set(dial.id, thumb);
+      if (thumb && thumb !== dial.iconData && thumb.length < dial.iconData.length) thumbs.set(dial.id, thumb);
       else failed.push(dial.id);
     } catch {
       // One unreadable icon must not stop the rest of the migration.
@@ -79,6 +79,7 @@ export function applyThumbs(
     const thumb = thumbs.get(dial.id);
     if (!thumb || !dial.iconData || dial.iconThumb) continue;
     if (expectedIconData && dial.iconData !== expectedIconData.get(dial.id)) continue;
+    if (thumb.length >= dial.iconData.length) continue;
     dial.iconThumb = thumb;
     changed = true;
   }

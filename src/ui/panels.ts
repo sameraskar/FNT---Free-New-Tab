@@ -76,6 +76,7 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
     rail.classList.toggle('open', visible);
     rail.setAttribute('aria-hidden', String(!visible));
     rail.toggleAttribute('inert', !visible);
+    summon.classList.toggle('is-obscured', mode === 'auto' && visible);
     summon.setAttribute('aria-expanded', String(next));
     summon.setAttribute('aria-label', next ? 'Hide panel rail' : 'Show panel rail');
     summon.title = next ? 'Hide panels' : 'Show panels';
@@ -85,7 +86,7 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
     clearHide();
     hideTimer = setTimeout(() => {
       hideTimer = null;
-      if (mode !== 'auto' || active || hovering) return;
+      if (!rail.isConnected || mode !== 'auto' || active || hovering) return;
       if (rail.contains(document.activeElement)) return;
       setRaised(false);
     }, SIDEBAR_HIDE_DELAY);
@@ -105,9 +106,10 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
       railed = false;
       if (active) close();
     }
-    setMounted(rail, mode !== 'hidden');
-    setMounted(hotzone, mode === 'auto');
+    // Mount summon before rail so Tab moves from the toggle directly into the rail.
     setMounted(summon, mode === 'auto');
+    setMounted(hotzone, mode === 'auto');
+    setMounted(rail, mode !== 'hidden');
     if (mode === 'always') {
       setRaised(true);
     } else {
@@ -371,10 +373,19 @@ export function createRail(ctx: PanelContext, panelHost: HTMLElement, settingsOp
     if (active === 'todos' || active === 'notes') {
       if (active === 'notes' && panel.querySelector('.note-inline')) return;
       const focused = document.activeElement;
-      const typingInsidePanel = focused instanceof HTMLElement
+      const interactingInsidePanel = focused instanceof HTMLElement
         && panel.contains(focused)
-        && (focused.tagName === 'INPUT' || focused.tagName === 'TEXTAREA');
-      if (!typingInsidePanel) void renderPanel(active);
+        && (focused.tagName === 'INPUT' || focused.tagName === 'TEXTAREA' || focused.tagName === 'SELECT');
+      if (interactingInsidePanel) return;
+      const focusAria = focused instanceof HTMLElement && panel.contains(focused) ? focused.getAttribute('aria-label') : null;
+      const focusText = focused instanceof HTMLElement && panel.contains(focused) && focused.tagName === 'BUTTON' ? focused.textContent : null;
+      void renderPanel(active).then(() => {
+        if (!focusAria && !focusText) return;
+        const restore = focusAria
+          ? panel.querySelector<HTMLElement>(`[aria-label="${focusAria.replace(/"/g, '\\"')}"]`)
+          : [...panel.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === focusText);
+        restore?.focus({ preventScroll: true });
+      });
     }
   };
 

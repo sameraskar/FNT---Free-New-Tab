@@ -17,7 +17,7 @@ Live on Microsoft Edge Add-ons and Firefox Add-ons. Signed packages and source z
 
 ## Importing from other new tab extensions
 
-Settings can import backups from Infinity New Tab (carrying over dials, folders, notes, to-dos, and icons), Netscape bookmarks HTML, Bonjourr JSON, CSV, JSON dial lists, and dial collections. Every import shows a preview with counts and skip reasons before saving, in either merge or replace mode.
+Settings can import backups from Infinity New Tab (carrying over dials, folders, notes, to-dos, and icons), Netscape bookmarks HTML, Bonjourr JSON, CSV, JSON dial lists, and dial collections. Dial-list importers show a preview with counts and skip reasons before saving in merge or replace mode; Infinity backups confirm merge or replace before saving and report skip counts afterward, and dial collections add directly into a new folder.
 
 ## Features
 

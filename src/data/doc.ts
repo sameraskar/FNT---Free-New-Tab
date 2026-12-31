@@ -69,8 +69,13 @@ export function sanitizeColor(value: unknown, fallback: string): string {
   return fallback;
 }
 
+const MAX_FUTURE_MS = 86_400_000 * 365 * 50;
+const DANGEROUS_ID_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function validTs(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return fallback;
+  const maxTs = Date.now() + MAX_FUTURE_MS;
+  return Math.min(value, maxTs);
 }
 
 function cleanSettings(raw: unknown, counts: SanitizeCounts): Settings {
@@ -213,7 +218,8 @@ function uniqueId(
   seen: Set<string>,
   nextSuffix: Map<string, number>,
 ): string {
-  const base = typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim() : `${prefix}-${index}`;
+  const rawBase = typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim() : `${prefix}-${index}`;
+  const base = DANGEROUS_ID_KEYS.has(rawBase) ? `${prefix}-${index}` : rawBase;
   if (!seen.has(base)) {
     seen.add(base);
     return base;
@@ -330,22 +336,32 @@ export function validateDoc(raw: unknown, opts: { enforceIconCap?: boolean } = {
         updatedAt: validTs(n.updatedAt, fallbackTs),
       }))
     : [];
-  const tombstones: Tombstone[] = Array.isArray(raw.tombstones)
-    ? raw.tombstones
-        .filter(isObj)
-        .filter((t): t is { id: string; kind: TombstoneKind; deletedAt: number } =>
-          typeof t.id === 'string' &&
-          t.id.length > 0 &&
-          typeof t.kind === 'string' &&
-          VALID_TOMBSTONE_KINDS.has(t.kind as TombstoneKind) &&
-          typeof t.deletedAt === 'number' &&
-          Number.isFinite(t.deletedAt) &&
-          t.deletedAt >= 0,
-        )
-        .map((t) => ({ id: t.id, kind: t.kind, deletedAt: t.deletedAt }))
-        .sort((a, b) => b.deletedAt - a.deletedAt)
-        .slice(0, 500)
-    : [];
+  const tombstonesByKey = new Map<string, Tombstone>();
+  if (Array.isArray(raw.tombstones)) {
+    for (const t of raw.tombstones) {
+      if (
+        !isObj(t) ||
+        typeof t.id !== 'string' ||
+        t.id.length === 0 ||
+        typeof t.kind !== 'string' ||
+        !VALID_TOMBSTONE_KINDS.has(t.kind as TombstoneKind) ||
+        typeof t.deletedAt !== 'number' ||
+        !Number.isFinite(t.deletedAt) ||
+        t.deletedAt < 0
+      ) {
+        continue;
+      }
+      const key = `${t.kind}:${t.id}`;
+      const clampedTs = Math.min(t.deletedAt, now + MAX_FUTURE_MS);
+      const prev = tombstonesByKey.get(key);
+      if (!prev || clampedTs > prev.deletedAt) {
+        tombstonesByKey.set(key, { id: t.id, kind: t.kind as TombstoneKind, deletedAt: clampedTs });
+      }
+    }
+  }
+  const tombstones: Tombstone[] = [...tombstonesByKey.values()]
+    .sort((a, b) => b.deletedAt - a.deletedAt)
+    .slice(0, 500);
   const seenCityIds = new Set<string>();
   const nextCitySuffix = new Map<string, number>();
   const weatherCities: WeatherCity[] = Array.isArray(raw.weatherCities)
@@ -362,6 +378,7 @@ export function validateDoc(raw: unknown, opts: { enforceIconCap?: boolean } = {
           };
         })
         .filter((c) => Number.isFinite(c.latitude) && Number.isFinite(c.longitude) && c.latitude >= -90 && c.latitude <= 90 && c.longitude >= -180 && c.longitude <= 180)
+        .slice(0, 50)
     : [];
   const rawRev = raw.revision;
   const revision =

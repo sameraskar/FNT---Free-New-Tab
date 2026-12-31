@@ -934,3 +934,65 @@ test('first merge matches identical nested bookmark folders without duplicating 
   const merged = await mergeBookmarkTrees(local, remote, null, { mode: 'merge', now: 2000 });
   assert.equal(merged.payload.items.length, 3, `expected 3 reconciled items, got ${merged.payload.items.length}`);
 });
+
+test('bookmark apply preserves Firefox separator positions between synced siblings', async () => {
+  const { applyBookmarksToBrowser } = await import('../.test-build/sync/bookmarks.js');
+  const tree = [
+    {
+      id: 'root________',
+      title: '',
+      children: [
+        {
+          id: 'toolbar_____',
+          parentId: 'root________',
+          title: 'Bookmarks Toolbar',
+          children: [
+            { id: 'b2', parentId: 'toolbar_____', title: 'B2', url: 'https://b2.example/', index: 0 },
+            { id: 'sep1', parentId: 'toolbar_____', title: '', type: 'separator', index: 1 },
+            { id: 'b1', parentId: 'toolbar_____', title: 'B1', url: 'https://b1.example/', index: 2 },
+          ],
+        },
+        { id: 'unfiled_____', parentId: 'root________', title: 'Other Bookmarks', children: [] },
+        { id: 'menu________', parentId: 'root________', title: 'Bookmarks Menu', children: [] },
+      ],
+    },
+  ];
+  const tb = () => tree[0].children[0].children;
+  const api = {
+    async getTree() { return structuredClone(tree); },
+    async create(d) { return { id: `c-${Date.now()}`, ...d }; },
+    async update(id, c) { const n = tb().find((x) => x.id === id); if (n) Object.assign(n, c); return n; },
+    async move(id, dest) {
+      const idx = tb().findIndex((x) => x.id === id);
+      if (idx >= 0) {
+        const [item] = tb().splice(idx, 1);
+        tb().splice(dest.index ?? tb().length, 0, item);
+      }
+      return { id };
+    },
+    async remove() {},
+    async removeTree() {},
+  };
+  const merged = {
+    items: [
+      { id: 's1', parentId: 'toolbar', kind: 'bookmark', title: 'B1', url: 'https://b1.example/', position: 0, updatedAt: 1000 },
+      { id: 's2', parentId: 'toolbar', kind: 'bookmark', title: 'B2', url: 'https://b2.example/', position: 1, updatedAt: 1000 },
+    ],
+    tombstones: [],
+    orderKeys: { s1: '000010', s2: '000020' },
+  };
+  const map = {
+    entries: {
+      s1: { syncedId: 's1', browserId: 'b1', kind: 'bookmark', parentId: 'toolbar', title: 'B1', url: 'https://b1.example/', position: 0, updatedAt: 1000 },
+      s2: { syncedId: 's2', browserId: 'b2', kind: 'bookmark', parentId: 'toolbar', title: 'B2', url: 'https://b2.example/', position: 1, updatedAt: 1000 },
+    },
+    tombstones: [],
+    orderKeys: { s1: '000010', s2: '000020' },
+  };
+  await applyBookmarksToBrowser(api, merged, map, { s1: 'b1', s2: 'b2' }, 'merge');
+  assert.deepEqual(
+    tb().map((x) => x.id),
+    ['b1', 'sep1', 'b2'],
+    'separator stays between synced sibling slots instead of getting pushed to the end',
+  );
+});

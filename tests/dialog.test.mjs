@@ -313,7 +313,7 @@ test('the import report shows the safety counts of a sanitised document', () => 
   assert.doesNotMatch(text, /Expected/);
 });
 
-test('C13: Escape closes only the top dialog, one press per dialog', () => {
+test('Escape closes only the top dialog, one press per dialog', () => {
   // Empty the stack the earlier tests may have left, one press per dialog.
   for (let i = 0; i < 8 && document.querySelector('.dialog'); i += 1) {
     document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));

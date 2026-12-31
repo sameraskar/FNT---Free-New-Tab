@@ -611,6 +611,7 @@ function openSettingsPanel(): void {
       }
       revokeAllWallpaperUrls();
       notifySyncOfLocalMutation();
+      document.getElementById('grid')?.setAttribute('aria-busy', 'false');
       wireInteractiveShell();
       rerender();
       return true;
@@ -946,18 +947,14 @@ async function handleUnavailableData(err: unknown, gridEl: HTMLElement): Promise
 }
 
 let snapshotQueued = false;
+let snapshotGeneration = 0;
 let bootSnapshot: { doc: Doc; iconHints: Record<string, string | null> } | null = null;
-/**
- * The startup snapshot only serves the next cold start. Write it once the page
- * is idle, and only when it would differ: adopting the snapshot's own document
- * (the common case) writes nothing, so a cold start no longer performs a second
- * identical storage write on every load.
- * The comparison uses the snapshot parsed during boot, never a second read.
- */
 function scheduleBootSnapshot(): void {
   if (snapshotQueued) return;
   snapshotQueued = true;
+  const gen = snapshotGeneration;
   afterPaint(() => {
+    if (gen !== snapshotGeneration) return;
     snapshotQueued = false;
     const doc = store.get();
     const hints = faviconHints();
@@ -1091,9 +1088,12 @@ export async function boot(): Promise<void> {
   // one external write never reaches two stores.
   startBootTiming();
   stopRotationTimer();
+  snapshotGeneration += 1;
+  snapshotQueued = false;
   closeActiveFolderOverlay?.();
   store?.dispose();
   closeAllDialogs();
+  rail?.close();
   rail = null;
   shellWired = false;
   buildShell();

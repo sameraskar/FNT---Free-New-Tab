@@ -9,6 +9,7 @@ import type {
 } from '../types';
 import { letterColor } from './defaults';
 import { EMPTY_SANITIZE_COUNTS, validateDoc } from './doc';
+import { recordTombstone } from './ops';
 import { BUILTIN_ENGINES } from './engines';
 import { MAX_ICON_DATA_URL_CHARS } from './icon-cap';
 import { MAX_BACKUP_BYTES } from './backup';
@@ -331,6 +332,16 @@ export function applyLegacyImport(
   let duplicatesSkipped = 0;
 
   if (mode === 'replace') {
+    const keepDialIds = new Set(parsed.dials.map((x) => x.id));
+    const keepFolderIds = new Set(parsed.folders.map((x) => x.id));
+    const keepTodoIds = new Set(parsed.todos.map((x) => x.id));
+    const keepNoteIds = new Set(parsed.notes.map((x) => x.id));
+    for (const d of base.dials) if (!keepDialIds.has(d.id)) recordTombstone(doc, 'dial', d.id, now);
+    for (const f of base.folders) if (!keepFolderIds.has(f.id)) recordTombstone(doc, 'folder', f.id, now);
+    for (const t of base.todos) if (!keepTodoIds.has(t.id)) recordTombstone(doc, 'todo', t.id, now);
+    for (const n of base.notes) if (!keepNoteIds.has(n.id)) recordTombstone(doc, 'note', n.id, now);
+    for (const c of base.weatherCities) recordTombstone(doc, 'weatherCity', c.id, now);
+    for (const e of base.settings.customEngines ?? []) recordTombstone(doc, 'customEngine', e.id, now);
     doc.dials = parsed.dials;
     doc.folders = parsed.folders;
     doc.todos = parsed.todos;

@@ -22,13 +22,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- Fixed bookmark deletion propagation and eliminated false settings conflicts during sync.
-- Fixed WebDAV host permission patterns for servers on custom ports and stopped reusing a saved app password if the WebDAV URL changes to a different server.
-- Preserved another browser's synced bookmarks when changing the sync passphrase on a browser where bookmarks sync is turned off.
-- Fixed turning off "Remember key" in Firefox wiping the active session key, and ensured enabling a second sync route mirrors immediately even when the primary route is up to date.
-- Fixed nested buttons in the Apps and History panels, marked closed side panels `inert`, restored rail focus when closing panels, and preserved History search filters after deleting an entry.
-- Fixed cross-tab deletion detection and subscriber updates when another open tab saves changes.
-- Fixed localhost and intranet URL support in the dial editor, legacy merge preserving user settings and wallpaper pools, Fahrenheit wind speeds (`mph`), impossible due-date validation, and monochrome favicon detection.
+- Added self-contained background script loading in both Chromium and Firefox manifests so toolbar clicks and the to-do badge register cleanly without module-loading errors.
+- Raised Firefox `strict_min_version` to `140.0` to match declared `optional_host_permissions` and `data_collection_permissions`.
+- Hardened passphrase changes to re-encrypt the remote target before persisting the new key locally, fail closed on missing/empty remote files when a prior envelope hash exists, always verify the remote hash regardless of ETag, and preserve remote bookmarks when bookmarks sync is turned off.
+- Hardened first-sync Replace Undo so newly connected routes pause even when only bookmarks differed, mid-Undo bookmark errors pause the route and keep Undo retryable, and partial-failure Undo toasts stay visible without being overwritten.
+- Prevented silent settings or wallpaper overwrites under unproven ancestry (including older envelopes without `ancestorHashes`), fixed tombstone sorting before the 500-item cap, preserved deleted weather cities and custom engines across unrelated offline edits, and avoided bumping `updatedAt` on shifted siblings during reorders.
+- Fixed bookmark toggle-off/on reconciliation (no mass tombstones or duplicate renamed bookmarks), nested folder matching on first Merge, Firefox separator slot preservation, and secondary mirror isolation during primary read failures and reconnects.
+- Fixed Firefox key-epoch and `storage.session` quota fallbacks, wallpaper blob install failure safety across follow-up edits, outbound generation checkpointing on post-write errors, and 16 MB streaming bounds on WebDAV GET and file pickers.
+- Restored 32 MB backup and legacy backup imports, switched `validateDoc` ID deduplication to linear time, enforced the 32 KB icon cap on inbound sync payloads, clamped extreme future timestamps, hardened icon-download SSRF checks, surfaced pre-migration backups in Settings, and purged corrupt boot snapshots with render-failure fallback.
+- Hardened `DocStore.replace` against unreadable storage, prevented cross-tab clears from being resurrected or rewritten as default snapshots, retried load-notice preservation until it succeeds, recorded tombstones on legacy Replace imports, and prevented duplicate storage/conflict modals.
+- Fixed focus-trap handling of closed `<details>` elements and roving tabindex tabs, single-layer Escape ordering, async panel overwrite races, inline Notes flush on close and autosave after failed delete, mobile bottom-rail summon overlap, mobile folder-sheet header wrapping, auto-hide rail Tab order, To-dos focus restoration, and dark-theme light-wallpaper control contrast.
+- Fixed bookmark deletion propagation, WebDAV host permission patterns for custom ports, app-password scoping per origin, local-only focus/history/apps polish, Fahrenheit wind speeds (`mph`), impossible due-date validation, and monochrome favicon detection.
 
 ## [1.2.0] - 2026-12-23
 

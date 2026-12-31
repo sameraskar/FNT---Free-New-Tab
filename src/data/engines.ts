@@ -76,6 +76,7 @@ export function validateTemplate(template: string): boolean {
   try {
     const sample = new URL(trimmed.replace(/%s/g, 'query-placeholder'));
     if (sample.protocol !== 'https:') return false;
+    if (sample.username || sample.password) return false;
     if (!sample.hostname || sample.hostname.includes('query-placeholder')) return false;
     return true;
   } catch {

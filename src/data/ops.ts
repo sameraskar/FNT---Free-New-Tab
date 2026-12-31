@@ -61,6 +61,14 @@ export function titleFromUrl(url: string): string {
   }
 }
 
+function maxPos(items: ReadonlyArray<{ position: number }>): number {
+  let max = -1;
+  for (let i = 0; i < items.length; i += 1) {
+    if (items[i].position > max) max = items[i].position;
+  }
+  return max;
+}
+
 export function addDial(doc: Doc, url: string, title?: string): Dial {
   const clean = normalizeUrl(url);
   if (!clean) throw new Error('Enter a valid http(s) address.');
@@ -71,7 +79,7 @@ export function addDial(doc: Doc, url: string, title?: string): Dial {
     title: label,
     url: clean,
     folderId: null,
-    position: Math.max(-1, ...doc.dials.filter((d) => d.folderId === null).map((d) => d.position)) + 1,
+    position: maxPos(doc.dials.filter((d) => d.folderId === null)) + 1,
     iconType: 'favicon',
     color: letterColor(label),
     createdAt: now,
@@ -86,7 +94,7 @@ export function addFolder(doc: Doc, title: string): Folder {
   const folder: Folder = {
     id: uid(),
     title: title.trim() || 'Folder',
-    position: Math.max(-1, ...doc.folders.map((f) => f.position)) + 1,
+    position: maxPos(doc.folders) + 1,
     updatedAt: now,
   };
   doc.folders.push(folder);
@@ -172,7 +180,7 @@ export function deleteFolder(doc: Doc, folderId: string, keepDials: boolean, now
   const folder = doc.folders.find((f) => f.id === folderId);
   const inside = dialsIn(doc, folderId);
   if (keepDials) {
-    const start = Math.max(-1, ...dialsIn(doc, null).map((d) => d.position)) + 1;
+    const start = maxPos(dialsIn(doc, null)) + 1;
     inside.forEach((d, i) => {
       d.folderId = null;
       d.position = start + i;

@@ -751,7 +751,7 @@ test('Create sync file, Enable WebDAV, and Firefox Export prompt Unlock when ano
   const { createEmptySyncState } = await import('../.test-build/sync/types.js');
   const { saveSyncState, loadSyncState, clearRememberedSyncKey } = await import('../.test-build/sync/state.js');
 
-  const PASS = 'n5-existing-passphrase-test!';
+  const PASS = 'existing-vault-passphrase-test!';
   const existingKey = await deriveMasterKey(PASS);
   const envText = (await packSyncEnvelope(createDefaultDoc(false), createEmptySyncState(), existingKey)).envelopeText;
 
@@ -890,7 +890,7 @@ test('openSettings wires ctx.syncCoordinator into buildSyncSection', async () =>
     const g = globalThis;
     const savedOpen = g.showOpenFilePicker;
     const savedSave = g.showSaveFilePicker;
-    const key = await deriveMasterKey('f12-settings-coordinator-key!');
+    const key = await deriveMasterKey('settings-coordinator-key-test!');
     await persistSyncKeyPreference(key, false);
     await saveSyncState({ ...createEmptySyncState(), fileEnabled: true, primaryRoute: 'file' });
 
@@ -956,7 +956,7 @@ test('clicking Forget key when storage.local.set hits QuotaExceededError renders
   const { deriveMasterKey } = await import('../.test-build/sync/crypto.js');
   const { persistSyncKeyPreference } = await import('../.test-build/sync/state.js');
   await withSyncUiEnv({ grantOrigin: false }, null, async () => {
-    const key = await deriveMasterKey('f23-quota-ui-click-key!');
+    const key = await deriveMasterKey('quota-ui-click-key-test!');
     await persistSyncKeyPreference(key, false);
 
     let doc = createDefaultDoc(false);
@@ -991,7 +991,7 @@ test('locked passphrase button opens Unlock, and lastKeyVerifier rejects typos o
   const { createEmptySyncState } = await import('../.test-build/sync/types.js');
   const { computeKeyVerifier, saveSyncState, clearRememberedSyncKey, loadRememberedSyncKey } = await import('../.test-build/sync/state.js');
 
-  const PASS = 'm4-real-passphrase-value!';
+  const PASS = 'real-vault-passphrase-value!';
   const realKey = await deriveMasterKey(PASS);
   const verifier = await computeKeyVerifier(realKey);
 
@@ -1026,7 +1026,7 @@ test('locked passphrase button opens Unlock, and lastKeyVerifier rejects typos o
     assert.equal(dlg.getAttribute('aria-label'), 'Unlock sync passphrase');
 
     // Wrong passphrase (single typo) is rejected by lastKeyVerifier and never saved.
-    dlg.querySelector('input[type="password"]').value = 'm4-real-passphrase-valuX!';
+    dlg.querySelector('input[type="password"]').value = 'real-vault-passphrase-valuX!';
     [...dlg.querySelectorAll('button')].find((b) => b.textContent === 'Unlock').click();
     await waitFor(
       () => /wrong passphrase/i.test(document.querySelector('.toast')?.textContent ?? ''),
@@ -1057,7 +1057,7 @@ test('Enable WebDAV on empty remote (404) while Synced folder has an envelope op
   const { saveSyncState, loadSyncState, clearRememberedSyncKey } = await import('../.test-build/sync/state.js');
   const { saveSyncFileHandle, clearSyncFileHandle } = await import('../.test-build/sync/file-route.js');
 
-  const PASS = 'n5-empty-dav-passphrase!';
+  const PASS = 'empty-dav-vault-passphrase!';
   const existingKey = await deriveMasterKey(PASS);
   const envText = (await packSyncEnvelope(createDefaultDoc(false), createEmptySyncState(), existingKey)).envelopeText;
 
@@ -1135,7 +1135,7 @@ test('lastKeyVerifier never persists when rememberKey is false and Forget key cl
     saveSyncState,
   } = await import('../.test-build/sync/state.js');
 
-  const key = await deriveMasterKey('k3-verifier-privacy-check!');
+  const key = await deriveMasterKey('verifier-privacy-check-key!');
   const verifier = await computeKeyVerifier(key);
 
   await withSyncUiEnv({ grantOrigin: false }, null, async () => {
@@ -1368,7 +1368,7 @@ test('first connect UI shows Merge/Replace dialog, Merge keeps both, Replace con
   const { saveSyncState, clearRememberedSyncKey, persistSyncKeyPreference } = await import('../.test-build/sync/state.js');
   const { clearSyncFileHandle } = await import('../.test-build/sync/file-route.js');
 
-  const PASS = 'group-a-first-sync-passphrase!';
+  const PASS = 'first-sync-choice-passphrase!';
   const key = await deriveMasterKey(PASS);
 
   const remoteDoc = createDefaultDoc(false);
@@ -1628,7 +1628,7 @@ test('small uploaded wallpaper syncs and paints via applyWallpaper, and oversize
   const { saveSyncFileHandle, clearSyncFileHandle } = await import('../.test-build/sync/file-route.js');
   const { applyWallpaper } = await import('../.test-build/ui/wallpaper.js');
 
-  const key = await deriveMasterKey('group-b-wallpaper-ui-test!!');
+  const key = await deriveMasterKey('wallpaper-sync-ui-test-key!!');
 
   await withSyncUiEnv({ grantOrigin: false }, null, async () => {
     const prevCreateObjectUrl = URL.createObjectURL;
@@ -1753,7 +1753,7 @@ test('Also sync bookmarks toggle is off by default, requests bookmarks permissio
   const { persistSyncKeyPreference, saveSyncState, loadSyncState } = await import('../.test-build/sync/state.js');
   const { saveSyncFileHandle, clearSyncFileHandle } = await import('../.test-build/sync/file-route.js');
 
-  const key = await deriveMasterKey('group-c-bookmarks-ui-test!');
+  const key = await deriveMasterKey('bookmarks-sync-ui-test-key!');
 
   await withSyncUiEnv({ grantOrigin: false }, null, async () => {
     const requestedPerms = [];

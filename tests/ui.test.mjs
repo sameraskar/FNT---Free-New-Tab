@@ -2270,7 +2270,44 @@ test('async panel renders never overwrite a newly selected panel and inline note
 });
 
 test('mobile CSS prevents summon overlap on open auto rail and wraps folder sheet header actions', () => {
-  assert.match(css, /\.rail\.open\s*~\s*\.rail-summon|\.rail\.open\s*\+\s*\.rail-summon/, 'mobile auto rail hides or offsets summon button when rail is open');
+  assert.match(css, /\.rail\.open\s*~\s*\.rail-summon|\.rail-summon\.is-obscured|\.rail\.open\s*\+\s*\.rail-summon/, 'mobile auto rail hides or offsets summon button when rail is open');
   assert.match(css, /\.folder-head\s*\{[^}]*flex-wrap\s*:\s*wrap/, 'folder sheet header wraps cleanly on narrow viewports');
+});
+
+test('source and test files contain no residual audit or group identifiers', async () => {
+  const { readdirSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const tokens = [
+    'C' + '13:',
+    'n' + '5-',
+    'f' + '12-',
+    'f' + '23-',
+    'm' + '4-',
+    'k' + '3-',
+    'm' + '2-',
+    'm' + '5-',
+    'group' + '-a-',
+    'group' + '-b-',
+    'group' + '-c-',
+  ];
+  const pattern = new RegExp(`\\b(${tokens.join('|')})`);
+  const offenders = [];
+  for (const dir of ['src', 'tests']) {
+    const stack = [join(root, dir)];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      for (const entry of readdirSync(cur, { withFileTypes: true })) {
+        const full = join(cur, entry.name);
+        if (entry.isDirectory()) stack.push(full);
+        else if (/\.(ts|mjs|js|css|html)$/.test(entry.name)) {
+          const text = readFileSync(full, 'utf8');
+          if (pattern.test(text)) offenders.push(full.slice(root.length + 1).replace(/^[\\\/]/, ''));
+        }
+      }
+    }
+  }
+  assert.deepEqual(offenders, [], `residual identifiers found: ${offenders.join(', ')}`);
 });
 });

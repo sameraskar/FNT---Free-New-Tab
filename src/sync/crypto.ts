@@ -84,6 +84,9 @@ export async function encryptSyncPayload(
   if (!Number.isInteger(keyMaterial.iterations) || keyMaterial.iterations < SYNC_PBKDF2_ITERATIONS) {
     throw new Error(`Sync KDF iterations must be at least ${SYNC_PBKDF2_ITERATIONS}.`);
   }
+  if (keyMaterial.iterations > SYNC_MAX_PBKDF2_ITERATIONS) {
+    throw new Error(`Sync KDF iterations must be at most ${SYNC_MAX_PBKDF2_ITERATIONS}.`);
+  }
   const masterKeyBytes = decodeBase64(keyMaterial.masterKeyB64);
   if (masterKeyBytes.byteLength !== 32) {
     throw new Error('Invalid sync master key length.');

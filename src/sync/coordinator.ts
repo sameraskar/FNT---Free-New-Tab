@@ -452,7 +452,12 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     envelopeText: string,
     generation: number,
   ): Promise<{ ok: boolean; detail: string; etag?: string | null }> => {
-    const cfg = await getWebDavConfig();
+    let cfg: WebDavConfig | null = null;
+    try {
+      cfg = await getWebDavConfig();
+    } catch (err) {
+      return { ok: false, detail: (err as Error).message || 'Could not load WebDAV configuration.' };
+    }
     if (!cfg) return { ok: false, detail: 'WebDAV is not configured.' };
     const put = await webdavPut(cfg, envelopeText, {
       etag: state.lastEtag,
@@ -468,7 +473,13 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     if (!fresh.ok) return { ok: false, detail: fresh.error };
     if (!fresh.empty) {
       const shape = parseEnvelopeShape(fresh.text);
-      if (shape.ok && shape.envelope.generation > generation) {
+      if (!shape.ok) {
+        return {
+          ok: false,
+          detail: 'Remote WebDAV backup target does not look like a valid sync file; refused to overwrite it.',
+        };
+      }
+      if (shape.envelope.generation > generation) {
         return {
           ok: false,
           detail: `Remote WebDAV backup already has a newer generation (${shape.envelope.generation}).`,
@@ -493,9 +504,18 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps) {
     const perm = await queryHandlePermission(handle, 'readwrite');
     if (perm !== 'granted') return { ok: false, detail: 'Sync file needs reconnect (write permission lost).' };
     const existing = await readSyncFileFromHandle(handle);
-    if (existing.ok && existing.text.trim().length > 0) {
+    if (!existing.ok) {
+      return { ok: false, detail: existing.error || 'Could not read sync file backup before writing.' };
+    }
+    if (existing.text.trim().length > 0) {
       const shape = parseEnvelopeShape(existing.text);
-      if (shape.ok && shape.envelope.generation > generation) {
+      if (!shape.ok) {
+        return {
+          ok: false,
+          detail: 'Sync file backup target does not look like a valid sync file; refused to overwrite it.',
+        };
+      }
+      if (shape.envelope.generation > generation) {
         return {
           ok: false,
           detail: `Sync file backup already has a newer generation (${shape.envelope.generation}).`,

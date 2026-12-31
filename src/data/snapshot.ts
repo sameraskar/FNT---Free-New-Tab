@@ -62,12 +62,24 @@ export function fitToBudget(doc: Doc, maxChars = SNAPSHOT_MAX_CHARS): { doc: Doc
   withIcons.sort((a, b) => (b.iconData?.length ?? 0) - (a.iconData?.length ?? 0));
   for (const dial of withIcons) {
     if (size <= maxChars) break;
-    // Only the full icon is trimmed. `iconThumb` is a few KB and is kept for
-    // every dial, so the instant paint never falls back to a letter tile.
+    // Only the full icon is trimmed first so thumbnails keep instant paint intact.
     const before = dial.iconData?.length ?? 0;
     delete dial.iconData;
     size -= before;
     trimmed += 1;
+  }
+  if (size > maxChars) {
+    // Last resort: if thumbnails themselves exceed the budget, trim the largest
+    // ones so the snapshot still fits and warm boots remain active.
+    const withThumbs = copy.dials.filter((d) => typeof d.iconThumb === 'string' && d.iconThumb.length > 0);
+    withThumbs.sort((a, b) => (b.iconThumb?.length ?? 0) - (a.iconThumb?.length ?? 0));
+    for (const dial of withThumbs) {
+      if (size <= maxChars) break;
+      const before = dial.iconThumb?.length ?? 0;
+      delete dial.iconThumb;
+      size -= before;
+      trimmed += 1;
+    }
   }
   return { doc: copy, trimmed };
 }

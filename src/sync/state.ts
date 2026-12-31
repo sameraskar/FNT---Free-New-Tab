@@ -1,5 +1,6 @@
 import {
   SYNC_MAX_ANCESTOR_HASHES,
+  SYNC_MAX_PBKDF2_ITERATIONS,
   createEmptySyncState,
   type SyncKeyMaterial,
   type SyncRouteKind,
@@ -112,7 +113,9 @@ function isValidKeyMaterial(v: unknown): v is SyncKeyMaterial {
     typeof v.vaultSalt === 'string' &&
     typeof v.masterKeyB64 === 'string' &&
     typeof v.iterations === 'number' &&
-    v.iterations >= 600_000
+    Number.isInteger(v.iterations) &&
+    v.iterations >= 600_000 &&
+    v.iterations <= SYNC_MAX_PBKDF2_ITERATIONS
   );
 }
 
@@ -136,9 +139,13 @@ function normalizeState(raw: unknown): SyncState {
       ? raw.knownAncestors.filter((h): h is string => typeof h === 'string' && h.length > 0).slice(0, SYNC_MAX_ANCESTOR_HASHES)
       : [],
     lastVaultSalt: typeof raw.lastVaultSalt === 'string' ? raw.lastVaultSalt : null,
-    lastKdfIterations: typeof raw.lastKdfIterations === 'number' && Number.isFinite(raw.lastKdfIterations) && raw.lastKdfIterations >= 600_000
-      ? Math.floor(raw.lastKdfIterations)
-      : null,
+    lastKdfIterations:
+      typeof raw.lastKdfIterations === 'number' &&
+      Number.isFinite(raw.lastKdfIterations) &&
+      raw.lastKdfIterations >= 600_000 &&
+      raw.lastKdfIterations <= SYNC_MAX_PBKDF2_ITERATIONS
+        ? Math.floor(raw.lastKdfIterations)
+        : null,
     lastKeyVerifier: rememberKey && typeof raw.lastKeyVerifier === 'string' && raw.lastKeyVerifier.length > 0 ? raw.lastKeyVerifier : null,
     fileEnabled: raw.fileEnabled === true,
     webdavEnabled: raw.webdavEnabled === true,

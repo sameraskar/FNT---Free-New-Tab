@@ -1276,7 +1276,7 @@ async function runLegacyImport(ctx: SettingsCtx, text: string, redraw: () => voi
     const body = el('div', {},
       el('p', { class: 'hint', text: `The backup contains ${data.dials.length} dials, ${data.todos.length} to-dos and ${data.notes.length} notes.` }),
       iconToggle,
-      el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:8px 0 0', text: 'The images are requested once, now, from the links in this file, which can be any http or https host, and stored in this browser. Unticked, nothing is downloaded. Wallpaper links are never fetched.' }),
+      el('p', { class: 'hint', style: 'color:var(--faint);font-size:11px;margin:8px 0 0', text: 'The images are requested once, now, from the links in this file, which must be public https hosts, and stored in this browser. Unticked, nothing is downloaded. Wallpaper links are never fetched.' }),
       hasData
         ? el('ul', { class: 'about-list', style: 'margin-top:12px' },
             el('li', { text: 'Merge: add the backup’s dials, to-dos and notes; skip dials whose URL is already present, and attach downloaded icons to those existing dials.' }),

@@ -136,16 +136,16 @@ test('icon payloads are trimmed to stay inside the storage budget', () => withSt
   assert.ok(fitted.doc.dials.every((d) => d.id && d.url), 'dial identity survives trimming');
 }));
 
-test('thumbnails are never trimmed, even when the snapshot stays over budget', () => withStorage(async () => {
+test('thumbnails survive full-icon trimming whenever the thumbnails fit inside the budget', () => withStorage(async () => {
   const doc = bigDoc(8, 40_000);
   for (const d of doc.dials) d.iconThumb = `data:image/png;base64,${'T'.repeat(400)}`;
-  const fitted = fitToBudget(doc, 1);
+  const fitted = fitToBudget(doc, 10_000);
   assert.ok(fitted.trimmed > 0, 'every full icon is trimmed');
   assert.ok(fitted.doc.dials.every((d) => !d.iconData), 'no full icon survives');
   assert.deepEqual(
     fitted.doc.dials.map((d) => d.iconThumb),
     doc.dials.map((d) => d.iconThumb),
-    'every thumbnail survives the budget pass',
+    'every thumbnail survives the full-icon pass when thumbs fit the budget',
   );
 }));
 
@@ -226,4 +226,25 @@ test('corrupt JSON snapshot is purged on read and incomplete dial or folder shap
     doc: partialFolderDoc,
     iconHints: {},
   }), false, 'folder missing title string must fail snapshot validation');
+}));
+
+test('fitToBudget trims oversized iconThumbs as a last resort so snapshot stays within budget', () => withStorage(async () => {
+  const doc = createDefaultDoc(false);
+  doc.dials = Array.from({ length: 15 }, (_, i) => ({
+    id: `t-${i}`,
+    title: `T${i}`,
+    url: `https://t${i}.example/`,
+    folderId: null,
+    position: i,
+    iconType: 'upload',
+    iconThumb: `data:image/png;base64,${'T'.repeat(30_000)}`,
+    createdAt: 1,
+    updatedAt: 1,
+  }));
+  const fitted = fitToBudget(doc, SNAPSHOT_MAX_CHARS);
+  assert.ok(
+    JSON.stringify(fitted.doc).length <= SNAPSHOT_MAX_CHARS,
+    `snapshot with oversized iconThumbs must trim to fit budget (${JSON.stringify(fitted.doc).length} > ${SNAPSHOT_MAX_CHARS})`,
+  );
+  assert.ok(fitted.trimmed > 0);
 }));

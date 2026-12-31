@@ -26,6 +26,7 @@ import { countDocContent, isUntouchedStarterDoc, shouldPromptFirstSyncChoice } f
 import { clearLocalBookmarksMap, getDefaultBookmarksApi, loadLocalBookmarksMap, readLocalBookmarks } from '../sync/bookmarks';
 import { decodeBase64 } from '../data/base64';
 import {
+  SYNC_MAX_ENVELOPE_BYTES,
   SYNC_PBKDF2_ITERATIONS,
   type FirstSyncMode,
   type MergeReport,
@@ -230,7 +231,9 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
       if (!handle) return undefined;
       const perm = await queryHandlePermission(handle, 'readwrite');
       if (perm !== 'granted') return undefined;
-      const text = await (await handle.getFile()).text().catch(() => '');
+      const f = await handle.getFile();
+      if (f.size > SYNC_MAX_ENVELOPE_BYTES) return undefined;
+      const text = await f.text().catch(() => '');
       return text.trim().length > 0 ? text : undefined;
     };
     const readDavEnv = async (): Promise<string | undefined> => {
@@ -528,7 +531,14 @@ export function buildSyncSection(ctx: SyncSettingsCtx): HTMLElement {
             try {
               const picked = await pickExistingSyncFile();
               if (!picked) return;
-              const fileText = await (await picked.getFile()).text().catch(() => '');
+              const pickedFile = await picked.getFile();
+              if (pickedFile.size > SYNC_MAX_ENVELOPE_BYTES) {
+                inlineSyncError = 'The selected sync file exceeds the 16 MB safety limit.';
+                toast(inlineSyncError);
+                await render();
+                return;
+              }
+              const fileText = await pickedFile.text().catch(() => '');
               const cur = await loadSyncState();
               const actingAsMirror = cur.webdavEnabled && cur.primaryRoute === 'webdav';
               const envText = actingAsMirror

@@ -468,6 +468,21 @@ main { flex: 1; }
   border-radius: 6px;
   background: rgba(18, 20, 23, 0.68);
 }
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .topbar .icon-btn,
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .rail-summon {
+  background: rgba(18, 20, 23, 0.68);
+  border-color: rgba(242, 244, 246, 0.28);
+  color: #f2f4f6;
+}
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial-add .dial-tile {
+  background: rgba(18, 20, 23, 0.56);
+  border-color: rgba(242, 244, 246, 0.5);
+  color: #f2f4f6;
+}
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .page-dots button {
+  background: rgba(18, 20, 23, 0.52);
+  box-shadow: 0 0 0 1px rgba(242, 244, 246, 0.35);
+}
 .grid.no-labels .dial-label { display: none; }
 
 /* icon-only is the default rendering; folders and the add tile always keep their box */
@@ -1787,7 +1802,8 @@ body[data-focus-mode="true"] .topbar-actions [aria-label="Settings"] {
   .rail-spacer { display: none; }
   .rail-tip { display: none; }
   body[data-sidebar="auto"] .rail:not(.open) { transform: translateY(100%); }
-  body[data-sidebar="auto"] .rail.open ~ .rail-summon {
+  body[data-sidebar="auto"] .rail.open ~ .rail-summon,
+  body[data-sidebar="auto"] .rail-summon.is-obscured {
     opacity: 0;
     pointer-events: none;
   }

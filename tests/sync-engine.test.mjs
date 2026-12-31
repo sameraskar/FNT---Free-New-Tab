@@ -1744,3 +1744,36 @@ test('reordering dials, folders, or to-dos does not bump updatedAt on shifted si
   reorderTodo(doc, 't2', 't1');
   assert.equal(doc.todos.find((t) => t.id === 't1').updatedAt, 1000, 'shifted todo updatedAt stays untouched');
 });
+
+test('mergeAncestorHashes interleaves lists so remote branch ancestors survive, and KDF upper cap is enforced', async () => {
+  const { mergeAncestorHashes } = await import('../.test-build/sync/engine.js');
+  const local = Array.from({ length: 64 }, (_, i) => `l${String(i).padStart(2, '0')}${'a'.repeat(16)}`);
+  const remote = Array.from({ length: 8 }, (_, i) => `r${String(i).padStart(2, '0')}${'b'.repeat(16)}`);
+  const merged = mergeAncestorHashes(local, remote);
+  assert.equal(merged.length, 64);
+  assert.ok(merged.includes(remote[0]), 'newest remote ancestor must survive even when local already has 64 entries');
+
+  const key = await getKeyMaterial();
+  await assert.rejects(
+    () => encryptSyncPayload('{}', { ...key, iterations: 99_999_999 }, { generation: 1, deviceId: 'dev-a' }),
+    /at most/i,
+  );
+});
+
+test('1.2.0 base lacking iconShadow does not raise a false conflict when local iconShadow is default', async () => {
+  const local = createDefaultDoc(false);
+  const remote = createDefaultDoc(false);
+  local.updatedAt = '2026-06-02T00:00:00.000Z';
+  remote.updatedAt = '2026-06-01T00:00:00.000Z';
+  local.settings.iconShadow = true;
+  remote.settings.iconShadow = false;
+  const base = await computeBaseSnapshot(local, 1);
+  delete base.settingsFields.iconShadow;
+  const merged = await mergeDocuments(local, remote, base, { now: Date.parse('2026-06-03T00:00:00.000Z') });
+  assert.equal(
+    merged.report.conflicts.some((c) => c.kind === 'settings' && c.id === 'iconShadow'),
+    false,
+    'untouched default iconShadow against a 1.2.0 base lacking iconShadow must accept remote toggle cleanly without conflict',
+  );
+  assert.equal(merged.doc.settings.iconShadow, false);
+});

@@ -31,7 +31,7 @@ Each web entry (`type: "web"`) supports:
 
 - `name`: dial title (falls back to hostname)
 - `target` or `url`: must be a valid `http://` or `https://` URL
-- `bgImage`: inline `data:image/*` icons under the 32 KB cap are imported directly; `http`/`https` icon URLs are stored as `sourceIconUrl` and downloaded once only if the user leaves the icon-download option ticked
+- `bgImage`: inline `data:image/*` icons under the 32 KB cap are imported directly; `https` icon URLs are stored as `sourceIconUrl` and downloaded once only if the user leaves the icon-download option ticked (plain `http`, private/local addresses, and redirects to them are refused)
 
 Folder entries (`type: "folder"`) with a non-empty `children` array are imported as folders with their child web dials mapped inside. Empty or unstructured folder entries are reported as skipped.
 

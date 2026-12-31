@@ -154,6 +154,34 @@ export function refreshDialTiles(container: HTMLElement, doc: Doc): number {
     node.replaceChildren(dialTile(dial, style), ...(node.querySelector('.dial-label') ? [node.querySelector('.dial-label')!] : []));
     filled += 1;
   }
+  // Also fill any folder preview tiles whose member icons were trimmed in the snapshot.
+  const folderById = new Map(doc.folders.map((f) => [f.id, f]));
+  for (const fNode of container.querySelectorAll<HTMLElement>('.dial-folder[data-folder-id]')) {
+    const folder = folderById.get(fNode.dataset.folderId ?? '');
+    if (!folder) continue;
+    const members = doc.dials
+      .filter((d) => d.folderId === folder.id)
+      .sort((a, b) => a.position - b.position)
+      .slice(0, 4);
+    const hasUploadIcon = members.some((m) => m.iconType === 'upload' && typeof m.iconData === 'string' && m.iconData.length > 0);
+    if (!hasUploadIcon) continue;
+    const miniImgs = fNode.querySelectorAll('.folder-preview img').length;
+    const wantImgs = members.filter((m) => m.iconType === 'upload' && m.iconData).length;
+    if (miniImgs >= wantImgs) continue;
+    const oldTile = fNode.querySelector('.dial-tile');
+    if (!oldTile) continue;
+    const label = fNode.querySelector('.dial-label');
+    const preview = el('div', { class: 'dial-tile' },
+      el('div', { class: 'folder-preview' },
+        ...members.map((m) => {
+          const src = m.iconType === 'upload' && m.iconData ? m.iconData : m.iconThumb;
+          return src
+            ? el('img', { src, alt: '', decoding: 'async' })
+            : el('span', { text: (m.title || '?').charAt(0).toUpperCase(), style: `color:${m.color ?? 'var(--accent)'}` });
+        })));
+    fNode.replaceChildren(preview, ...(label ? [label] : []));
+    filled += 1;
+  }
   return filled;
 }
 
@@ -417,7 +445,10 @@ export function openDialEditor(dial: Dial | null, ctx: GridContext, folderId: st
                 const requestedFolder = folderSelect.value || folderId;
                 created.folderId = requestedFolder && d.folders.some((f) => f.id === requestedFolder) ? requestedFolder : null;
                 if (created.folderId) {
-                  const max = Math.max(-1, ...d.dials.filter((x) => x.folderId === created.folderId).map((x) => x.position));
+                  let max = -1;
+                  for (const x of d.dials) {
+                    if (x.folderId === created.folderId && x.position > max) max = x.position;
+                  }
                   created.position = max + 1;
                 }
               } else {

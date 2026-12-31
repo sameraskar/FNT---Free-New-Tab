@@ -137,6 +137,7 @@ export function showUndoToast(
 
 /** A persistent dialog for a failed storage write. */
 export function showStorageError(err: unknown): void {
+  if (document.querySelector('.dialog[aria-label="Could not save"]')) return;
   const message = err instanceof Error ? err.message : 'An unknown storage error occurred.';
   openDialog({
     title: 'Could not save',
@@ -147,6 +148,7 @@ export function showStorageError(err: unknown): void {
 
 /** A persistent dialog for a save that conflicted with another tab. */
 export function showConflictError(): void {
+  if (document.querySelector('.dialog[aria-label="Your edit was not applied"]')) return;
   openDialog({
     title: 'Your edit was not applied',
     lede: 'This page was showing an older version of your data. It has been updated to match what is saved elsewhere, but your last change conflicted with it and was not applied. Please try it again.',

@@ -1373,12 +1373,33 @@ export async function applyBookmarksToBrowser(
     }
     return false;
   };
+  const browserToSurvivingSynced = new Set<string>();
+  for (const item of merged.items) {
+    const bid = syncedToBrowser.get(item.id);
+    if (bid) browserToSurvivingSynced.add(bid);
+  }
+  const folderHasSurvivingSyncedChild = (id: string): boolean => {
+    const node = liveById.get(id);
+    if (!node?.children) return false;
+    for (const ch of node.children) {
+      if (removedIds.has(ch.id)) continue;
+      if (browserToSurvivingSynced.has(ch.id)) return true;
+      if (ch.type !== 'separator' && folderHasSurvivingSyncedChild(ch.id)) return true;
+    }
+    return false;
+  };
+  const deferredFolderRemovals: string[] = [];
   try {
     for (const rem of candidateRemovals) {
       if (removedIds.has(rem.browserId)) continue;
       if (rem.kind === 'folder' && folderHasUnsyncedBookmark(rem.browserId)) {
         // Keep folder intact when it holds non-http(s) bookmarks (e.g. bookmarklets);
         // its synced http(s) children were already removed individually above.
+        continue;
+      }
+      if (rem.kind === 'folder' && folderHasSurvivingSyncedChild(rem.browserId)) {
+        // Move surviving children out in Steps 2-3 before removing this folder.
+        deferredFolderRemovals.push(rem.browserId);
         continue;
       }
       try {
@@ -1464,7 +1485,22 @@ export async function applyBookmarksToBrowser(
       }
     }
 
-    // Step 4: Enforce exact sibling order within each browser parent.
+    // Step 3b: Remove deferred deleted folders once surviving children moved out.
+    if (deferredFolderRemovals.length > 0) {
+      const postMoveTree = await bookmarksApi.getTree();
+      const postMoveById = indexLiveNodes(postMoveTree);
+      for (const bid of deferredFolderRemovals) {
+        const node = postMoveById.get(bid);
+        if (!node || (node.children && node.children.length > 0)) continue;
+        try {
+          await bookmarksApi.removeTree(bid);
+          removedIds.add(bid);
+        } catch { /* ignore */ }
+      }
+    }
+
+    // Step 4: Enforce exact sibling order within each browser parent while
+    // preserving the positions of unsynced siblings (such as Firefox separators).
     const latestTree = await bookmarksApi.getTree();
     const latestById = indexLiveNodes(latestTree);
     const desiredByBrowserParent = new Map<string, SyncBookmarkItem[]>();
@@ -1492,15 +1528,19 @@ export async function applyBookmarksToBrowser(
       });
       const parentNode = latestById.get(browserParentId);
       const liveOrder = (parentNode?.children ?? []).map((c) => c.id);
-      // Keep non-synced siblings untouched at their relative prefix/suffix; place synced siblings in exact order.
       const desiredIds = desiredItems.map((it) => syncedToBrowser.get(it.id)!).filter(Boolean);
+      const desiredSet = new Set(desiredIds);
+      const existingSlots = liveOrder
+        .map((id, idx) => (desiredSet.has(id) ? idx : -1))
+        .filter((idx) => idx >= 0);
       for (let i = 0; i < desiredIds.length; i += 1) {
         const bid = desiredIds[i];
+        const targetIdx = i < existingSlots.length ? existingSlots[i] : liveOrder.length;
         const currentIdx = liveOrder.indexOf(bid);
-        if (currentIdx === i) continue;
-        await bookmarksApi.move(bid, { parentId: browserParentId, index: i });
+        if (currentIdx === targetIdx) continue;
+        await bookmarksApi.move(bid, { parentId: browserParentId, index: targetIdx });
         if (currentIdx >= 0) liveOrder.splice(currentIdx, 1);
-        liveOrder.splice(i, 0, bid);
+        liveOrder.splice(targetIdx, 0, bid);
       }
     }
   } catch (err) {

@@ -233,7 +233,7 @@ test('a thumbnail that failed once is skipped on later boots until its icon chan
   doc.dials[1].iconThumb = data('later-thumb');
   assert.deepEqual(nextThumbSkips(new Set([failedKey]), doc.dials, []), [], 'a skip key is dropped once the dial has a thumbnail');
   doc.dials[1].iconThumb = undefined;
-  doc.dials[1].iconData = data('new-icon');
+  doc.dials[1].iconData = data('new-icon-payload');
   assert.notEqual(thumbSkipKey(doc.dials[1]), failedKey, 'a different icon data yields a different skip key');
   const retried = await missingThumbs(doc.dials, async () => data('fresh-thumb'), new Set([failedKey]));
   assert.ok(retried.thumbs.has(failedId), 'the changed icon is retried despite the old skip key');

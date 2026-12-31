@@ -620,3 +620,42 @@ test('downloadIcon rejects trailing-dot local hosts, IPv4-mapped IPv6, NAT64, mu
   }
   assert.equal(fetchCalls, 0, 'blocked SSRF targets must never be fetched');
 });
+
+test('validateTemplate rejects URL credentials, validateDoc clamps extreme future timestamps and deduplicates tombstones, and legacy replace records tombstones', async () => {
+  const { validateTemplate } = await import('../.test-build/data/engines.js');
+  const { validateDoc } = await import('../.test-build/data/doc.js');
+  const { applyLegacyImport } = await import('../.test-build/data/legacy.js');
+  const { createDefaultDoc } = await import('../.test-build/data/defaults.js');
+  const { applyThumbs } = await import('../.test-build/data/icon-thumb.js');
+
+  assert.equal(validateTemplate('https://user:pass@search.example/?q=%s'), false, 'template with credentials rejected');
+
+  const doc = createDefaultDoc();
+  doc.dials[0].updatedAt = 1e300;
+  doc.tombstones = [
+    { id: 'dup-t', kind: 'dial', deletedAt: 1000 },
+    { id: 'dup-t', kind: 'dial', deletedAt: 5000 },
+  ];
+  const checked = validateDoc(doc);
+  assert.equal(checked.ok, true);
+  assert.ok(checked.doc.dials[0].updatedAt < Date.now() + 86_400_000 * 365 * 51, 'extreme future timestamp clamped');
+  assert.equal(checked.doc.tombstones.filter((t) => t.id === 'dup-t').length, 1, 'duplicate tombstones deduplicated');
+  assert.equal(checked.doc.tombstones[0].deletedAt, 5000, 'newest duplicate tombstone kept');
+
+  const tDoc = createDefaultDoc();
+  tDoc.dials[0].iconData = 'data:image/png;base64,SHORT';
+  const attached = applyThumbs(tDoc, new Map([[tDoc.dials[0].id, 'data:image/png;base64,MUCH_LONGER_THUMBNAIL']]));
+  assert.equal(attached, false, 'thumbnail larger than iconData must never be attached');
+
+  const base = createDefaultDoc();
+  const replaced = applyLegacyImport(
+    { dials: [], folders: [], todos: [], notes: [], weatherCities: [], settingsPatch: {}, settingsApplied: [], skipped: [], pages: 0 },
+    base,
+    'replace',
+  );
+  assert.equal(
+    replaced.doc.tombstones.filter((t) => t.kind === 'dial').length,
+    base.dials.length,
+    'legacy replace records tombstones for removed dials',
+  );
+});

@@ -32,14 +32,21 @@ export function mergeAncestorHashes(
 ): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const list of lists) {
-    if (!list) continue;
-    for (const h of list) {
+  const active = lists.filter((l): l is ReadonlyArray<string | null | undefined> => Boolean(l && l.length > 0));
+  let idx = 0;
+  let progressed = true;
+  while (progressed && out.length < SYNC_MAX_ANCESTOR_HASHES) {
+    progressed = false;
+    for (const list of active) {
+      if (idx >= list.length) continue;
+      progressed = true;
+      const h = list[idx];
       if (typeof h !== 'string' || !h || seen.has(h)) continue;
       seen.add(h);
       out.push(h);
       if (out.length >= SYNC_MAX_ANCESTOR_HASHES) return out;
     }
+    idx += 1;
   }
   return out;
 }

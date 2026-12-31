@@ -512,7 +512,7 @@ test('storage.onChanged refreshes cachedSyncEnabled immediately', async () => {
 });
 
 test('contended navigator.locks and thrown callback always reset running so later sync succeeds', async () => {
-  const key = await deriveMasterKey('m2-weblock-reset-passphrase!');
+  const key = await deriveMasterKey('weblock-reset-passphrase-key!');
   const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   let lockBusy = true;
   Object.defineProperty(globalThis, 'navigator', {
@@ -586,7 +586,7 @@ test('contended navigator.locks and thrown callback always reset running so late
 });
 
 test('WebDAV mirror clears stale lastEtag when PUT returns 204 No Content with no ETag header', async () => {
-  const key = await deriveMasterKey('m5-204-no-etag-passphrase!');
+  const key = await deriveMasterKey('no-etag-204-passphrase-key!');
   let fileContent = '';
   const handle = {
     name: 'sync.json',
@@ -859,6 +859,62 @@ test('outbound sync persists uploaded generation even when post-write bookmark m
   const first = await coord.runWebDavSync(key);
   assert.equal(first.ok, false);
   assert.equal(state.lastGeneration, 1, 'uploaded generation 1 must be recorded even when saveBookmarksMap fails after PUT');
-  assert.ok(state.lastEnvelopeHash, 'lastEnvelopeHash must be recorded after successful PUT');
+  assert.equal(state.lastEnvelopeHash != null, true, 'lastEnvelopeHash must be recorded after successful PUT');
   assert.equal(state.bookmarksInitialized, false, 'bookmarksInitialized stays false until map persists');
+});
+
+test('webdavGet stops reading oversized streamed bodies at 16 MB and mirrorToFile refuses non-envelope or read-errored files', async () => {
+  const { webdavGet } = await import('../.test-build/sync/webdav.js');
+  const { SYNC_MAX_ENVELOPE_BYTES } = await import('../.test-build/sync/types.js');
+
+  let chunksSent = 0;
+  let cancelled = false;
+  const stream = new ReadableStream({
+    pull(controller) {
+      chunksSent += 1;
+      controller.enqueue(new Uint8Array(1024 * 1024));
+      if (chunksSent > 32) controller.close();
+    },
+    cancel() { cancelled = true; },
+  });
+  const got = await webdavGet(
+    { url: 'https://dav.example.com/big.json', username: 'u', appPassword: 'p' },
+    async () => new Response(stream, { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  );
+  assert.equal(got.ok, false);
+  assert.equal(got.code, 'oversized');
+  assert.equal(cancelled, true, 'oversized stream must be cancelled instead of buffering full body');
+  assert.ok(chunksSent <= Math.ceil(SYNC_MAX_ENVELOPE_BYTES / (1024 * 1024)) + 2, `stream read stopped early (${chunksSent} MB)`);
+
+  // mirrorToFile refuses to clobber a non-envelope file or a file whose read failed.
+  const key = await deriveMasterKey('mirror-refuses-bad-target-key!');
+  let doc = createDefaultDoc(false);
+  let state = { ...createEmptySyncState(), webdavEnabled: true, fileEnabled: true, primaryRoute: 'webdav' };
+  let writes = 0;
+  let davBody = '';
+  const badHandle = {
+    name: 'notes.json',
+    async queryPermission() { return 'granted'; },
+    async requestPermission() { return 'granted'; },
+    async getFile() { return new File(['{"formatVersion":2,"other":true}'], 'notes.json', { type: 'application/json' }); },
+    async createWritable() { return { async write() {}, async close() { writes += 1; } }; },
+  };
+  const coordBad = createSyncCoordinator({
+    getDoc: () => doc,
+    replaceDoc: async (next) => { doc = next; return true; },
+    getHandle: async () => badHandle,
+    loadState: async () => state,
+    saveState: async (next) => { state = next; },
+    getKeyMaterial: async () => key,
+    getWebDavConfig: async () => ({ url: 'https://dav.example.com/s.json', username: 'u', appPassword: 'p' }),
+    fetchImpl: async (_u, init = {}) => {
+      if ((init.method ?? 'GET') === 'GET') return davBody ? new Response(davBody, { status: 200 }) : new Response('', { status: 404 });
+      davBody = String(init.body ?? '');
+      return new Response(null, { status: 204 });
+    },
+  });
+  const resBad = await coordBad.runSyncNow(key, { forceMirror: true });
+  assert.equal(resBad.ok, true);
+  assert.equal(writes, 0, 'mirrorToFile must not overwrite a non-envelope file');
+  assert.match(state.status.backupState ?? '', /failed/i);
 });

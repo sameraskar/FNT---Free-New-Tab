@@ -200,7 +200,7 @@ export async function webdavGet(
   if (!isValidWebDavUrl(cfg.url)) {
     return { ok: false, code: 'url', error: 'WebDAV URL must use https:// (plain http:// is allowed only for localhost).' };
   }
-  let result: { res: Response; body: string };
+  let result: { res: Response; body: string | null };
   try {
     result = await fetchWithTimeout(
       fetchImpl,
@@ -216,7 +216,43 @@ export async function webdavGet(
       },
       async (res) => {
         if (res.status === 404 || !res.ok) return '';
-        return res.text();
+        const lenHeader = res.headers.get('content-length') ?? res.headers.get('Content-Length');
+        const declaredLen = lenHeader ? Number.parseInt(lenHeader, 10) : NaN;
+        if (Number.isFinite(declaredLen) && declaredLen > SYNC_MAX_ENVELOPE_BYTES) {
+          await res.body?.cancel().catch(() => undefined);
+          return null;
+        }
+        if (res.body && typeof res.body.getReader === 'function') {
+          const reader = res.body.getReader();
+          const chunks: Uint8Array[] = [];
+          let total = 0;
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value && value.byteLength > 0) {
+                total += value.byteLength;
+                if (total > SYNC_MAX_ENVELOPE_BYTES) {
+                  await reader.cancel().catch(() => undefined);
+                  return null;
+                }
+                chunks.push(value);
+              }
+            }
+          } finally {
+            reader.releaseLock();
+          }
+          const merged = new Uint8Array(total);
+          let offset = 0;
+          for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+          }
+          return new TextDecoder().decode(merged);
+        }
+        const rawText = await res.text();
+        if (new TextEncoder().encode(rawText).byteLength > SYNC_MAX_ENVELOPE_BYTES) return null;
+        return rawText;
       },
       timeoutMs,
     );
@@ -233,7 +269,7 @@ export async function webdavGet(
     const mapped = mapHttpError(res.status, 'read');
     return { ok: false, code: mapped.code, status: res.status, error: mapped.error };
   }
-  if (new TextEncoder().encode(text).byteLength > SYNC_MAX_ENVELOPE_BYTES) {
+  if (text === null || new TextEncoder().encode(text).byteLength > SYNC_MAX_ENVELOPE_BYTES) {
     return { ok: false, code: 'oversized', error: 'Remote WebDAV sync file exceeds the 16 MB safety limit.' };
   }
   return {

@@ -116,7 +116,7 @@ export async function readPreservedDocument(adapter: StorageAdapter): Promise<Re
 export async function recoveryFileText(raw: unknown): Promise<string> {
   const migrated = migrateRawDoc(raw);
   const candidate = migrated.ok ? migrated.doc : raw;
-  const checked = validateDoc(candidate);
+  const checked = validateDoc(candidate, { enforceIconCap: true });
   const counts = checked.sanitized ?? EMPTY_SANITIZE_COUNTS;
   if (checked.ok && checked.doc && sanitizeCountTotal(counts) === 0) {
     const { exportDoc } = await import('./backup');
