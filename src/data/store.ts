@@ -150,6 +150,18 @@ function nextWriteNonce(): string {
 }
 
 /**
+ * True when storage holds a distinct peer document written after an external
+ * clear: either at or above the in-flight revision, or carrying a new write
+ * nonce distinct from both the in-flight write and the pre-save baseline (a
+ * peer that recreated the document at revision 1 after clearing).
+ */
+function isPostClearPeerDoc(post: Doc | null, inFlight: Doc, before: Doc): post is Doc {
+  if (!post || post.writeNonce === inFlight.writeNonce) return false;
+  if (post.revision >= inFlight.revision) return true;
+  return Boolean(post.writeNonce) && post.writeNonce !== before.writeNonce;
+}
+
+/**
  * True when every change between `before` and `after` is present in `actual`:
  * a third tab that built on top of this write carries the change forward, so
  * the write is not lost even though the stored revision moved past it. Never
@@ -759,7 +771,7 @@ export class DocStore {
             await this.adapter.clear();
           }
         } catch { /* ignore */ }
-        if (post && post.writeNonce !== working.writeNonce && post.revision >= working.revision) {
+        if (isPostClearPeerDoc(post, working, beforeApply)) {
           this.doc = structuredClone(post);
           this.persisted();
           this.listeners.forEach((l) => l(this.doc));
@@ -782,7 +794,7 @@ export class DocStore {
         if (this.externalClearDuringSave) {
           if (readBack && readBack.writeNonce && readBack.writeNonce === working.writeNonce) {
             try { await this.adapter.clear(); } catch { /* ignore */ }
-          } else if (readBack && readBack.revision >= working.revision) {
+          } else if (isPostClearPeerDoc(readBack, working, beforeApply)) {
             this.doc = structuredClone(readBack);
             this.persisted();
             this.listeners.forEach((l) => l(this.doc));
@@ -942,7 +954,7 @@ export class DocStore {
             await this.adapter.clear();
           }
         } catch { /* ignore */ }
-        if (post && post.writeNonce !== next.writeNonce && post.revision >= next.revision) {
+        if (isPostClearPeerDoc(post, next, beforeReplace)) {
           this.doc = structuredClone(post);
           this.persisted();
           this.listeners.forEach((l) => l(this.doc));
@@ -967,7 +979,7 @@ export class DocStore {
         if (this.externalClearDuringSave) {
           if (readBack && readBack.writeNonce && readBack.writeNonce === next.writeNonce) {
             try { await this.adapter.clear(); } catch { /* ignore */ }
-          } else if (readBack && readBack.revision >= next.revision) {
+          } else if (isPostClearPeerDoc(readBack, next, beforeReplace)) {
             this.doc = structuredClone(readBack);
             this.persisted();
             this.listeners.forEach((l) => l(this.doc));

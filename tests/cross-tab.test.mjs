@@ -496,3 +496,145 @@ test('external clear during post-write readBack window resets state, notifies cl
     assert.equal(stored.dials.some((d) => d.title === 'BeforeClear'), false, `${mode}: follow-up save does not resurrect cleared dials`);
   }
 });
+
+test('external clear during readBack echoing in-flight writeNonce calls adapter.clear() in save and replace', async () => {
+  for (const mode of ['save', 'replace']) {
+    let stored = createDefaultDoc();
+    addDial(stored, 'https://before.example/', 'Before');
+    let listener = null;
+    let lastAction = null;
+    let clearCount = 0;
+    let writtenSnap = null;
+    let armed = true;
+
+    const adapter = {
+      async get() {
+        if (writtenSnap) {
+          const snap = structuredClone(writtenSnap);
+          writtenSnap = null;
+          stored = null;
+          listener?.(null);
+          return snap;
+        }
+        return stored ? structuredClone(stored) : null;
+      },
+      async set(doc) {
+        stored = structuredClone(doc);
+        if (armed) {
+          armed = false;
+          writtenSnap = structuredClone(doc);
+        }
+      },
+      async clear() {
+        clearCount += 1;
+        stored = null;
+      },
+      async getBlob() { return null; },
+      async putBlob() {},
+      async deleteBlob() {},
+      onExternalChange(cb) {
+        listener = cb;
+        return () => { listener = null; };
+      },
+    };
+
+    const store = new DocStore(adapter, structuredClone(stored), undefined, (_d, action) => { lastAction = action; });
+    store.listenForExternalChanges();
+
+    if (mode === 'save') {
+      await assert.rejects(
+        () => store.save((d) => { addDial(d, 'https://in-flight.example/', 'InFlight'); }),
+        (err) => err instanceof SaveConflictError,
+      );
+    } else {
+      const replacement = createDefaultDoc(false);
+      addDial(replacement, 'https://in-flight.example/', 'InFlight');
+      await assert.rejects(
+        () => store.replace(replacement),
+        (err) => err instanceof SaveConflictError,
+      );
+    }
+
+    assert.equal(clearCount, 1, `${mode}: matching in-flight writeNonce readBack triggers adapter.clear()`);
+    assert.equal(stored, null, `${mode}: cleared storage stays null`);
+    assert.equal(lastAction, 'cleared', `${mode}: notifies cleared`);
+    assert.equal(store.get().dials.some((d) => d.title === 'InFlight'), false, `${mode}: in-flight write is not kept in memory`);
+    assert.equal(store.get().dials.some((d) => d.title === 'Before'), false, `${mode}: pre-clear doc is not kept in memory`);
+  }
+});
+
+test('lower-revision peer doc recreated after an external clear is adopted instead of discarded', async () => {
+  for (const mode of ['save', 'replace']) {
+    for (const window of ['set', 'readBack']) {
+      let stored = createDefaultDoc();
+      stored.revision = 5;
+      stored.writeNonce = 'before-nonce';
+      let listener = null;
+      let lastAction = null;
+      let fireInGet = false;
+      let armed = true;
+
+      const makeFreshPeer = () => {
+        const fresh = createDefaultDoc(false);
+        fresh.revision = 1;
+        fresh.writeNonce = `peer-fresh-${mode}-${window}`;
+        addDial(fresh, 'https://peer-fresh.example/', 'PeerFresh');
+        return fresh;
+      };
+
+      const adapter = {
+        async get() {
+          if (fireInGet) {
+            fireInGet = false;
+            listener?.(null);
+            const fresh = makeFreshPeer();
+            stored = structuredClone(fresh);
+            return fresh;
+          }
+          return stored ? structuredClone(stored) : null;
+        },
+        async set(next) {
+          stored = structuredClone(next);
+          if (armed) {
+            armed = false;
+            if (window === 'set') {
+              listener?.(null);
+              stored = makeFreshPeer();
+            } else {
+              fireInGet = true;
+            }
+          }
+        },
+        async clear() { stored = null; },
+        async getBlob() { return null; },
+        async putBlob() {},
+        async deleteBlob() {},
+        onExternalChange(cb) {
+          listener = cb;
+          return () => { listener = null; };
+        },
+      };
+
+      const store = new DocStore(adapter, structuredClone(stored), undefined, (_d, action) => { lastAction = action; });
+      store.listenForExternalChanges();
+
+      if (mode === 'save') {
+        await assert.rejects(
+          () => store.save((d) => { addDial(d, 'https://local.example/', 'Local'); }),
+          (err) => err instanceof SaveConflictError,
+        );
+      } else {
+        const replacement = createDefaultDoc(false);
+        addDial(replacement, 'https://local.example/', 'Local');
+        await assert.rejects(
+          () => store.replace(replacement),
+          (err) => err instanceof SaveConflictError,
+        );
+      }
+
+      assert.equal(lastAction, 'conflict', `${mode}/${window}: reports conflict when peer recreated doc after clear`);
+      assert.equal(store.get().dials.some((d) => d.title === 'PeerFresh'), true, `${mode}/${window}: adopts peer fresh lower-revision doc`);
+      assert.equal(store.get().dials.some((d) => d.title === 'Local'), false, `${mode}/${window}: rejects in-flight local write`);
+    }
+  }
+});
