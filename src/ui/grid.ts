@@ -51,14 +51,11 @@ function buildLetterGlow(letter: string): HTMLElement {
   return glow;
 }
 
-function renderLetter(tile: HTMLElement, dial: Dial, mode: DialStyle, withGlow = true): void {
+function renderLetter(tile: HTMLElement, dial: Dial, _mode: DialStyle, withGlow = true): void {
   const ch = (dial.title || '?').trim().charAt(0).toUpperCase();
   tile.replaceChildren();
   tile.classList.add('tile-letter');
   tile.style.setProperty('--tile-color', dial.color ?? '#4F8DF7');
-  if (mode === 'boxed') {
-    tile.style.background = `linear-gradient(155deg, ${dial.color ?? '#4F8DF7'}33, ${dial.color ?? '#4F8DF7'}14)`;
-  }
   const letterEl = el('span', {
     class: 'letter',
     text: ch,

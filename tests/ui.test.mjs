@@ -2526,7 +2526,7 @@ test('boot retry clears hideTimer, removes stale onboarding bar when completed, 
   assert.equal(isLightWallpaper(darkImageWp), false, 'dark uploaded image wallpaper reports dark tone from avgColor');
 
   // Verify dark-on-light-wallpaper contrast rules, settings recordTombstone, bootGeneration guard, onboarding removal, and Open-Meteo docs wording.
-  assert.match(css, /body\[data-wallpaper-tone="light"\]\s*\.rail-summon\s*\{[^}]*opacity\s*:\s*0\.9/, 'dark-on-light-wallpaper rail-summon raises opacity');
+  assert.match(css, /body\[data-wallpaper-tone="light"\]\s*\.rail-summon:not\(\.is-obscured\):not\(:hover\):not\(:focus-visible\)\s*\{[^}]*opacity\s*:\s*0\.9/, 'dark-on-light-wallpaper rail-summon raises opacity when not obscured');
   assert.match(css, /body\[data-wallpaper-tone="light"\]\s*\.dial-folder\s+\.dial-tile/, 'dark-on-light-wallpaper folder tile has dark backing scrim');
   assert.match(css, /body\[data-wallpaper-tone="light"\]\s*\.empty-state/, 'dark-on-light-wallpaper empty state has dark backing scrim');
 

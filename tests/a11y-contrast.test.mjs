@@ -381,6 +381,8 @@ test('dark-on-light wallpaper rules never override obscured, boxed, page-dot, or
   const boxedTileHoverBg = resolveProp(1280, 'background', matchBoxedTile(true));
   assert.match(boxedTileBg ?? '', /rgba\(18,\s*20,\s*23,\s*0\.94\)/, 'R-02 boxed dark-on-light .dial-tile carries dark backing');
   assert.match(boxedTileHoverBg ?? '', /rgba\(18,\s*20,\s*23,\s*0\.94\)/, 'R-02 boxed dark-on-light .dial-tile keeps dark backing on hover');
+  const gridSource = readFileSync(new URL('../src/ui/grid.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(gridSource, /tile\.style\.background\s*=/, 'R-02 boxed letter tiles must not use inline background that overrides wallpaper-tone CSS');
 
   // Verify letter glyph contrast >= 4.5:1 on boxed tile backing at dim 0 and dim 28 on all 3 light wallpapers.
   const defaults = readFileSync(new URL('../src/data/defaults.ts', import.meta.url), 'utf8');

@@ -354,6 +354,13 @@ main { flex: 1; }
   background: color-mix(in srgb, var(--tile-color, #38a8b8) 24%, transparent);
   border: 1px solid color-mix(in srgb, var(--tile-color, #38a8b8) 42%, transparent);
 }
+.grid[data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add) .dial-tile.tile-letter {
+  background: linear-gradient(
+    155deg,
+    color-mix(in srgb, var(--tile-color, #4F8DF7) 20%, transparent),
+    color-mix(in srgb, var(--tile-color, #4F8DF7) 8%, transparent)
+  );
+}
 .grid[data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add) .dial-tile {
   background: rgba(255, 255, 255, 0.07);
   border: 1px solid var(--line);
