@@ -474,7 +474,13 @@ main { flex: 1; }
   border-color: rgba(242, 244, 246, 0.28);
   color: #f2f4f6;
 }
-:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .rail-summon {
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .topbar .icon-btn:hover,
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .rail-summon:hover,
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .rail-summon:focus-visible {
+  background: rgba(18, 20, 23, 0.84);
+  border-color: rgba(242, 244, 246, 0.44);
+}
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .rail-summon:not(.is-obscured):not(:hover):not(:focus-visible) {
   opacity: 0.9;
 }
 :root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial-add .dial-tile {
@@ -482,12 +488,21 @@ main { flex: 1; }
   border-color: rgba(242, 244, 246, 0.5);
   color: #f2f4f6;
 }
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial-add:hover .dial-tile {
+  background: rgba(18, 20, 23, 0.72);
+  border-color: var(--accent);
+  color: #f2f4f6;
+}
 :root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial-folder .dial-tile {
   background: rgba(18, 20, 23, 0.64);
   border-color: rgba(242, 244, 246, 0.28);
 }
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .grid[data-hover-glow="on"] .dial-folder:hover .dial-tile,
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .grid[data-hover-glow="on"] .dial-folder:focus-visible .dial-tile {
+  border-color: color-mix(in srgb, var(--glow-color, #38a8b8) 55%, transparent);
+}
 :root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial-folder .mini {
-  background: rgba(242, 244, 246, 0.16);
+  background: rgba(18, 20, 23, 0.55);
   color: #f2f4f6;
 }
 :root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .empty-state {
@@ -495,16 +510,22 @@ main { flex: 1; }
   border-color: rgba(242, 244, 246, 0.28);
   color: #f2f4f6;
 }
-:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial:not(.dial-folder):not(.dial-add) .dial-tile > .letter {
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .grid:not([data-dial-style="boxed"]) .dial:not(.dial-folder):not(.dial-add) .dial-tile > .letter {
   background: rgba(18, 20, 23, 0.94);
   border-color: rgba(242, 244, 246, 0.34);
 }
-:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial-folder .mini {
-  background: rgba(18, 20, 23, 0.55);
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .grid[data-dial-style="boxed"] .dial:not(.dial-folder):not(.dial-add) .dial-tile {
+  background: rgba(18, 20, 23, 0.94);
+  border-color: rgba(242, 244, 246, 0.34);
 }
-
-:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .page-dot::before {
-  background: rgba(242, 244, 246, 0.72);
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .page-dot:not(.is-active):not(:hover)::before {
+  background: rgba(242, 244, 246, 0.56);
+}
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .page-dot:hover:not(.is-active)::before {
+  background: rgba(242, 244, 246, 0.82);
+}
+:root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .page-dot.is-active::before {
+  background: var(--fg);
 }
 .dial-folder .folder-preview.is-empty {
   grid-template-columns: 1fr;

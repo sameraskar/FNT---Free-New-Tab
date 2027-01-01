@@ -227,18 +227,244 @@ test('Light theme regression guard fails if light chrome foreground returns to a
   assert.doesNotMatch(withoutPrimary, /(^|[;{\s])color:\s*(#f[0-9a-f]{2,5}|rgba\(\s*242\s*,\s*244\s*,\s*246)/im);
 });
 
+test('dark-on-light wallpaper rules never override obscured, boxed, page-dot, or sibling hover states', async () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+
+  // Strip CSS comments and collect rules with active media context.
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [];
+  let i = 0;
+  let order = 0;
+  const parseBlock = (end, media) => {
+    while (i < end) {
+      while (i < end && /\s/.test(stripped[i])) i += 1;
+      if (i >= end) break;
+      const braceOpen = stripped.indexOf('{', i);
+      if (braceOpen < 0 || braceOpen >= end) break;
+      const prelude = stripped.slice(i, braceOpen).trim();
+      let depth = 1;
+      let j = braceOpen + 1;
+      while (j < end && depth > 0) {
+        if (stripped[j] === '{') depth += 1;
+        else if (stripped[j] === '}') depth -= 1;
+        j += 1;
+      }
+      const body = stripped.slice(braceOpen + 1, j - 1);
+      if (prelude.startsWith('@media')) {
+        const innerStart = i;
+        i = braceOpen + 1;
+        parseBlock(j - 1, prelude);
+        void innerStart;
+      } else if (!prelude.startsWith('@')) {
+        const decls = {};
+        for (const part of body.split(';')) {
+          const colon = part.indexOf(':');
+          if (colon < 0) continue;
+          const prop = part.slice(0, colon).trim().toLowerCase();
+          const val = part.slice(colon + 1).trim();
+          if (prop && val) decls[prop] = val;
+        }
+        for (const sel of prelude.split(',')) {
+          const trimmed = sel.trim();
+          if (trimmed) rules.push({ sel: trimmed, media, decls, order: order++ });
+        }
+      }
+      i = j;
+    }
+  };
+  parseBlock(stripped.length, '');
+
+  const mediaMatches = (media, width) => {
+    if (!media) return true;
+    const minM = media.match(/min-width:\s*(\d+)px/);
+    const maxM = media.match(/max-width:\s*(\d+)px/);
+    if (minM && width < Number(minM[1])) return false;
+    if (maxM && width > Number(maxM[1])) return false;
+    return true;
+  };
+
+  // Compute CSS specificity (id, class/attr/pseudo-class, type/pseudo-element),
+  // accounting for :not(...) carrying the specificity of its inner argument.
+  const specificity = (selector) => {
+    let a = 0;
+    let b = 0;
+    let c = 0;
+    const s = selector.replace(/:not\(([^()]*)\)/g, (_, inner) => {
+      const [ia, ib, ic] = specificity(inner);
+      a += ia;
+      b += ib;
+      c += ic;
+      return '';
+    });
+    const noPseudoEl = s.replace(/::[a-z-]+/gi, () => { c += 1; return ''; });
+    const noId = noPseudoEl.replace(/#[a-z0-9_-]+/gi, () => { a += 1; return ''; });
+    const noAttr = noId.replace(/\[[^\]]+\]/g, () => { b += 1; return ''; });
+    const noClass = noAttr.replace(/\.[a-z0-9_-]+/gi, () => { b += 1; return ''; });
+    const noPseudoCls = noClass.replace(/:[a-z-]+(?:\([^)]*\))?/gi, () => { b += 1; return ''; });
+    for (const token of noPseudoCls.split(/[\s>+~]+/)) {
+      if (token && /^[a-z][a-z0-9_-]*$/i.test(token)) c += 1;
+    }
+    return [a, b, c];
+  };
+  const cmpSpec = (x, y) => (x[0] - y[0]) || (x[1] - y[1]) || (x[2] - y[2]);
+
+  // Evaluate cascaded value for a selector list representing an element state.
+  // `stateMatch(ruleSel)` returns true if the rule applies to the described state.
+  const resolveProp = (width, prop, stateMatch) => {
+    let best = null;
+    for (const r of rules) {
+      if (!mediaMatches(r.media, width)) continue;
+      if (!(prop in r.decls)) continue;
+      if (!stateMatch(r.sel)) continue;
+      const spec = specificity(r.sel);
+      if (!best || cmpSpec(spec, best.spec) > 0 || (cmpSpec(spec, best.spec) === 0 && r.order > best.order)) {
+        best = { val: r.decls[prop], spec, sel: r.sel };
+      }
+    }
+    return best?.val ?? null;
+  };
+
+  // Helper matching dark-theme on light-wallpaper context cleanly.
+  const isDarkOnLightBase = (sel) => {
+    if (sel.includes(':root[data-theme="light"]')) return false;
+    return true;
+  };
+
+  // R-01: .rail-summon.is-obscured on dark-on-light, desktop (1280) and mobile (390), open & closed & focus-visible.
+  const stripNot = (sel) => sel.replace(/:not\([^)]*\)/g, '');
+  const matchSummon = ({ obscured, open, hovered, focused }) => (sel) => {
+    if (!isDarkOnLightBase(sel)) return false;
+    if (!sel.includes('.rail-summon')) return false;
+    if (sel.includes('body[data-sidebar="hidden"]')) return false;
+    if (sel.includes('.rail.open ~ .rail-summon') && !open) return false;
+    const bare = stripNot(sel);
+    if (bare.includes('.is-obscured') && !obscured) return false;
+    if (sel.includes(':not(.is-obscured)') && obscured) return false;
+    if (bare.includes(':hover') && !hovered) return false;
+    if (sel.includes(':not(:hover)') && hovered) return false;
+    if (bare.includes(':focus-visible') && !focused) return false;
+    if (sel.includes(':not(:focus-visible)') && focused) return false;
+    if (sel.includes('svg')) return false;
+    return true;
+  };
+
+  // Desktop 1280: open & obscured (blurred) must hide; focus-visible must reveal; closed must stay visible (0.9).
+  assert.equal(resolveProp(1280, 'opacity', matchSummon({ obscured: true, open: true, hovered: false, focused: false })), '0', 'R-01 desktop dark-on-light open rail obscures summon opacity');
+  assert.equal(resolveProp(1280, 'pointer-events', matchSummon({ obscured: true, open: true, hovered: false, focused: false })), 'none', 'R-01 desktop dark-on-light open rail disables summon pointer-events');
+  assert.equal(resolveProp(1280, 'opacity', matchSummon({ obscured: true, open: true, hovered: false, focused: true })), '1', 'R-01 desktop dark-on-light focused summon reveals opacity 1');
+  assert.equal(resolveProp(1280, 'pointer-events', matchSummon({ obscured: true, open: true, hovered: false, focused: true })), 'auto', 'R-01 desktop dark-on-light focused summon restores pointer-events');
+  assert.equal(resolveProp(1280, 'opacity', matchSummon({ obscured: false, open: false, hovered: false, focused: false })), '0.9', 'R-01 desktop dark-on-light closed rail keeps summon opacity 0.9');
+  // Mobile 390: open & obscured must hide; closed must stay visible (0.9).
+  assert.equal(resolveProp(390, 'opacity', matchSummon({ obscured: true, open: true, hovered: false, focused: false })), '0', 'R-01 mobile dark-on-light open rail obscures summon opacity');
+  assert.equal(resolveProp(390, 'pointer-events', matchSummon({ obscured: true, open: true, hovered: false, focused: false })), 'none', 'R-01 mobile dark-on-light open rail disables summon pointer-events');
+  assert.equal(resolveProp(390, 'opacity', matchSummon({ obscured: false, open: false, hovered: false, focused: false })), '0.9', 'R-01 mobile dark-on-light closed rail keeps summon opacity 0.9');
+
+  // R-02: Boxed dial style on dark-on-light keeps full tile backing and transparent .letter.
+  const matchBoxedLetter = (sel) => {
+    if (!isDarkOnLightBase(sel)) return false;
+    if (!sel.includes('.letter')) return false;
+    if (sel.includes(':not([data-dial-style="boxed"])')) return false;
+    return true;
+  };
+  const matchBoxedTile = (hovered) => (sel) => {
+    if (!isDarkOnLightBase(sel)) return false;
+    const bare = stripNot(sel);
+    if (!bare.includes('.dial-tile')) return false;
+    if (bare.includes('.letter') || bare.includes('img') || bare.includes('.dial-add') || bare.includes('.dial-folder') || bare.includes('.dial-skeleton')) return false;
+    if (sel.includes(':not([data-dial-style="boxed"])')) return false;
+    if (bare.includes(':hover') && !hovered) return false;
+    if (bare.includes(':focus-visible')) return false;
+    return true;
+  };
+  assert.equal(resolveProp(1280, 'background', matchBoxedLetter), 'none', 'R-02 boxed dark-on-light .letter stays transparent (no black capsule)');
+  const boxedTileBg = resolveProp(1280, 'background', matchBoxedTile(false));
+  const boxedTileHoverBg = resolveProp(1280, 'background', matchBoxedTile(true));
+  assert.match(boxedTileBg ?? '', /rgba\(18,\s*20,\s*23,\s*0\.94\)/, 'R-02 boxed dark-on-light .dial-tile carries dark backing');
+  assert.match(boxedTileHoverBg ?? '', /rgba\(18,\s*20,\s*23,\s*0\.94\)/, 'R-02 boxed dark-on-light .dial-tile keeps dark backing on hover');
+
+  // Verify letter glyph contrast >= 4.5:1 on boxed tile backing at dim 0 and dim 28 on all 3 light wallpapers.
+  const defaults = readFileSync(new URL('../src/data/defaults.ts', import.meta.url), 'utf8');
+  const letterColors = defaults.match(/const LETTER_COLORS = \[([^\]]+)\]/)?.[1]
+    .split(',').map((value) => parseCssColor(value.trim().replaceAll("'", '')));
+  const wallpapers = [
+    ['warm paper', parseCssColor('#f3f1ec')],
+    ['cool mist', parseCssColor('#eaf0f6')],
+    ['bright upload', parseCssColor('#eceae4')],
+  ];
+  for (const [wpName, wp] of wallpapers) {
+    for (const dim of [0, 0.28]) {
+      const dimmed = blendOver(parseCssColor(`rgba(0, 0, 0, ${dim})`), wp);
+      const tileBg = blendOver(parseCssColor(boxedTileBg), dimmed);
+      for (const color of letterColors) {
+        const ratio = contrastRgb(color, tileBg);
+        assert.ok(ratio >= 4.5, `R-02 boxed ${wpName} dim ${dim}: ${ratio.toFixed(2)} >= 4.5`);
+      }
+    }
+  }
+
+  // R-03: .page-dot::before active, inactive, and hover must all be distinct in dark-on-light.
+  const matchDotBefore = ({ active, hovered }) => (sel) => {
+    if (!isDarkOnLightBase(sel)) return false;
+    const bare = stripNot(sel);
+    if (!bare.includes('.page-dot') || !bare.includes('::before')) return false;
+    if (bare.includes('.is-active') && !active) return false;
+    if (sel.includes(':not(.is-active)') && active) return false;
+    if (bare.includes(':hover') && !hovered) return false;
+    if (sel.includes(':not(:hover)') && hovered) return false;
+    return true;
+  };
+  const dotInactive = resolveProp(1280, 'background', matchDotBefore({ active: false, hovered: false }));
+  const dotHover = resolveProp(1280, 'background', matchDotBefore({ active: false, hovered: true }));
+  const dotActive = resolveProp(1280, 'background', matchDotBefore({ active: true, hovered: false }));
+  assert.notEqual(dotActive, dotInactive, 'R-03 active and inactive page dots must differ in dark-on-light');
+  assert.notEqual(dotHover, dotInactive, 'R-03 hovered and inactive page dots must differ in dark-on-light');
+  assert.notEqual(dotActive, dotHover, 'R-03 active and hovered page dots must differ in dark-on-light');
+  const inactiveRgba = parseCssColor(dotInactive);
+  for (const [wpName, wp] of wallpapers) {
+    for (const dim of [0, 0.28]) {
+      const dimmed = blendOver(parseCssColor(`rgba(0, 0, 0, ${dim})`), wp);
+      const trayBg = blendOver(parseCssColor('rgba(18, 20, 23, 0.84)'), dimmed);
+      const fg = blendOver(inactiveRgba, trayBg);
+      const ratio = contrastRgb(fg, trayBg);
+      assert.ok(ratio >= 3, `R-03 inactive page dot ${wpName} dim ${dim}: ${ratio.toFixed(2)} >= 3`);
+    }
+  }
+
+  // Sibling leaks in the same dark-on-light block: .dial-add:hover .dial-tile and .dial-folder:hover border-color (with hover glow).
+  const matchAddTile = (hovered) => (sel) => {
+    if (!isDarkOnLightBase(sel)) return false;
+    const bare = stripNot(sel);
+    if (!bare.includes('.dial-add') || !bare.includes('.dial-tile')) return false;
+    if (bare.includes(':focus-visible')) return false;
+    if (bare.includes(':hover') && !hovered) return false;
+    return true;
+  };
+  assert.notEqual(resolveProp(1280, 'border-color', matchAddTile(true)), resolveProp(1280, 'border-color', matchAddTile(false)), 'sibling: .dial-add:hover changes border-color in dark-on-light');
+
+  const matchFolderTile = (hovered) => (sel) => {
+    if (!isDarkOnLightBase(sel)) return false;
+    const bare = stripNot(sel);
+    if (!bare.includes('.dial-folder') || !bare.includes('.dial-tile')) return false;
+    if (bare.includes('.mini') || bare.includes('.folder-preview')) return false;
+    if (bare.includes(':focus-visible')) return false;
+    if (bare.includes(':hover') && !hovered) return false;
+    return true;
+  };
+  assert.notEqual(resolveProp(1280, 'border-color', matchFolderTile(true)), resolveProp(1280, 'border-color', matchFolderTile(false)), 'sibling: .dial-folder:hover glow changes border-color in dark-on-light');
+});
+
 test('dark letter tiles, folder previews, and inactive page dots stay legible over light wallpapers', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
-  const letter = css.match(/:root:not\(\[data-theme="light"\]\) body\[data-wallpaper-tone="light"\] \.dial:not\(\.dial-folder\):not\(\.dial-add\) \.dial-tile > \.letter\s*\{([^}]*)\}/)?.[1] ?? '';
-  const darkWall = css.slice(css.indexOf(':root:not([data-theme="light"]) body[data-wallpaper-tone="light"] .dial:not(.dial-folder):not(.dial-add) .dial-tile > .letter'));
-  const mini = darkWall.match(/\.dial-folder \.mini\s*\{([^}]*)\}/)?.[1] ?? '';
+  const letter = css.match(/:root:not\(\[data-theme="light"\]\) body\[data-wallpaper-tone="light"\] \.grid:not\(\[data-dial-style="boxed"\]\) \.dial:not\(\.dial-folder\):not\(\.dial-add\) \.dial-tile > \.letter\s*\{([^}]*)\}/)?.[1] ?? '';
+  const mini = css.match(/:root:not\(\[data-theme="light"\]\) body\[data-wallpaper-tone="light"\] \.dial-folder \.mini\s*\{([^}]*)\}/)?.[1] ?? '';
   const dotRules = [...css.matchAll(/:root:not\(\[data-theme="light"\]\) body\[data-wallpaper-tone="light"\] \.page-dots\s*\{([^}]*)\}/g)];
   const dots = dotRules.at(-1)?.[1] ?? '';
-  const inactiveDot = darkWall.match(/\.page-dot::before\s*\{([^}]*)\}/)?.[1] ?? '';
+  const inactiveDot = css.match(/:root:not\(\[data-theme="light"\]\) body\[data-wallpaper-tone="light"\] \.page-dot:not\(\.is-active\):not\(:hover\)::before\s*\{([^}]*)\}/)?.[1] ?? '';
   assert.match(letter, /background:\s*rgba\(18,\s*20,\s*23,\s*0\.94\)/, 'letter tiles use an opaque dark backing at every wallpaper dim');
   assert.match(mini, /background:\s*rgba\(18,\s*20,\s*23,\s*0\.55\)/, 'folder letter previews get a dark scrim');
   assert.match(dots, /background:\s*rgba\(18,\s*20,\s*23,\s*0\.84\)/, 'page-dot tray provides a dark backing');
-  assert.match(inactiveDot, /background:\s*rgba\(242,\s*244,\s*246,\s*0\.72\)/, 'inactive dots have enough luminance against the tray');
+  const inactiveBgMatch = inactiveDot.match(/background:\s*(rgba\([^)]+\))/)?.[1];
+  assert.ok(inactiveBgMatch, 'inactive dots define an explicit dark-on-light background');
 
   const defaults = readFileSync(new URL('../src/data/defaults.ts', import.meta.url), 'utf8');
   const letterColors = defaults.match(/const LETTER_COLORS = \[([^\]]+)\]/)?.[1]
@@ -263,7 +489,7 @@ test('dark letter tiles, folder previews, and inactive page dots stay legible ov
       const miniRatio = contrastRgb(whiteGlyph, miniBg);
       assert.ok(miniRatio >= 4.5, `${wallpaperName}, dim ${dim}, folder preview glyph contrast ${miniRatio.toFixed(2)} >= 4.5`);
       const dotTrayBg = blendOver(parseCssColor('rgba(18, 20, 23, 0.84)'), dimmed);
-      const inactiveDotColor = blendOver(parseCssColor('rgba(242, 244, 246, 0.72)'), dotTrayBg);
+      const inactiveDotColor = blendOver(parseCssColor(inactiveBgMatch), dotTrayBg);
       const dotRatio = contrastRgb(inactiveDotColor, dotTrayBg);
       assert.ok(dotRatio >= 3, `${wallpaperName}, dim ${dim}, inactive page dot contrast ${dotRatio.toFixed(2)} >= 3`);
     }
